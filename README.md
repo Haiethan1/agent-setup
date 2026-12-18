@@ -9,4 +9,4 @@ One copy of the user-level Claude Code and Antigravity setup, for every machine.
 - Machine-specific lines (OS, shell) stay in `~/.claude/CLAUDE.md` and `~/.gemini/config/AGENTS.md`, written once by the installer.
 - Not here: `settings.json`, memory, credentials.
 
-Whatever the installer replaces is moved to `~/.claude/agent-setup-backup/`, never deleted. Run it again after adding a skill.
+Whatever the installer replaces is moved to `~/.claude/agent-setup-backup/`, never deleted. Nothing prunes that folder: delete it once you have checked the result. Run the script again after adding a skill.
