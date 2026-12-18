@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Links this repo (and ~/.agents/skills) into the Claude and Antigravity config folders. Safe to re-run.
+set -eu
+repo="$(cd "$(dirname "$0")" && pwd)"
+backup="$HOME/.claude/agent-setup-backup/$(date +%Y%m%d-%H%M%S)"
+case "$(uname -s)" in
+  MINGW*|MSYS*) win=1; repo_md="$(cygpath -m "$repo")"; machine="Windows 11. Bash (Git Bash) and PowerShell both available." ;;
+  *) win=; repo_md="$repo"; machine="macOS on Apple silicon. Shell is zsh; /bin/bash is 3.2." ;;
+esac
+
+keep() { # move what is at $1 into the backup folder, under the name $2
+  mkdir -p "$backup"
+  mv "$1" "$backup/$2"
+}
+
+link() { # link <real dir> <path> <backup name>
+  [ "$2" -ef "$1" ] && return 0
+  if [ -e "$2" ] || [ -L "$2" ]; then keep "$2" "$3"; fi
+  if [ -n "$win" ]; then # junction: needs no admin rights
+    MSYS_NO_PATHCONV=1 cmd /c mklink /J "$(cygpath -w "$2")" "$(cygpath -w "$1")" >/dev/null
+  else
+    ln -s "$1" "$2"
+  fi
+}
+
+mkdir -p "$HOME/.claude/skills" "$HOME/.gemini/config/skills"
+link "$repo/claude/hooks" "$HOME/.claude/hooks" hooks
+for d in "$repo"/claude/skills/*; do link "$d" "$HOME/.claude/skills/${d##*/}" "claude-${d##*/}"; done
+for d in "$HOME"/.agents/skills/*; do
+  [ -f "$d/SKILL.md" ] || continue
+  link "$d" "$HOME/.claude/skills/${d##*/}" "claude-${d##*/}"
+  link "$d" "$HOME/.gemini/config/skills/${d##*/}" "gemini-${d##*/}"
+done
+
+md="$HOME/.claude/CLAUDE.md"
+if ! grep -qsF "@$repo_md/claude/CLAUDE.md" "$md"; then
+  if [ -e "$md" ]; then keep "$md" CLAUDE.md; fi
+  if [ -e "$HOME/.claude/RTK.md" ]; then keep "$HOME/.claude/RTK.md" RTK.md; fi
+  printf '@%s/claude/CLAUDE.md\n\n## This machine\n- %s\n' "$repo_md" "$machine" > "$md"
+fi
+
+agy="$HOME/.gemini/config/AGENTS.md"
+[ -e "$agy" ] || printf '# This machine\n\n- %s\n' "$machine" > "$agy"
+
+echo "OK"
+if [ -d "$backup" ]; then echo "Replaced files are in $backup"; fi
