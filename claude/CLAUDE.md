@@ -1,7 +1,7 @@
 # User-level instructions
 
 ## Delegating to Google Antigravity (Gemini)
-- The user has a Google AI Pro subscription (Verizon trial, Gemini 4 Hydrogen only, ends
+- The user has a Google AI Pro subscription (Verizon trial, Gemini Helium only, ends
   2027-05-22) with quota separate from Claude. Make real use of it.
 - **Delegate by default, not only when you'd spawn a subagent.** Claude plans, writes the
   spec, and reviews; Gemini (via the `antigravity` skill) does the legwork. Default to agy for:

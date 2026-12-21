@@ -10,7 +10,7 @@
 #           clean git tree or a worktree so the diff can be reviewed afterwards.
 #
 # Env overrides:
-#   AGY_MODEL      model id (default: gemini-4-hydrogen-medium; see `agy models`)
+#   AGY_MODEL      model id (default: gemini-helium-medium; see `agy models`)
 #   AGY_TIMEOUT    print timeout (default: 600s)
 #   AGY_FORMAT     text|json (default: json -> includes status, usage, denied_actions)
 #   AGY_MIN_QUOTA  refuse to start below this % remaining in any Gemini window (default 10)
@@ -24,6 +24,9 @@
 set -u
 # Git Bash rewrites args starting with "/" into Windows paths (e.g. "/quota").
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+
+# Telemetry settings live outside the repo; load them here because hc and other non-interactive shells never read .zshrc.
+[[ -f "$HOME/.config/agy-otel.env" ]] && . "$HOME/.config/agy-otel.env"
 
 min_quota="${AGY_MIN_QUOTA:-10}"
 warn_quota="${AGY_WARN_QUOTA:-25}"
@@ -44,7 +47,7 @@ if [[ -z "$mode" || -z "$prompt" ]]; then
 fi
 shift 2
 
-model="${AGY_MODEL:-gemini-4-hydrogen-medium}"
+model="${AGY_MODEL:-gemini-helium-medium}"
 timeout="${AGY_TIMEOUT:-600s}"
 format="${AGY_FORMAT:-json}"
 

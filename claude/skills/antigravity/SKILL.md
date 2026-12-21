@@ -66,15 +66,18 @@ Use the wrapper (bash). Run it **from the directory the agent should work in**:
 **Use only Google's own models via agy.** agy also serves Claude, GPT, and GPT-OSS models.
 Never use them, even when Gemini quota is low. The wrapper refuses them (exit 5).
 
-| Use                               | Model id (as of 2026-11-30, re-check with `agy models`) |
+| Use                               | Model id (as of 2026-12-21, re-check with `agy models`) |
 | --------------------------------- | ------------------------------------------------------- |
-| Default (most delegation)         | `gemini-4-hydrogen-medium`                              |
-| Harder reasoning / larger changes | `gemini-4-hydrogen-high`                                |
-| Hardest tasks only (most quota)   | `gemini-4-hydrogen-xhigh`                               |
-| Trivial / bulk / speed            | `gemini-4-hydrogen-low`                                 |
+| Default (most delegation)         | `gemini-helium-medium`                                |
+| Harder reasoning / larger changes | `gemini-helium-high`                                  |
+| Hardest tasks only (most quota)   | `gemini-helium-xhigh`                                 |
+| Trivial / bulk / speed            | `gemini-helium-low`                                   |
 
-Gemini 4 Hydrogen (low/medium/high/xhigh) is the only model family `agy models` lists right now;
-it replaced the Gemini 3.8 Flash ids, which are gone.
+Use Helium only (the owner's choice, 2026-12-21): it succeeds Gemini 4 Hydrogen at the same list price.
+`agy models` also still lists `gemini-4-hydrogen-*`; don't use it unless Helium is unavailable.
+
+**Telemetry** (the owner's Grafana): settings are in `~/.config/agy-otel.env`, loaded by `agy-run.sh` and
+`agy-tab.sh`. A raw `agy` started from a non-interactive shell reports nothing unless it loads that file.
 
 **Trial ends 2027-05-22.** After that the full Google lineup unlocks (names like
 Neon/Carbon/Argon at time of writing, likely changed by then). On or after that date,
@@ -98,7 +101,7 @@ a **5-hour** limit and a **weekly** limit, each as % remaining plus a reset time
 - Before a large fan-out (several parallel jobs, or big write tasks), run `agy-run.sh quota`
   first and scale the plan to what's left.
 - Don't use `/swarm` or other multi-agent features inside agy. They multiply quota use.
-- Prefer `gemini-4-hydrogen-low` or `medium`; save `high` (and especially `xhigh`) for tasks that need it.
+- Prefer `gemini-helium-low` or `medium`; save `high` (and especially `xhigh`) for tasks that need it.
 
 **Claude side.** Delegation only saves Claude usage if what comes back is small, since
 everything agy returns enters this context.
@@ -123,7 +126,7 @@ to run agy:
 - **Wrapper (`agy-run.sh`)**: one-shot jobs with a JSON result. Default for short read-only sweeps.
 - **hc terminal**: longer or multi-turn workers the user may want to watch, steer, or take over in
   the Herdr window. Use the `gemini` template (`%APPDATA%\herdr-core\templates\gemini.md`,
-  pinned to `gemini-4-hydrogen-medium`). Follow `hc --skill` for the workflow.
+  pinned to `gemini-helium-medium`). Follow `hc --skill` for the workflow.
 
 ```bash
 agy usage                                    # hc path skips the wrapper's quota check: check first
