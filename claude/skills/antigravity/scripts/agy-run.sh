@@ -28,22 +28,9 @@ export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 min_quota="${AGY_MIN_QUOTA:-10}"
 warn_quota="${AGY_WARN_QUOTA:-25}"
 
-# Prints "Gemini Models<TAB>Window<TAB>NN%<TAB>reset" rows, and records them as limit-history
-# samples for the AI dashboard (~/.ai-dashboard/limit-samples.jsonl). Recording never fails the call.
+# Prints "Gemini Models<TAB>Window<TAB>NN%<TAB>reset" rows.
 gemini_quota() {
-  local rows; rows="$(agy -p /quota --print-timeout 60s 2>/dev/null | grep -i '^Gemini')"
-  [[ -n "$rows" ]] && printf '%s\n' "$rows" | node -e '
-    const fs = require("fs"), path = require("path"), os = require("os");
-    let s = ""; process.stdin.on("data", c => s += c).on("end", () => { try {
-      const lines = s.split(/\r?\n/).map(l => l.split("\t")).filter(c => c[3] && /%$/.test(c[2])).map(([, label, pct, reset]) => JSON.stringify({
-        ts: Date.now(), host: os.hostname(), src: "agy-run", provider: "gemini",
-        window: /five hour/i.test(label) ? "five_hour" : "seven_day",
-        used: 100 - parseFloat(pct), resets_at: Date.parse(reset) / 1000 }));
-      const dir = process.env.AI_DASH_DATA || path.join(os.homedir(), ".ai-dashboard");
-      fs.mkdirSync(dir, { recursive: true });
-      if (lines.length) fs.appendFileSync(path.join(dir, "limit-samples.jsonl"), lines.join("\n") + "\n");
-    } catch {} });' 2>/dev/null
-  printf '%s\n' "$rows" | grep -v '^$'
+  agy -p /quota --print-timeout 60s 2>/dev/null | grep -i '^Gemini'
 }
 
 if [[ "${1:-}" == "quota" ]]; then
@@ -93,21 +80,6 @@ fi
 out="$(agy -p "$prompt" --model "$model" --output-format "$format" \
           --print-timeout "$timeout" "${perm[@]}" "$@" 2>&1)"
 rc=$?
-
-# Log this run for the AI dashboard (~/.ai-dashboard/agy-runs.jsonl). One short line per run,
-# appended in a single write, so concurrent wrapper runs don't interleave. Never fails the run.
-printf '%s' "$out" | AGY_LOG_MODE="$mode" AGY_LOG_MODEL="$model" AGY_LOG_RC="$rc" AGY_LOG_CWD="$(pwd -W 2>/dev/null || pwd)" node -e '
-  const fs = require("fs"), path = require("path"), os = require("os");
-  let s = ""; process.stdin.on("data", c => s += c).on("end", () => { try {
-    const e = process.env, line = s.split(/\r?\n/).reverse().find(l => l.startsWith("{\"conversation_id\""));
-    let j = {}; try { j = JSON.parse(line || "{}"); } catch {}
-    const dir = e.AI_DASH_DATA || path.join(os.homedir(), ".ai-dashboard");
-    fs.mkdirSync(dir, { recursive: true });
-    fs.appendFileSync(path.join(dir, "agy-runs.jsonl"), JSON.stringify({
-      ts: new Date().toISOString(), mode: e.AGY_LOG_MODE, model: e.AGY_LOG_MODEL, rc: Number(e.AGY_LOG_RC),
-      cwd: e.AGY_LOG_CWD, conversation_id: j.conversation_id, status: j.status,
-      duration_seconds: j.duration_seconds, num_turns: j.num_turns, usage: j.usage }) + "\n");
-  } catch {} });' 2>/dev/null || true
 
 if [[ $rc -ne 0 ]] && grep -q "not recognized as a known model" <<<"$out"; then
   echo "AGY_MODEL_ERROR: model '$model' no longer exists. Current models:" >&2
