@@ -26,6 +26,7 @@ link() { # link <real dir> <path> <backup name>
 mkdir -p "$HOME/.claude/skills" "$HOME/.gemini/config/skills"
 link "$repo/claude/hooks" "$HOME/.claude/hooks" hooks
 for d in "$repo"/claude/skills/*; do link "$d" "$HOME/.claude/skills/${d##*/}" "claude-${d##*/}"; done
+link "$repo/claude/skills/pr-reply" "$HOME/.gemini/config/skills/pr-reply" gemini-pr-reply  # agy writes PR comments too
 for d in "$HOME"/.agents/skills/*; do
   [ -f "$d/SKILL.md" ] || continue
   link "$d" "$HOME/.claude/skills/${d##*/}" "claude-${d##*/}"
