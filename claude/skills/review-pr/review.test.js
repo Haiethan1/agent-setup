@@ -1,0 +1,208 @@
+// node review.test.js
+const assert = require('assert');
+const fs = require('fs'), os = require('os'), path = require('path');
+const { problem } = require('../../hooks/merge-gate');
+const { parsePr, onlyOwnerPushed, classify, rules, buildPrompt, compose, unsafe, post, hash, MAX_DIFF } = require('./review');
+
+const ME = 'owner';
+const REPO = 'org/app';
+const BASE = '1'.repeat(40);
+const HEAD = 'a'.repeat(40);
+const OTHER_HEAD = 'b'.repeat(40);
+
+const httpError = (status, msg = `HTTP ${status}: error`) => Object.assign(new Error(msg), { stderr: `gh: ${msg} (HTTP ${status})` });
+const stub = (routes, calls = []) => (...args) => {
+  calls.push(args);
+  const url = args[1] ?? '';
+  for (const [match, val] of routes) {
+    if (typeof match === 'string' ? url === match : match.test(url)) {
+      return typeof val === 'function' ? val(args) : typeof val === 'string' ? val : JSON.stringify(val);
+    }
+  }
+  throw new Error(`unexpected gh call: ${args.join(' ')}`);
+};
+const prObj = (overrides = {}) => ({
+  number: 7,
+  title: 'Fix bug',
+  body: 'Details',
+  user: { login: ME },
+  assignees: [],
+  requested_reviewers: [],
+  head: { sha: HEAD, ref: 'feat', repo: { full_name: REPO } },
+  base: { sha: BASE, repo: { full_name: REPO } },
+  ...overrides,
+});
+const ev = (type, actor, after) => ({ activity_type: type, actor: { login: actor }, after });
+const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
+
+// parsePr
+{
+  const current = () => REPO;
+  assert.deepStrictEqual(parsePr('42', current), { repo: REPO, number: 42 });
+  assert.deepStrictEqual(parsePr('#42', current), { repo: REPO, number: 42 });
+  assert.deepStrictEqual(parsePr('foo/bar#12', current), { repo: 'foo/bar', number: 12 });
+  assert.deepStrictEqual(parsePr('https://github.com/foo/bar/pull/99', current), { repo: 'foo/bar', number: 99 });
+  assert.deepStrictEqual(parsePr('https://github.com/foo/bar/pull/99/', current), { repo: 'foo/bar', number: 99 });
+  assert.throws(() => parsePr('not-a-pr', current), /not a PR/);
+  assert.throws(() => parsePr('https://example.com/foo/bar/pull/9', current), /not a PR/);
+}
+
+// onlyOwnerPushed
+{
+  const run = log => stub([[`repos/${REPO}/activity?ref=refs%2Fheads%2Ffeat&per_page=100`, [log]]]);
+  assert.strictEqual(onlyOwnerPushed(run(ownerHistory), REPO, 'feat', HEAD, ME), true);
+  assert.strictEqual(onlyOwnerPushed(run([ev('branch_creation', ME, BASE), ev('push', 'collab', HEAD)]), REPO, 'feat', HEAD, ME), false);
+  assert.strictEqual(onlyOwnerPushed(run([ev('push', ME, HEAD)]), REPO, 'feat', HEAD, ME), false); // missing branch_creation
+  assert.strictEqual(onlyOwnerPushed(run([ev('branch_creation', ME, BASE), ev('push', ME, OTHER_HEAD)]), REPO, 'feat', HEAD, ME), false); // head not in history
+}
+
+// classify
+{
+  const baseRoutes = (pr, { timeline = [], activity = [ownerHistory] } = {}) => [
+    ['user', { login: ME }],
+    [`repos/${REPO}/pulls/7`, pr],
+    [`repos/${REPO}/issues/7/timeline?per_page=100`, [timeline]],
+    [`repos/${REPO}/activity?ref=refs%2Fheads%2Ffeat&per_page=100`, activity],
+  ];
+
+  // Not involved => refused
+  const outsider = prObj({ user: { login: 'stranger' } });
+  assert.throws(() => classify(stub(baseRoutes(outsider)), REPO, 7), /refused/);
+
+  // Short --head => refused
+  assert.throws(() => classify(stub(baseRoutes(prObj())), REPO, 7, HEAD.slice(0, 7)), /40-character/);
+
+  // Owner + same repo + clean history => mine true
+  assert.strictEqual(classify(stub(baseRoutes(prObj())), REPO, 7).mine, true);
+
+  // Eligible via assignee, requested reviewer, timeline review_requested (mine false)
+  assert.strictEqual(classify(stub(baseRoutes(prObj({ user: { login: 'other' }, assignees: [{ login: ME }] }))), REPO, 7).mine, false);
+  assert.strictEqual(classify(stub(baseRoutes(prObj({ user: { login: 'other' }, requested_reviewers: [{ login: ME }] }))), REPO, 7).mine, false);
+  const timelineReq = [{ event: 'review_requested', requested_reviewer: { login: ME } }];
+  assert.strictEqual(classify(stub(baseRoutes(prObj({ user: { login: 'other' } }), { timeline: timelineReq })), REPO, 7).mine, false);
+
+  // Fork => mine false
+  const fork = prObj({ head: { sha: HEAD, ref: 'feat', repo: { full_name: 'other/app' } } });
+  assert.strictEqual(classify(stub(baseRoutes(fork)), REPO, 7).mine, false);
+
+  // Collaborator push => mine false even though commits look like the owner's
+  const collabPr = prObj({ commits: [{ author: { login: ME }, commit: { author: { email: 'owner@example.com' } } }] });
+  const collabLog = [[ev('branch_creation', ME, BASE), ev('push', 'collab', HEAD)]];
+  assert.strictEqual(classify(stub(baseRoutes(collabPr, { activity: collabLog })), REPO, 7).mine, false);
+
+  // Unreadable activity => mine false
+  const failing = [
+    ['user', { login: ME }],
+    [`repos/${REPO}/pulls/7`, prObj()],
+    [/\/activity\?/, () => { throw httpError(403, 'Forbidden'); }],
+  ];
+  assert.strictEqual(classify(stub(failing), REPO, 7).mine, false);
+}
+
+// rules
+{
+  const calls = [];
+  const devFirst = stub([
+    [`repos/${REPO}/contents/REVIEW.md?ref=develop`, 'develop rules'],
+    [`repos/${REPO}/contents/REVIEW.md`, 'default rules'],
+  ], calls);
+  assert.strictEqual(rules(devFirst, REPO, 'REVIEW.md'), 'develop rules');
+  assert.strictEqual(calls.length, 1);
+
+  const fallback = stub([
+    [`repos/${REPO}/contents/REVIEW.md?ref=develop`, () => { throw httpError(404, 'Not Found'); }],
+    [`repos/${REPO}/contents/REVIEW.md`, 'default rules'],
+  ]);
+  assert.strictEqual(rules(fallback, REPO, 'REVIEW.md'), 'default rules');
+
+  const both404 = stub([
+    [/contents\/REVIEW\.md/, () => { throw httpError(404, 'Not Found'); }],
+  ]);
+  assert.strictEqual(rules(both404, REPO, 'REVIEW.md'), null);
+
+  const serverErr = stub([
+    [`repos/${REPO}/contents/REVIEW.md?ref=develop`, () => { throw httpError(500, 'Server Error'); }],
+  ]);
+  assert.throws(() => rules(serverErr, REPO, 'REVIEW.md'), /Server Error/);
+}
+
+// buildPrompt
+{
+  const calls = [];
+  const diff = '+const x = 1;\n';
+  const run = stub([
+    [`repos/${REPO}/compare/${BASE}...${HEAD}`, diff],
+    [`repos/${REPO}/contents/AGENTS.md?ref=develop`, 'use node'],
+    [`repos/${REPO}/contents/REVIEW.md?ref=develop`, 'check bugs'],
+  ], calls);
+  const res = buildPrompt(run, REPO, { pr: prObj(), head: HEAD });
+  assert.strictEqual(res.cut, false);
+  assert.strictEqual(calls[0][1], `repos/${REPO}/compare/${BASE}...${HEAD}`);
+  assert.match(res.text, /use node/);
+  assert.match(res.text, /check bugs/);
+  assert.match(res.text, /\+const x = 1;/);
+
+  const bigDiff = 'x'.repeat(MAX_DIFF + 10);
+  const runBig = stub([
+    [`repos/${REPO}/compare/${BASE}...${HEAD}`, bigDiff],
+    [/contents\//, () => { throw httpError(404, 'Not Found'); }],
+  ]);
+  const bigRes = buildPrompt(runBig, REPO, { pr: prObj(), head: HEAD });
+  assert.strictEqual(bigRes.cut, true);
+  assert.match(bigRes.text, /diff was cut/);
+
+  const runEmpty = stub([[`repos/${REPO}/compare/${BASE}...${HEAD}`, '   \n']]);
+  assert.throws(() => buildPrompt(runEmpty, REPO, { pr: prObj(), head: HEAD }), /empty diff/);
+}
+
+// compose
+{
+  const okBody = compose('sonnet', HEAD, 'Looks good.\nVERDICT: ok', false);
+  const geminiOk = { viewerDidAuthor: true, body: `## Automated review (Gemini)\n\nCommit ${HEAD.slice(0, 7)}\n\nVERDICT: ok\n\nfooter` };
+  assert.strictEqual(problem([{ viewerDidAuthor: true, body: okBody }, geminiOk], HEAD), null);
+
+  assert.match(compose('sonnet', HEAD, 'Looks good without a verdict.', false), /^VERDICT: changes needed$/m);
+  assert.match(compose('sonnet', HEAD, 'Looks good.\nVERDICT: ok', true), /^VERDICT: changes needed$/m);
+  assert.match(compose('sonnet', HEAD, 'VERDICT: ok\nFound a bug.\nVERDICT: changes needed', false), /^VERDICT: changes needed$/m);
+}
+
+// unsafe
+{
+  assert.strictEqual(unsafe({ type: 'system', subtype: 'init', tools: [], mcp_servers: [] }), null);
+  assert.match(unsafe({ type: 'system', subtype: 'init', tools: ['Bash'], mcp_servers: [] }), /tools or MCP/);
+  assert.match(unsafe({ type: 'system', subtype: 'init', tools: [], mcp_servers: [{ name: 'x' }] }), /tools or MCP/);
+  assert.match(unsafe({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash' }] } }), /used a tool/);
+}
+
+// post
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-pr-test-'));
+  try {
+    const body = '## Automated review (Claude sonnet)\n\nCommit aaaaaaa\n\nVERDICT: ok\n';
+    fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ repo: REPO, number: 7, head: HEAD }));
+    fs.writeFileSync(path.join(dir, 'draft.md'), body);
+    const approved = hash(body);
+
+    // Refuses on changed text
+    assert.throws(() => post(stub([]), dir, '000000000000'), /not the text/);
+
+    // Refuses on new head
+    const moved = stub([[`repos/${REPO}/pulls/7`, { head: { sha: OTHER_HEAD } }]]);
+    assert.throws(() => post(moved, dir, approved), /new commit/);
+
+    // Posts exact text once
+    const calls = [];
+    const ok = stub([
+      [`repos/${REPO}/pulls/7`, { head: { sha: HEAD } }],
+      [`repos/${REPO}/issues/7/comments`, 'https://github.com/org/app/pull/7#issuecomment-1\n'],
+    ], calls);
+    assert.strictEqual(post(ok, dir, approved), 'https://github.com/org/app/pull/7#issuecomment-1');
+    const posts = calls.filter(c => c[1] === `repos/${REPO}/issues/7/comments`);
+    assert.strictEqual(posts.length, 1);
+    assert.deepStrictEqual(posts[0], ['api', `repos/${REPO}/issues/7/comments`, '-f', `body=${body}`, '-q', '.html_url']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+console.log('ok');
