@@ -85,7 +85,7 @@ function buildPrompt(run, repo, { pr, head, me }) {
     data('pr-text', `${pr.title}\n\n${pr.body || ''}`),
     data('diff', diff.slice(0, MAX_DIFF)),
     cut ? `The diff was cut at ${MAX_DIFF} characters. Do not answer ok unless you can read the rest.` : '',
-    'End with exactly one line: "VERDICT: ok" or "VERDICT: changes needed".',
+    'Follow the output format in the review rules. Always include one line "VERDICT: ok" or "VERDICT: changes needed".',
   ].filter(Boolean).join('\n\n') };
 }
 

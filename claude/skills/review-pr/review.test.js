@@ -2,7 +2,7 @@
 const assert = require('assert');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { problem } = require('../../hooks/merge-gate');
-const { parsePr, onlyOwnerPushed, classify, rules, buildPrompt, compose, unsafe, runReviewer, post, hash, MAX_DIFF } = require('./review');
+const { parsePr, onlyOwnerPushed, classify, rules, buildPrompt, compose, unsafe, runReviewer, post, hash, start, MAX_DIFF } = require('./review');
 
 const ME = 'owner';
 const REPO = 'org/app';
@@ -266,15 +266,20 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
   }
 }
 
-// runReviewer
+// runReviewer and start
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-pr-claude-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'review-pr-home-'));
   const oldPath = process.env.PATH;
+  const oldHome = process.env.HOME;
+  const oldUserProfile = process.env.USERPROFILE;
+  const marker = path.join(dir, 'claude-ran');
   const fake = path.join(dir, 'claude');
   fs.writeFileSync(fake, `#!/usr/bin/env node
+require('fs').writeFileSync(${JSON.stringify(marker)}, '');
 const mode = process.argv[process.argv.indexOf('--model') + 1];
 const out = e => process.stdout.write(JSON.stringify(e) + '\\n');
-if (mode === 'clean') {
+if (mode === 'clean' || mode === 'sonnet') {
   out({ type: 'system', subtype: 'init', tools: [], mcp_servers: [] });
   out({ type: 'result', is_error: false, result: 'Looks good.\\nVERDICT: ok' });
 } else if (mode === 'tools') {
@@ -285,14 +290,62 @@ if (mode === 'clean') {
 }
 `, { mode: 0o755 });
   process.env.PATH = `${dir}${path.delimiter}${oldPath}`;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
   try {
     assert.strictEqual(await runReviewer('clean', 'prompt'), 'Looks good.\nVERDICT: ok');
     await assert.rejects(() => runReviewer('tools', 'prompt'), /tools or MCP/);
     await assert.rejects(() => runReviewer('no-init', 'prompt'), /the reviewer failed/);
+
+    const diff = '+const x = 1;\n';
+    const startRoutes = (pr, activity = [ownerHistory]) => [
+      ['user', { login: ME }],
+      [`repos/${REPO}/pulls/7`, pr],
+      [`repos/${REPO}/activity?ref=refs%2Fheads%2Ffeat&per_page=100`, activity],
+      [`repos/${REPO}/activity?ref=refs%2Fheads%2Fdevelop&per_page=100`, [[ev('branch_creation', ME, BASE)]]],
+      [`repos/${REPO}/compare/${BASE}...${HEAD}`, diff],
+      [/contents\//, () => { throw httpError(404, 'Not Found'); }],
+    ];
+
+    // start: mine:false (PR by another user, owner assigned)
+    fs.rmSync(marker, { force: true });
+    const otherPr = prObj({
+      title: 'Author secret title',
+      body: 'Author secret body',
+      user: { login: 'other' },
+      assignees: [{ login: ME }],
+      additions: 10,
+      deletions: 5,
+    });
+    const otherRes = await start(`${REPO}#7`, undefined, stub(startRoutes(otherPr)));
+    assert.strictEqual(otherRes.mine, false);
+    assert.strictEqual('prompt' in otherRes, false);
+    assert.ok(otherRes.draft);
+    assert.ok(otherRes.hash);
+    assert.strictEqual(otherRes.hash, hash(fs.readFileSync(otherRes.draft, 'utf8')));
+    const otherJson = JSON.stringify(otherRes);
+    assert.strictEqual(otherJson.includes('Author secret title'), false);
+    assert.strictEqual(otherJson.includes('Author secret body'), false);
+    assert.strictEqual(otherJson.includes('Looks good.'), false);
+    assert.strictEqual(fs.existsSync(marker), true);
+
+    // start: mine:true (claude must never be spawned)
+    fs.rmSync(marker, { force: true });
+    const myPr = prObj({ additions: 10, deletions: 5 });
+    const myRes = await start(`${REPO}#7`, undefined, stub(startRoutes(myPr)));
+    assert.strictEqual(myRes.mine, true);
+    assert.strictEqual('draft' in myRes, false);
+    assert.ok(myRes.prompt);
+    assert.strictEqual(fs.existsSync(myRes.prompt), true);
+    assert.strictEqual(fs.existsSync(marker), false);
+
     console.log('ok');
   } finally {
     process.env.PATH = oldPath;
+    if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
+    if (oldUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = oldUserProfile;
     fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
   }
 })().catch(e => {
   console.error(e);
