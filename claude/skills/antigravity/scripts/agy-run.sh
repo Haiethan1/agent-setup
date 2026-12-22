@@ -13,7 +13,7 @@
 #   AGY_MODEL      model id (default: gemini-helium-medium; see `agy models`)
 #   AGY_TIMEOUT    print timeout (default: 600s)
 #   AGY_FORMAT     text|json (default: json -> includes status, usage, denied_actions)
-#   AGY_MIN_QUOTA  refuse to start below this % remaining in any Gemini window (default 10)
+#   AGY_MIN_QUOTA  refuse to start below this % remaining in any Gemini window (default 3)
 #   AGY_WARN_QUOTA warn below this % (default 25)
 #
 # Exit codes: 0 ok | 1 agy error | 2 usage | 3 model id gone | 4 quota low/exhausted
@@ -28,7 +28,7 @@ export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 # Telemetry settings live outside the repo; load them here because hc and other non-interactive shells never read .zshrc.
 [[ -f "$HOME/.config/agy-otel.env" ]] && . "$HOME/.config/agy-otel.env"
 
-min_quota="${AGY_MIN_QUOTA:-10}"
+min_quota="${AGY_MIN_QUOTA:-3}"
 warn_quota="${AGY_WARN_QUOTA:-25}"
 
 # Prints "Gemini Models<TAB>Window<TAB>NN%<TAB>reset" rows.

@@ -33,7 +33,7 @@ Use the wrapper (bash). Run it **from the directory the agent should work in**:
 
 - Output is JSON: `status`, `response`, `usage`, and `denied_actions` (if any tool was blocked).
 - Env overrides: `AGY_MODEL`, `AGY_TIMEOUT` (default 600s), `AGY_FORMAT=text`,
-  `AGY_MIN_QUOTA` (default 10), `AGY_WARN_QUOTA` (default 25).
+  `AGY_MIN_QUOTA` (default 3), `AGY_WARN_QUOTA` (default 25).
 - Exit codes: 0 ok, 1 agy error, 2 usage, 3 model id gone, 4 quota low/exhausted,
   5 non-Gemini model refused.
 - Use the Bash tool with a generous `timeout` (runs take ~5s to several minutes); for long
