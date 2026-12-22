@@ -170,13 +170,23 @@ const mkDraft = (stateDir, name, meta, body, { posted } = {}) => {
 
       const hcRuns2 = [];
       const sh2 = (cmd, args) => {
-        if (cmd === 'hc' && args[0] === 'ls') return JSON.stringify([{ name: termName('rc', 'App') }]);
+        if (cmd === 'hc' && args[0] === 'ls') return JSON.stringify([{ name: termName('rc', 'App'), agent: 'claude' }]);
         if (cmd === 'herdr-app' && args[0] === 'ls') return JSON.stringify({ spaces: [{ id: 'sp-named-app', name: 'App' }] });
         if (cmd === 'hc' && args[0] === 'run') { hcRuns2.push(args); return ''; }
         throw new Error(`unexpected sh: ${cmd} ${args.join(' ')}`);
       };
       assert.deepStrictEqual(serve(sh2), []);
       assert.strictEqual(hcRuns2.length, 0);
+
+      // the name came back as a shell: killed, then started
+      const calls = [];
+      const sh3 = (cmd, args) => {
+        if (cmd === 'hc' && args[0] === 'ls') return JSON.stringify([{ name: termName('rc', 'App'), agent: 'zsh' }]);
+        if (cmd === 'hc') { calls.push(args[0]); if (args[0] === 'kill') throw new Error('t9 was removed'); return ''; }
+        return sh2(cmd, args);
+      };
+      assert.deepStrictEqual(serve(sh3), ['App']);
+      assert.deepStrictEqual(calls, ['kill', 'run']);
     }
 
     // 4. hook(): PreToolUse allow/deny, SessionStart context, CLI invalid stdin exits 2

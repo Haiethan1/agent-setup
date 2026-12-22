@@ -320,6 +320,10 @@ if (mode === 'clean' || mode === 'sonnet') {
       deletions: 5,
     });
     const otherRes = await start(`${REPO}#7`, undefined, stub(startRoutes(otherPr)));
+    // reviewing a posted commit again leaves a draft that can be posted
+    fs.writeFileSync(path.join(otherRes.dir, 'posted'), 'url');
+    await start(`${REPO}#7`, undefined, stub(startRoutes(otherPr)));
+    assert.ok(!fs.existsSync(path.join(otherRes.dir, 'posted')));
     assert.strictEqual(otherRes.mine, false);
     assert.strictEqual('prompt' in otherRes, false);
     assert.ok(otherRes.draft);

@@ -36,9 +36,10 @@ function folderOf(name) {
 // hc names: a-z 0-9 - _, at most 32.
 const termName = (...parts) => parts.join('-').toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 32);
 
-const liveNames = sh => {
+// live terminals: name -> the agent running in it
+const liveTerms = sh => {
   const list = JSON.parse(sh('hc', ['ls', '--json']));
-  return new Set((Array.isArray(list) ? list : list.terminals).map(t => t.name));
+  return new Map((Array.isArray(list) ? list : list.terminals).map(t => [t.name, t.agent]));
 };
 
 // The id of the Herdr space named after the repo. It can only be asked while the window is open,
@@ -86,13 +87,16 @@ function review(spec, sh = run, api = gh) {
 }
 
 function serve(sh = run) {
-  const live = liveNames(sh);
+  const live = liveTerms(sh);
   const started = [];
   for (const [name, folder] of Object.entries(repos())) {
     try {
       const term = termName('rc', name);
       spaceOf(name, sh); // keeps the cached id fresh
-      if (live.has(term)) continue;
+      if (live.get(term) === 'claude') continue;
+      // hc keeps a tabbed terminal across a restart and may bring it back as a bare shell: replace it.
+      // kill reports "removed" as an error for an --rm terminal; if it really is still there, run fails on the name
+      if (live.has(term)) try { sh('hc', ['kill', term]); } catch {}
       // Code mode off: the hook below only lets a plain Bash call through.
       const file = settings(`server-${term}.json`, { PreToolUse: 'hook', SessionStart: 'hook' },
         { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '0' } });
