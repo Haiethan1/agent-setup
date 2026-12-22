@@ -23,7 +23,8 @@ Look in `AGENTS.md` (or `GEMINI.md`/`CLAUDE.md`), `REVIEW.md`, CI and the repo's
 8. **Branch protection:** the default branch, and `develop` if there is one, change only through a pull request,
    with force push and deletion blocked. Check both `gh api repos/{owner}/{repo}/rules/branches/<branch>` (rulesets)
    and `.../branches/<branch>/protection` (classic). A 403 asking to upgrade means the plan can't protect it: say so,
-   it is not a fixable gap.
+   it is not a fixable gap. A `404 Not Found` from the classic check (not `Branch not protected`) means you lack admin:
+   report it as unknown.
 
 ## Steps
 
