@@ -167,6 +167,13 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
   assert.match(devPrRes.text, /default review/);
   assert.strictEqual(devPrCalls.some(c => /ref=develop/.test(c[1])), false);
 
+  // the caller's casing of the repo name does not matter
+  assert.match(buildPrompt(stub([
+    [/compare\//, diff],
+    [/contents\/AGENTS\.md$/, 'default agents'],
+    [/contents\/REVIEW\.md$/, 'default review'],
+  ]), 'Org/App', { pr: devPr, head: HEAD, me: ME }).text, /default review/);
+
   // develop rules skipped when someone other than the owner created develop
   const otherDevCalls = [];
   const runOtherDev = stub([

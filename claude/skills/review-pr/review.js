@@ -50,9 +50,10 @@ function classify(run, repo, number, wanted) {
 
 // develop is trusted unless it is the PR's own branch, someone else created it, or its history can't be read.
 // An author with write access could otherwise push a "develop" holding their own rules.
-// An old develop may have no creation record; a freshly planted one always does.
+// An old develop may have no creation record. Later pushes to it are not checked: it is the integration branch,
+// so protecting it is the repo's job, as for the default branch.
 function trustsDevelop(run, repo, pr, me) {
-  if (pr.head.ref === 'develop' && pr.head.repo?.full_name === repo) return false;
+  if (pr.head.ref === 'develop' && pr.head.repo?.full_name === pr.base.repo.full_name) return false;
   try {
     return pages(run, `repos/${repo}/activity?ref=refs%2Fheads%2Fdevelop&per_page=100`)
       .every(e => e.activity_type !== 'branch_creation' || e.actor?.login === me);
@@ -128,6 +129,7 @@ function runReviewer(model, prompt) {
       for (const line of lines) {
         let event;
         try { event = JSON.parse(line); } catch { continue; }
+        if (!event) continue;
         why ||= unsafe(event);
         if (why) return child.kill('SIGKILL');
         if (event.type === 'system' && event.subtype === 'init') locked = true;
