@@ -285,7 +285,7 @@ function mergeProblem({ pr, auto, repo, dir }, cwd, view) {
   }
 }
 
-const mergeBlocked = why => `Merge blocked: ${why}. Get both reviews posted (ship-issue step 6). The owner's OK does not replace them; to skip them the owner merges it themselves.`;
+const mergeBlocked = why => `Merge blocked: ${why}. Get both reviews posted (the review-pr skill). The owner's OK does not replace them; to skip them the owner merges it themselves.`;
 const pushBlocked = why => `Push blocked: ${why}. Pushing to main is the owner's action; push a branch and open a PR instead.`;
 
 // The message to block with, or null.

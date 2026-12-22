@@ -1,6 +1,6 @@
 ---
 name: ship-issue
-description: Take a GitHub issue, or a batch of them, from reading it to a reviewed PR in the user's own repos - agy develops, Claude specs and checks, verify, two fresh reviews, then merge only if the repo allows it. Use for "work on issue #N", a list of issues, an overnight run, opening or reviewing your own PR, or wherever docs say "ship-pr" (ValorantApp, party-games).
+description: Take a GitHub issue, or a batch of them, from reading it to a reviewed PR in the user's own repos - agy develops, Claude specs and checks, verify, two fresh reviews, then merge only if the repo allows it. Use for "work on issue #N", a list of issues, an overnight run, opening your own PR, or wherever docs say "ship-pr" (ValorantApp, party-games).
 ---
 
 # Ship an issue
@@ -44,19 +44,8 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
    Stuck after 3 rounds: stop and report.
 5. **PR.** Commit, push and open it against the integration branch, with the issue link, what was verified,
    the verdict, anything skipped, and screenshots for UI changes.
-6. **Review**, two fresh reviewers in parallel, both given one prompt file (`REVIEW.md`, the issue and PR text, `gh pr diff <n>`). Put it in the review worktree and
-   keep it out of any commit, because agy may not read the scratchpad. A diff cut at ~120k characters gets no `ok`
-   unless the reviewer then reads the rest:
-   - **Claude:** Agent tool, `model: sonnet`; `opus` if over ~400 changed lines (not counting lockfiles or generated
-     files) or touching auth, secrets, permissions, payments, data migration or deletion, or CI. Not a fork, read-only.
-     It names the head commit and ends with the verdict line.
-   - **Gemini:** `git worktree add --detach <scratchpad>/review <head>`, then `agy-run.sh read` there with the same
-     prompt, same output rules.
-
-   Post each review as a comment via the `pr-reply` skill (automated footer naming the writer), headed
-   `## Automated review (Claude <model>)` or `(Gemini)`, naming the commit, after checking it for secrets, host names and IPs.
-   Keep that heading, the short commit sha and the reviewer's own `VERDICT:` line exactly: the merge hook reads them.
-
+6. **Review** with the `review-pr` skill, passing the pushed head commit: two fresh reviewers, both posted on the PR.
+   If it says the PR isn't the owner's alone, it saves a draft instead: hand off, the run can't merge it.
 7. **Fix.** Blocker and major findings must be fixed or answered on the PR with the reason; list unfixed minor
    ones there. A verdict covers only the commit it read, so a push needs a new review. A missing verdict counts
    as changes needed. No agreement after 2 rounds: stop and ask the owner.

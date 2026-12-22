@@ -1,6 +1,6 @@
 ---
 name: pr-reply
-description: Write anything that gets posted on a GitHub PR or issue - review comments, replies to contributors, review summaries, approvals or change requests - in the user's repos. Adds the Claude-written footer and enforces that the user reads every message to another person before it is sent. Use for "review this PR", "reply to", "comment on #N", "post the findings".
+description: Write anything that gets posted on a GitHub PR or issue - review comments, replies to contributors, review summaries, approvals or change requests - in the user's repos. Adds the Claude-written footer and enforces that the user reads every message to another person before it is sent. Use for "reply to", "comment on #N", "post the findings". To review a PR, use review-pr.
 ---
 
 # Reply on a PR
@@ -27,12 +27,13 @@ Gemini (agy) workers follow this skill too, but never post on someone else's PR:
 | The user's own PR: automated reviews, fix notes, status comments made during a ship-issue or release run the user started | Send without asking, automated footer.                       |
 | Anything else on the user's own PR                                                                                        | Show it first, unless the user said to send it.              |
 
-"Unless stated otherwise" means a standing instruction from the user for that kind of message. A "yes" to one
+"Unless stated otherwise" means a standing instruction from the user for that kind of message. A `review-pr` draft for someone else's PR already carries the approved footer: show it verbatim and post it only with
+that skill's `post` command, after a clear yes. A "yes" to one
 draft covers that draft only. Edited after approval? Show it again.
 
 ## Flow
 
-1. Review the change as the repo's `REVIEW.md` (or AGENTS.md) says. Findings need file:line and a concrete failure.
+1. Reviewing a PR: use `review-pr`, which replaces steps 1-4 for someone else's PR. Otherwise follow the repo's `REVIEW.md` (or AGENTS.md). Findings need file:line and a concrete failure.
 2. Draft: lead with the verdict (ok, or what blocks merge), then the few things that matter. Be kind and specific to
    contributors; they are friends. Ask for fixes as a short list. No praise padding, no unverified claims: say
    what you tested and what you didn't.
