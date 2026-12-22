@@ -5,15 +5,21 @@ description: Take a GitHub issue, or a batch of them, from reading it to a revie
 
 # Ship an issue
 
-This skill is the process. The repo supplies the facts: `AGENTS.md` (verify and e2e commands, branch names,
-merge rules, protected paths) and `REVIEW.md` (review rubric; without one, review for correctness and security).
-If something needed is missing, leave the PR open and say what is missing.
+This skill is the process. The repo supplies the facts and its own rules. Repos don't script the workflow.
 
-Already have a finished change? Start at step 5. "Leave PRs open" from the user overrides any merge rule.
+## Repo contract
+
+What a repo must state (verify command, naming, `REVIEW.md` with a `VERDICT:` line, merge policy, hard stops) is
+listed in the `shape-repo` skill. Two rules apply here:
+
+- The repo's merge policy always wins over this skill. **No stated policy means hand off, never merge.**
+- Obey the repo's hard stops (no prod access, secrets rules) and repeat them in every agy brief.
+
+Something missing: say what, leave the PR open, and offer `shape-repo`.
 
 ## Batches
 
-One issue per Claude session, start to finish, following "Orchestrating multiple issues" in the user
+One issue per Claude session, start to finish (a release run below is the orchestrator handing issues to such sessions one by one), following "Orchestrating multiple issues" in the user
 instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"`, see `hc --skill`).
 
 - Put in each task: the issue, this skill's name, the run's merge choice, and your terminal id.
@@ -38,25 +44,39 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
    Stuck after 3 rounds: stop and report.
 5. **PR.** Commit, push and open it against the integration branch, with the issue link, what was verified,
    the verdict, anything skipped, and screenshots for UI changes.
-6. **Review**, two fresh reviewers in parallel:
+6. **Review**, two fresh reviewers in parallel, both given one prompt file (`REVIEW.md`, the issue and PR text, `gh pr diff <n>`). Put it in the review worktree and
+   keep it out of any commit, because agy may not read the scratchpad. A diff cut at ~120k characters gets no `ok`
+   unless the reviewer then reads the rest:
    - **Claude:** Agent tool, `model: sonnet`; `opus` if over ~400 changed lines (not counting lockfiles or generated
      files) or touching auth, secrets, permissions, payments, data migration or deletion, or CI. Not a fork, read-only.
-     Give it the PR number and `REVIEW.md`; it reads `gh pr diff` without relying on the description, names the head
-     commit, and ends with `VERDICT: ok` or `VERDICT: changes needed`.
-   - **Gemini:** the repo's review script if it has one. party-games: `pnpm review-pr <n>` with
-     `AGY_RUN="$HOME/.claude/skills/antigravity/scripts/agy-run.sh"`; it posts its own comment and exits 1 when
-     the verdict isn't ok. Otherwise `git worktree add --detach <scratchpad>/review <head>`, write `gh pr diff <n>`
-     to `pr.diff` in it, and run `agy-run.sh read` there with the same instructions.
+     It names the head commit and ends with the verdict line.
+   - **Gemini:** `git worktree add --detach <scratchpad>/review <head>`, then `agy-run.sh read` there with the same
+     prompt, same output rules.
 
-   Post each review you ran by hand as a comment headed `## Automated review (Claude <model>)` or `(Gemini)`,
-   naming the commit, after checking it for secrets, host names and IPs.
+   Post each review as a comment via the `pr-reply` skill (automated footer naming the writer), headed
+   `## Automated review (Claude <model>)` or `(Gemini)`, naming the commit, after checking it for secrets, host names and IPs.
 
 7. **Fix.** Blocker and major findings must be fixed or answered on the PR with the reason; list unfixed minor
    ones there. A verdict covers only the commit it read, so a push needs a new review. A missing verdict counts
    as changes needed. No agreement after 2 rounds: stop and ask the owner.
-8. **Merge or hand off.** Merge only if `AGENTS.md` allows it, both verdicts are ok, checks are green and the run
-   didn't say leave open. Use `--admin` only where `AGENTS.md` says so. Never merge or approve someone else's PR or
+8. **Merge or hand off.** Merge only if the repo's merge policy allows it, both verdicts are ok, checks are green (read the guard and replay results too where the repo has them, green CI can hide a difference) and the run
+   didn't say leave open. Use `--admin` only where the policy says so. Never merge or approve someone else's PR or
    one labelled `needs-human`, never merge into `main`, never change rulesets or checks.
+
+## Release runs
+
+When the owner names a release scope (an ordered list of issues, often tracked on a roadmap issue), work through it
+without waiting:
+
+- Per issue: the steps above, then the next issue. Branch from the integration branch, never an unmerged branch.
+- Keep the handoff note in memory current.
+- Blocked on the owner (owner-merge files, a decision, a secret, QA only they can do): mark the PR with the repo's
+  owner label (`needs-owner` if it has none), add a "Needs the owner" section with exactly what is needed, and move
+  to an independent issue (say on the PR if a later issue depends on it). Never use `--admin` or change rules to get past it.
+- Keep one running status comment on the roadmap issue (done, in review, needs-owner with links, next).
+- Stop when the scope is done, Claude or agy quota runs out (ask before moving work between them), or nothing is unblocked.
+  End with: merged, waiting on the owner (exact asks), and what to QA before a release.
+- Never merge into the release branch; releases are the owner's.
 
 ## Report
 

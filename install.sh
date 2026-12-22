@@ -26,7 +26,7 @@ link() { # link <real dir> <path> <backup name>
 mkdir -p "$HOME/.claude/skills" "$HOME/.gemini/config/skills"
 link "$repo/claude/hooks" "$HOME/.claude/hooks" hooks
 for d in "$repo"/claude/skills/*; do link "$d" "$HOME/.claude/skills/${d##*/}" "claude-${d##*/}"; done
-link "$repo/claude/skills/pr-reply" "$HOME/.gemini/config/skills/pr-reply" gemini-pr-reply  # agy writes PR comments too
+for s in pr-reply shape-repo; do link "$repo/claude/skills/$s" "$HOME/.gemini/config/skills/$s" "gemini-$s"; done  # skills agy can follow; ship-issue/handoff drive Claude tools
 for d in "$HOME"/.agents/skills/*; do
   [ -f "$d/SKILL.md" ] || continue
   link "$d" "$HOME/.claude/skills/${d##*/}" "claude-${d##*/}"
@@ -42,6 +42,7 @@ fi
 
 agy="$HOME/.gemini/config/AGENTS.md"
 [ -e "$agy" ] || printf '# This machine\n\n- %s\n' "$machine" > "$agy"
+grep -qsF "$repo_md/agy/AGENTS.md" "$agy" || printf '\n@[Worker rules](%s/agy/AGENTS.md)\n' "$repo_md" >> "$agy"
 
 echo "OK"
 if [ -d "$backup" ]; then echo "Replaced files are in $backup"; fi

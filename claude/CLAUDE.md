@@ -1,6 +1,7 @@
 # User-level instructions
 
 ## Delegating to Google Antigravity (Gemini)
+
 - The user has a Google AI Pro subscription (Verizon trial, Gemini Helium only, ends
   2027-05-22) with quota separate from Claude. Make real use of it.
 - **Delegate by default, not only when you'd spawn a subagent.** Claude plans, writes the
@@ -10,10 +11,10 @@
   - research questions
   - boilerplate, test scaffolding, and first drafts of well-specified pieces
   - independent per-file/per-topic jobs (fan out several agy agents in parallel, after a quota check)
-  Also use agy instead of a Sonnet/Haiku subagent. Keep on Claude: subtle debugging,
-  security-sensitive changes, tightly coupled multi-file edits, tiny tasks cheaper to do
-  inline than to brief, and anything the user asked Claude to do personally. When you skip
-  delegation for a task in the list above, have a concrete reason.
+    Also use agy instead of a Sonnet/Haiku subagent. Keep on Claude: subtle debugging,
+    security-sensitive changes, tightly coupled multi-file edits, tiny tasks cheaper to do
+    inline than to brief, and anything the user asked Claude to do personally. When you skip
+    delegation for a task in the list above, have a concrete reason.
 - **Make agy the first thing you consider, every time.** The user should never have to remind
   you it exists. At the start of any non-trivial task (and when planning next steps), ask "which
   parts can agy do?" and delegate those in the same breath as starting the rest. Don't do
@@ -35,7 +36,13 @@
   mean spawning Claude subagents in hc in place of agy delegation. Also use hc for slow
   builds/tests so the session stays reachable.
 
+## New repos
+
+- In the main session (not a helper or worker), before the first edit in a repo you haven't checked,
+  run the `shape-repo` skill: it lists what the repo lacks and proposes fixes. Once per repo.
+
 ## Orchestrating multiple issues
+
 - Run each issue in its own Claude session (herdr), start to finish. This is the one case where
   Claude sessions in hc are wanted.
 - The orchestrator only assigns, tracks and escalates. It never reads source, diffs or logs.

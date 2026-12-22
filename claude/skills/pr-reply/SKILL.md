@@ -21,18 +21,18 @@ Gemini (agy) workers follow this skill too, but never post on someone else's PR:
 
 ## Who gets what
 
-| Target                                                                       | Before sending                                               |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| Someone else's PR or issue (friends, contributors)                           | Always show the user the full text and wait for a clear yes. |
-| The user's own PR, automated review (`pnpm review-pr`, step 5 of ship-issue) | Send without asking, automated footer.                       |
-| Anything else on the user's own PR                                           | Show it first, unless the user said to send it.              |
+| Target                                                                                                                    | Before sending                                               |
+| ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Someone else's PR or issue (friends, contributors)                                                                        | Always show the user the full text and wait for a clear yes. |
+| The user's own PR: automated reviews, fix notes, status comments made during a ship-issue or release run the user started | Send without asking, automated footer.                       |
+| Anything else on the user's own PR                                                                                        | Show it first, unless the user said to send it.              |
 
 "Unless stated otherwise" means a standing instruction from the user for that kind of message. A "yes" to one
 draft covers that draft only. Edited after approval? Show it again.
 
 ## Flow
 
-1. Review the change as the repo's AGENTS.md / REVIEW.md says. Findings need file:line and a concrete failure.
+1. Review the change as the repo's `REVIEW.md` (or AGENTS.md) says. Findings need file:line and a concrete failure.
 2. Draft: lead with the verdict (ok, or what blocks merge), then the few things that matter. Be kind and specific to
    contributors; they are friends. Ask for fixes as a short list. No praise padding, no unverified claims: say
    what you tested and what you didn't.
@@ -40,8 +40,3 @@ draft covers that draft only. Edited after approval? Show it again.
 4. Post with `gh pr comment <n> --body-file <file>` (or `gh pr review --comment`).
 5. Never approve, request changes, or merge on a contributor's PR; that is the owner's action. Only comment.
 6. Confirm to the user what was posted and where.
-
-## Tooling gap
-
-`pnpm review-pr` posts its own comment. Its text must include the automated footer; if it doesn't, fix the script
-or post the footer yourself afterwards.

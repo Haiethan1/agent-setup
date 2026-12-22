@@ -1,0 +1,37 @@
+---
+name: shape-repo
+description: Check whether a repo has what the user's workflows need (commands, naming, review rubric, merge policy, hard stops) and propose fixes. Use when starting work in a repo for the first time, when asked to "shape" or "check" a repo, or when ship-issue finds something missing. Read-only until the user agrees.
+---
+
+# Shape a repo
+
+The user's skills hold the workflows. A repo holds its own facts, tools and rules, and never scripts the workflow.
+This skill compares a repo with the list below and proposes fixes. It runs once per repo, before the first edit,
+in the main session only (not in helper or worker sessions).
+
+## Repo contract
+
+Look in `AGENTS.md` (or `GEMINI.md`/`CLAUDE.md`), `REVIEW.md`, CI and the repo's scripts:
+
+1. **Commands:** build, test, and a verify command whose output says pass or fail; e2e or guard commands if any.
+2. **Naming:** branch and commit names, how a PR links its issue (CI should enforce it).
+3. **Review rubric:** `REVIEW.md`, ending in `VERDICT: ok` or `VERDICT: changes needed`.
+4. **Merge policy:** who may merge what, whether `--admin` is allowed, owner-only paths and conditions, branches never merged by agents.
+5. **Hard stops:** prod access, secrets, data rules.
+6. **Local notes:** a gitignored place for personal setup (`CLAUDE.local.md`, `*.local.md`), and none of that setup in committed files.
+7. **Repo skills:** if the repo ships skills, `.agents/skills.json` (or `.agents/skills/`) so Gemini can use them too.
+
+## Steps
+
+1. Run the check: read the files, run nothing that changes state. List each missing or stale item with a one-line fix
+   and a size. A repo reference to a skill or script that no longer exists counts as stale.
+2. Own repo (the user owns it, or created it; for a fork or a repo with several owners, ask): offer to fix gaps
+   through the normal issue and PR flow. Committed files hold repo facts only, never the user's tools or paths.
+3. Someone else's repo: never commit shaping. Put the missing facts in `CLAUDE.local.md` and hide it with
+   `.git/info/exclude` (not `.gitignore`, which is tracked). Follow the repo's own contribution rules. Offer a
+   suggestion to the maintainer only if the user asks.
+4. Git worktrees do not carry ignored files: copy the local notes into each worktree you create.
+5. If this session keeps memory, note that the repo was checked and when, so the next session doesn't repeat it.
+   Re-run on request.
+
+Report: the gap list, what you will change, what you need from the user. Change nothing before they agree.
