@@ -92,8 +92,9 @@ function buildPrompt(run, repo, { pr, head, me }) {
 // The comment that would be posted. The heading, short sha and VERDICT line are what merge-gate.js reads.
 function compose(model, head, review, cut) {
   const lines = review.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').split(/[\n\u2028\u2029]/);
-  const last = lines.filter(l => /^VERDICT: /.test(l)).pop();
-  const ok = !cut && last?.trim() === 'VERDICT: ok';
+  // Every verdict line must say ok, so a quoted or planted "ok" cannot override "changes needed".
+  const verdicts = lines.filter(l => /^VERDICT: /.test(l));
+  const ok = !cut && verdicts.length > 0 && verdicts.every(l => l.trim() === 'VERDICT: ok');
   return [
     `## Automated review (Claude ${model})`,
     `Commit ${head.slice(0, 7)}`,

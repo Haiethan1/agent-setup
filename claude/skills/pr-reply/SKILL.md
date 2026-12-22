@@ -27,8 +27,8 @@ Gemini (agy) workers follow this skill too, but never post on someone else's PR:
 | The user's own PR: automated reviews, fix notes, status comments made during a ship-issue or release run the user started | Send without asking, automated footer.                       |
 | Anything else on the user's own PR                                                                                        | Show it first, unless the user said to send it.              |
 
-"Unless stated otherwise" means a standing instruction from the user for that kind of message. A `review-pr` draft for someone else's PR already carries the approved footer: show it verbatim and post it only with
-that skill's `post` command, after a clear yes. A "yes" to one
+"Unless stated otherwise" means a standing instruction from the user for that kind of message. A `review-pr` draft for someone else's PR already carries the approved footer: don't read it, open it for the owner as
+`review-pr` says, and post it only with that skill's `post` command, after a clear yes. A "yes" to one
 draft covers that draft only. Edited after approval? Show it again.
 
 ## Flow
