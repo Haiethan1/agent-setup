@@ -181,6 +181,7 @@ async function start(spec, wanted, run = gh) {
   }
   const model = pr.additions + pr.deletions > 400 ? 'opus' : 'sonnet';
   const body = compose(model, head, await runReviewer(model, prompt.text), prompt.cut);
+  fs.rmSync(path.join(dir, 'posted'), { force: true }); // a new review of the same commit is a new draft
   fs.writeFileSync(path.join(dir, 'draft.md'), body);
   return { ...out, draft: path.join(dir, 'draft.md'), hash: hash(body), verdict: body.match(/^VERDICT: .*$/gm).pop() };
 }

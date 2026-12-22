@@ -13,7 +13,8 @@ node ~/.claude/skills/review-pr/review.js start 123
 ```
 
 A review asked for with `queue review <repo>#<n>` runs in its own session, pinned to that moment's commit
-(`REVIEW_PIN`); after a new push, ask again. `queue drafts` and `queue post` are the owner's terminal commands for
+(`REVIEW_PIN`); after a new push, ask again. In such a session post nothing on your own, even when `mine` is true: show
+the reviews and wait for the owner to approve them. `queue drafts` and `queue post` are the owner's terminal commands for
 waiting drafts. In a `queue review` session on someone else's PR, the owner can also type `draft` to see the text.
 
 It refuses unless the owner opened the PR, is assigned, or was asked to review it. Tell the owner why and stop.

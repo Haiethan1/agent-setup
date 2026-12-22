@@ -16,7 +16,7 @@ List your clones in `~/.config/agent-queue.json`, then run `install.sh` (macOS; 
 
     {"repos": {"ValorantApp": "/path/to/ValorantApp"}}
 
-- `queue review ValorantApp#123` reviews that commit in its own tab with Remote Control. After a push, ask again.
+- `queue review ValorantApp#123` reviews that commit in its own tab with Remote Control. After a push, ask again. Nothing is posted until you approve it, on your own PRs too.
 - From the phone: Claude app, Code tab, this Mac, the repo's folder, "review #123".
 - `queue drafts` shows drafts for other people's PRs; `queue post ValorantApp#123` posts one after you confirm. In the review session, typing `draft` shows it.
 

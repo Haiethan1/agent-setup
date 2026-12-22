@@ -63,8 +63,9 @@ function open(term, repo, folder, argv, sh) {
 // Settings for the sessions we start, kept outside the checkout: a server refuses new sessions once its file changes.
 function settings(file, events, extra = {}) {
   const hooks = Object.fromEntries(Object.entries(events).map(([event, sub]) => [event,
-    [{ matcher: '*', hooks: [{ type: 'command', command: `"${process.execPath}" "${__filename}" ${sub}`, onFailure: 'block' }] }]]));
-  return save(file, { ...extra, hooks });
+    [{ matcher: '*', hooks: [{ type: 'command', command: `node "${__filename}" ${sub}`, onFailure: 'block' }] }]]));
+  // --settings outranks the clone's own settings files, so they can't switch the hooks off.
+  return save(file, { ...extra, disableAllHooks: false, hooks });
 }
 
 function review(spec, sh = run, api = gh) {
@@ -79,7 +80,7 @@ function review(spec, sh = run, api = gh) {
   open(termName('rv', number, head.slice(0, 7), name), name, folder, [
     'env', `REVIEW_PIN=${pr}@${head}`,
     'claude', '--remote-control', title, '--settings', settings('review-settings.json', { UserPromptSubmit: 'show-draft' }),
-    `Use the review-pr skill on ${pr}, at commit ${head} only. The owner asked for this review with "queue review".`,
+    `Use the review-pr skill on ${pr}, at commit ${head} only. The owner asked for this review with "queue review": post nothing, show the reviews here and wait until the owner approves them in this session.`,
   ], sh);
   return `${title} opened at commit ${head.slice(0, 7)}. Follow it in Herdr or Remote Control.`;
 }
@@ -127,7 +128,7 @@ function showDraft({ prompt }, pin = process.env.REVIEW_PIN || '') {
   return { decision: 'block', reason: text, hookSpecificOutput: { hookEventName: 'UserPromptSubmit', suppressOriginalPrompt: true } };
 }
 
-// Drafts not posted yet, newest first. An owner's PR has none: its reviews are posted directly.
+// Drafts not posted yet, newest first. An owner's PR has none: its reviews are shown in the review session.
 function drafts() {
   let dirs = [];
   try { dirs = fs.readdirSync(state()); } catch (e) { if (e.code !== 'ENOENT') throw e; }
@@ -169,7 +170,8 @@ async function publish(spec, { api = gh, tty = process.stdin.isTTY && process.st
   const draft = found.find(d => d.head === current);
   if (!draft) throw new Error(`not posted: the draft is for an older commit. Run: queue review ${spec}`);
   const body = fs.readFileSync(path.join(draft.dir, 'draft.md'), 'utf8');
-  console.log(printable(body));
+  if (printable(body) !== body) throw new Error(`not posted: the draft has hidden control characters: ${path.join(draft.dir, 'draft.md')}`);
+  console.log(body);
   if (!/^y(es)?$/i.test((await confirm(`Post this on ${repo}#${number}? [y/N] `)).trim())) return 'Not posted.';
   return post(api, draft.dir, hash(body)); // refuses if the file or the head changed while it was on screen
 }

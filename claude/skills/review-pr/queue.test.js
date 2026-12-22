@@ -104,6 +104,7 @@ const mkDraft = (stateDir, name, meta, body, { posted } = {}) => {
       assert.ok(dashIdx !== -1);
       const after = args.slice(dashIdx + 1);
       assert.ok(after.includes(`REVIEW_PIN=${REPO}#7@${HEAD}`));
+      assert.match(after.at(-1), /post nothing/);
       const rcIdx = after.indexOf('--remote-control');
       assert.ok(rcIdx !== -1 && after[rcIdx + 1] === 'Review App #7');
 
@@ -163,6 +164,7 @@ const mkDraft = (stateDir, name, meta, body, { posted } = {}) => {
       assert.strictEqual(fs.existsSync(settingsFile), true);
       const cfg = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
       const hookDefs = Object.values(cfg.hooks).flatMap(arr => arr.flatMap(entry => entry.hooks));
+      assert.strictEqual(cfg.disableAllHooks, false);
       assert.ok(hookDefs.length > 0);
       for (const h of hookDefs) assert.strictEqual(h.onFailure, 'block');
 
@@ -275,6 +277,12 @@ const mkDraft = (stateDir, name, meta, body, { posted } = {}) => {
         },
       }), /not the text/);
       assert.strictEqual(changeCalls.some(c => c[1].includes('/comments')), false);
+      fs.writeFileSync(path.join(curDir, 'draft.md'), curBody);
+
+      // Hidden control characters: refused, nothing posted
+      fs.writeFileSync(path.join(curDir, 'draft.md'), 'body ' + String.fromCharCode(0x9b) + '2J');
+      await assert.rejects(() => publish('App#7', { tty: true, api: noApi, confirm: async () => 'y' }), /control characters/);
+      assert.strictEqual(noCalls.some(c => c[1].includes('/comments')), false);
       fs.writeFileSync(path.join(curDir, 'draft.md'), curBody);
 
       // Answer 'y' posts exact shown body once
