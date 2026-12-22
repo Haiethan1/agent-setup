@@ -10,4 +10,14 @@ One copy of the user-level Claude Code and Antigravity setup, for every machine.
 - Machine-specific lines (OS, shell) stay in `~/.claude/CLAUDE.md` and `~/.gemini/config/AGENTS.md`, written once by the installer.
 - Not here: `settings.json`, memory, credentials.
 
+## Review requests
+
+List your clones in `~/.config/agent-queue.json`, then run `install.sh` (macOS; needs a Herdr space named after each repo):
+
+    {"repos": {"ValorantApp": "/path/to/ValorantApp"}}
+
+- `queue review ValorantApp#123` reviews that commit in its own tab with Remote Control. After a push, ask again.
+- From the phone: Claude app, Code tab, this Mac, the repo's folder, "review #123".
+- `queue drafts` shows drafts for other people's PRs; `queue post ValorantApp#123` posts one after you confirm. In the review session, typing `draft` shows it.
+
 Whatever the installer replaces is moved to `~/.claude/agent-setup-backup/`, never deleted. Nothing prunes that folder: delete it once you have checked the result. Run the script again after adding a skill.

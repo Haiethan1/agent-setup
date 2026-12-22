@@ -152,15 +152,21 @@ const hash = text => crypto.createHash('sha256').update(text).digest('hex').slic
 
 // Posts exactly the approved text, and only while the PR is still at the reviewed commit.
 function post(run, dir, approved) {
+  if (fs.existsSync(path.join(dir, 'posted'))) throw new Error('not posted: this draft was already posted');
   const { repo, number, head } = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
   const body = fs.readFileSync(path.join(dir, 'draft.md'), 'utf8');
   if (hash(body) !== approved) throw new Error('not posted: the draft is not the text that was approved');
   if (api(run, `repos/${repo}/pulls/${number}`).head.sha !== head) throw new Error('not posted: the PR has a new commit, review it again');
-  return run('api', `repos/${repo}/issues/${number}/comments`, '-f', `body=${body}`, '-q', '.html_url').trim();
+  const url = run('api', `repos/${repo}/issues/${number}/comments`, '-f', `body=${body}`, '-q', '.html_url').trim();
+  fs.writeFileSync(path.join(dir, 'posted'), url);
+  return url;
 }
 
 async function start(spec, wanted, run = gh) {
   const { repo, number } = parsePr(spec, () => JSON.parse(run('repo', 'view', '--json', 'nameWithOwner')).nameWithOwner);
+  // "queue review" pins the commit it was asked about, so a later push is never read under that request.
+  const [pinned, pin] = (process.env.REVIEW_PIN || '').split('@');
+  if (pin && pinned.toLowerCase() === `${repo}#${number}`.toLowerCase()) wanted = pin;
   const info = classify(run, repo, number, wanted);
   const prompt = buildPrompt(run, repo, info);
   const { head, mine, pr } = info;

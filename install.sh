@@ -44,5 +44,31 @@ agy="$HOME/.gemini/config/AGENTS.md"
 [ -e "$agy" ] || printf '# This machine\n\n- %s\n' "$machine" > "$agy"
 grep -qsF "$repo_md/agy/AGENTS.md" "$agy" || printf '\n@[Worker rules](%s/agy/AGENTS.md)\n' "$repo_md" >> "$agy"
 
+# queue: review requests (review-pr skill). The job keeps a remote-control server per repo in ~/.config/agent-queue.json.
+# It goes through hc because macOS denies launchd jobs the repos on an external drive; the hc core has that access.
+if [ -z "$win" ]; then
+  mkdir -p "$HOME/.local/bin" "$HOME/Library/LaunchAgents" "$HOME/.claude/review-drafts"
+  link "$repo/claude/skills/review-pr/queue.js" "$HOME/.local/bin/queue" queue
+  plist="$HOME/Library/LaunchAgents/local.queue-serve.plist"
+  cat > "$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.queue-serve</string>
+  <key>ProgramArguments</key><array>
+    <string>$HOME/.local/bin/hc</string><string>run</string><string>--rm</string><string>--no-notify</string><string>--no-parent</string>
+    <string>--name</string><string>queue-serve</string><string>--</string><string>$HOME/.local/bin/queue</string><string>serve</string>
+  </array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>60</integer>
+  <key>StandardOutPath</key><string>$HOME/.claude/review-drafts/serve.log</string>
+  <key>StandardErrorPath</key><string>$HOME/.claude/review-drafts/serve.log</string>
+</dict></plist>
+EOF
+  launchctl bootout "gui/$(id -u)/local.queue-serve" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$plist"
+fi
+
 echo "OK"
 if [ -d "$backup" ]; then echo "Replaced files are in $backup"; fi

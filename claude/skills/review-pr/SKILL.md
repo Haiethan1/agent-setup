@@ -12,6 +12,10 @@ repo, or pass `owner/repo#123`. Add `--head <full sha>` if the caller recorded t
 node ~/.claude/skills/review-pr/review.js start 123
 ```
 
+A review asked for with `queue review <repo>#<n>` runs in its own session, pinned to that moment's commit
+(`REVIEW_PIN`); after a new push, ask again. `queue drafts` and `queue post` are the owner's terminal commands for
+waiting drafts. In a `queue review` session on someone else's PR, the owner can also type `draft` to see the text.
+
 It refuses unless the owner opened the PR, is assigned, or was asked to review it. Tell the owner why and stop.
 It prints `mine`: true only if the owner opened the PR, it isn't from a fork and only the owner's account ever
 pushed to the branch. Never override it.
