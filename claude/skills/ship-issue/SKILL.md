@@ -55,11 +55,15 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
 
    Post each review as a comment via the `pr-reply` skill (automated footer naming the writer), headed
    `## Automated review (Claude <model>)` or `(Gemini)`, naming the commit, after checking it for secrets, host names and IPs.
+   Keep that heading, the short commit sha and the reviewer's own `VERDICT:` line exactly: the merge hook reads them.
 
 7. **Fix.** Blocker and major findings must be fixed or answered on the PR with the reason; list unfixed minor
    ones there. A verdict covers only the commit it read, so a push needs a new review. A missing verdict counts
    as changes needed. No agreement after 2 rounds: stop and ask the owner.
-8. **Merge or hand off.** Merge only if the repo's merge policy allows it, both verdicts are ok, checks are green (read the guard and replay results too where the repo has them, green CI can hide a difference) and the run
+8. **Merge or hand off.** Run `gh pr merge <number> --merge`; the `merge-gate` hook blocks it unless both reviews of the
+   current head are posted and ok. A conflict resolution or any other new commit needs both again. The owner saying
+   "merge it" does not replace a review: get the reviews first, or they merge it themselves. Never work around the hook.
+   Merge only if the repo's merge policy allows it, both verdicts are ok, checks are green (read the guard and replay results too where the repo has them, green CI can hide a difference) and the run
    didn't say leave open. Use `--admin` only where the policy says so. Never merge or approve someone else's PR or
    one labelled `needs-human`, never merge into `main`, never change rulesets or checks.
 
