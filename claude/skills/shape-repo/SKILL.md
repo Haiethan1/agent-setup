@@ -20,6 +20,8 @@ Look in `AGENTS.md` (or `GEMINI.md`/`CLAUDE.md`), `REVIEW.md`, CI and the repo's
 5. **Hard stops:** prod access, secrets, data rules.
 6. **Local notes:** a gitignored place for personal setup (`CLAUDE.local.md`, `*.local.md`), and none of that setup in committed files.
 7. **Repo skills:** if the repo ships skills, `.agents/skills.json` (or `.agents/skills/`) so Gemini can use them too.
+8. **Branch protection:** `develop` and `main` change only through a pull request, with force push and deletion
+   blocked (check: `gh api repos/{owner}/{repo}/rules/branches/<branch>`).
 
 ## Steps
 
