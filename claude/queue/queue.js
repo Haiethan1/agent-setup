@@ -111,13 +111,17 @@ function checkResults(run, repo, jobs) {
   if (!guard.includes('No removed assertions, new [Ignore]s, deleted tests or re-approved snapshots.') || guard.some(l => /finding\(s\)/.test(l)))
     refuse('the test-weakening guard has findings, or its result cannot be read');
   const verdicts = log('replay').filter(l => /^(IDENTICAL|DIFFERENT|SKIPPED)\b/.test(l));
-  if (verdicts.length !== 1 || !verdicts[0].startsWith('IDENTICAL:')) refuse(`the replay is not IDENTICAL (${verdicts[0] || 'no result'})`);
+  if (verdicts.length !== 1 || !verdicts[0].startsWith('IDENTICAL:')) refuse(`the replay is not IDENTICAL (${verdicts.join('; ') || 'no result'})`);
 }
 
 // The newest pull_request run of every workflow on this commit must be green, with every expected job.
-function checkCi(run, repo, number, head, config) {
+function checkCi(run, repo, { number, created_at }, head, config) {
+  // Runs belong to a commit, not a PR, so another PR at this head could lend this one its green run.
+  const others = pages(run, `repos/${repo}/commits/${head}/pulls?per_page=100`).flat()
+    .filter(p => p.number !== number && p.state === 'open' && p.head.sha === head);
+  if (others.length) refuse(`CI cannot be told apart from that of PR #${others[0].number}, which has the same head`);
   const newest = new Map();
-  for (const r of pages(run, `repos/${repo}/actions/runs?head_sha=${head}&event=pull_request&per_page=100`).flatMap(p => p.workflow_runs))
+  for (const r of pages(run, `repos/${repo}/actions/runs?head_sha=${head}&event=pull_request&per_page=100`).flatMap(p => p.workflow_runs).filter(r => !(r.created_at < created_at)))
     if (!(newest.get(r.path)?.run_number > r.run_number)) newest.set(r.path, r);
   // A stacked PR moved onto develop keeps green results measured against its old base.
   const moved = pages(run, `repos/${repo}/issues/${number}/events?per_page=100`).flat()
@@ -156,7 +160,7 @@ function inspect(run, { repo, number, config }) {
   const develop = api(run, `repos/${repo}/git/ref/heads/develop`).object.sha;
   checkReviews(run, repo, number, head, config);
   checkFiles(run, repo, pr, develop);
-  checkCi(run, repo, number, head, config);
+  checkCi(run, repo, pr, head, config);
   return { head, develop };
 }
 

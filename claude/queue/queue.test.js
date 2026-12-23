@@ -34,6 +34,7 @@ function makeState(name = 'ValorantApp', mutate = () => {}) {
     develop: DEVELOP,
     pr: {
       number: 12,
+      created_at: '2026-12-22T09:00:00Z',
       state: 'open',
       draft: false,
       merged: false,
@@ -53,6 +54,7 @@ function makeState(name = 'ValorantApp', mutate = () => {}) {
     highImpactText: 'src/core/**\n',
     files: [{ filename: 'src/app.js', status: 'modified' }],
     reviews: [],
+    siblings: [],
     events: [],
     runs: [{ id: 10, path: '.github/workflows/ci.yml', created_at: '2026-12-22T10:00:00Z', run_number: 1, status: 'completed', conclusion: 'success' }],
     jobsByRun: { 10: jobs },
@@ -106,6 +108,7 @@ function fakeGh(state) {
       }
       if (url === `repos/${state.repo}/pulls/${state.pr.number}/reviews?per_page=100`) return JSON.stringify([state.reviews]);
       if (url === `repos/${state.repo}/issues/${state.pr.number}/events?per_page=100`) return JSON.stringify([state.events]);
+      if (url === `repos/${state.repo}/commits/${state.pr.head.sha}/pulls?per_page=100`) return JSON.stringify([[state.pr, ...state.siblings]]);
       const jobsMatch = url.match(new RegExp(`^repos/${state.repo}/actions/runs/(\\d+)/jobs\\?per_page=100$`));
       if (jobsMatch) {
         assert.deepStrictEqual(rest.slice(1), ['--paginate', '--slurp']);
@@ -193,6 +196,8 @@ async function main() {
     ['base changed after CI', 'ValorantApp#12', /base branch changed/, s => { s.events = [{ event: 'base_ref_changed', created_at: '2026-12-22T11:00:00Z' }]; }],
     ['later quoted ok', 'ValorantApp#12', /Claude/, s => { s.comments = [rev('Claude sonnet', HEAD.slice(0, 7), 'changes needed\nVERDICT: ok'), rev('Gemini')]; }],
     ['protected directory', 'ValorantApp#12', /protected files/, s => { s.protectedText = 'secrets/\n'; s.files = [{ filename: 'secrets/a.txt' }]; }],
+    ['another open PR at this head', 'ValorantApp#12', /PR #13/, s => { s.siblings = [{ number: 13, state: 'open', head: { sha: HEAD } }]; }],
+    ['only a run older than the PR', 'ValorantApp#12', /no successful run/, s => { s.runs[0].created_at = '2026-12-22T08:00:00Z'; }],
     ['non-queue repo', 'other/repo#1', /not a queue repo/, () => {}],
   ];
   for (const [label, spec, pattern, mutate] of refusedCases) {
@@ -338,6 +343,10 @@ async function main() {
     git(repo, 'commit', '-q', '-m', 'c2');
     const headConflict = git(repo, 'rev-parse', 'HEAD');
     assert.throws(() => quickCheck({ url: repo, head: headConflict, develop: devConflict, commands: checkCmd, env: process.env }), Refused);
+
+    const leak = [[process.execPath, '-e', "console.log(['github', 'pat', 'SECRET'].join('_')); process.exit(1)"]];
+    assert.throws(() => quickCheck({ url: repo, head: headA, develop: base, commands: leak, env: process.env }),
+      e => e.message.includes('[token]') && !e.message.includes('github_pat_SECRET'));
 
     // 6. limitedLogin, lock, globs.
     assert.throws(() => limitedLogin({}, path.join(tmp, 'missing'), () => { throw new Error('nope'); }), Refused);
