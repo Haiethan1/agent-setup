@@ -1089,7 +1089,8 @@ async function main() {
     sh(repo, 'worktree', 'lock', wt);
     w.setAside('party-games', 7, { repos: dir, env: () => process.env, note, stamp: 2 });
     assert.strictEqual(fs.existsSync(wt), false);
-    assert.strictEqual(sh(repo, 'branch', '--list', 'develop'), 'develop');
+    assert.strictEqual(sh(repo, 'branch', '--list', 'develop'), '+ develop', 'still checked out in the kept folder');
+    assert.strictEqual(sh(`${wt}-old-2`, 'branch', '--show-current'), 'develop');
     sh(repo, 'worktree', 'add', '-q', '--detach', wt);
 
     // The worker's sandbox: git works, and no folder above a protected path can be renamed.

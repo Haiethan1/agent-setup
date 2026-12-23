@@ -10,16 +10,21 @@ function mac(text, run = execFileSync) {
   catch { /* a notification is never worth failing over */ }
 }
 
+const refused = file => console.error(`Discord did not accept the address in ${file}: phone messages are not arriving`);
+
 // Returns the messages still to send, so they survive an outage. With no webhook set up there is only the Mac.
 async function discord(texts, { file = webhookFile(), post = fetch } = {}) {
   let url;
   try { url = fs.readFileSync(file, 'utf8').trim(); } catch { return []; }
-  if (!url.startsWith('https://discord.com/api/webhooks/')) return texts;
+  if (!url.startsWith('https://discord.com/api/webhooks/')) { refused(file); return texts; }
   for (let i = 0; i < texts.length; i++) {
     try {
       const reply = await post(url, { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ content: texts[i], allowed_mentions: { parse: [] } }), signal: AbortSignal.timeout(10000) });
-      if (!reply.ok) return texts.slice(i);
+      if (!reply.ok) {
+        if ([401, 403, 404].includes(reply.status)) refused(file);
+        return texts.slice(i);
+      }
     } catch { return texts.slice(i); }
   }
   return [];

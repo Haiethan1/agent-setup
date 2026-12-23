@@ -273,8 +273,12 @@ function setAside(repo, number, { repos = reposDir(), env = workerEnv, note = no
     try { git(checkout, 'worktree', 'move', dir, old); }
     catch { // locked or damaged
       try { git(checkout, 'worktree', 'unlock', dir); } catch { /* not locked */ }
-      fs.renameSync(dir, old);
-      git(checkout, 'worktree', 'prune');
+      try { git(checkout, 'worktree', 'move', dir, old); }
+      catch {
+        fs.renameSync(dir, old);
+        try { git(checkout, 'worktree', 'repair', old); } catch { /* damaged: the files are still kept */ }
+        git(checkout, 'worktree', 'prune');
+      }
     }
     // A shared branch the worker was left on is not its work.
     if (branch && !['main', 'master', 'develop'].includes(branch)) renameBranch(git, checkout, branch, `${branch}-old-${stamp}`);
