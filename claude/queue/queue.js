@@ -119,8 +119,8 @@ function checkReviews(run, repo, number, head, config, claudeAlone) {
   // Gemini's review may be missing only while it cannot run one, and only if it has not objected: nothing it
   // posted covers this commit, and its newest review, if any, is ok.
   const gemini = comments.filter(c => c.viewerDidAuthor && c.body.startsWith('## Automated review (Gemini'));
-  const verdicts = gemini.at(-1)?.body.match(/^VERDICT: .*$/gm);
-  const silent = !gemini.some(c => c.body.includes(head.slice(0, 7))) && (!gemini.length || Boolean(verdicts?.every(v => v.trim() === 'VERDICT: ok')));
+  const said = gemini.at(-1)?.body.match(/^(VERDICT|MERGE):.*$/gm);
+  const silent = !gemini.some(c => c.body.includes(head.slice(0, 7))) && (!gemini.length || Boolean(said?.every(l => ['VERDICT: ok', 'MERGE: claude'].includes(l.trim()))));
   const required = silent && claudeAlone(closes.map(i => i.number)) ? ['Claude'] : ['Claude', 'Gemini'];
   const why = problem(comments, head, required);
   if (why) refuse(why);

@@ -261,6 +261,7 @@ async function main() {
       () => alone('issue linked by GitHub only', s => { s.pr.body = 'Part of #3'; s.closes = [{ number: 5 }]; }, { tagged: true }),
       () => alone('only a PR named', s => { s.pr.body = 'Part of #3'; s.prRefs = true; }),
       () => alone('gemini objected to an earlier commit', s => { s.comments = [rev('Gemini', '9999999', 'changes needed'), rev('Claude sonnet')]; }),
+      () => alone('gemini left the merge to the owner', s => { s.comments = [rev('Gemini', '9999999', 'ok', 'MERGE: owner'), rev('Claude sonnet')]; }),
       () => alone('gemini reviewed this commit earlier', s => { s.comments = [rev('Gemini', HEAD.slice(0, 7), 'changes needed'), rev('Gemini', '9999999'), rev('Claude sonnet')]; }),
       () => alone('gemini said no', s => { s.comments = [rev('Claude sonnet'), rev('Gemini', HEAD.slice(0, 7), 'changes needed')]; }),
     ]) {
