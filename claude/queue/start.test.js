@@ -1261,6 +1261,12 @@ async function main() {
     world.runs = { ValorantApp: [{ ...failed, id: 9, conclusion: 'cancelled' }, { ...failed, id: 8, conclusion: 'failure', run_attempt: 1 }] };
     await w.start(undefined, m.deps);
     assert.ok(m.pings.slice(before).some(p => /develop is broken/.test(p)));
+    // While a newer run is still going, it may yet pass: hold the repo, say nothing.
+    fs.rmSync(path.join(dir, 'state.json'));
+    const calm = m.pings.length;
+    world.runs = { ValorantApp: [{ ...failed, id: 10, status: 'in_progress', conclusion: null }, { ...failed, id: 8, conclusion: 'failure', run_attempt: 1 }] };
+    await w.start(undefined, m.deps);
+    assert.ok(!m.pings.slice(calm).some(p => /develop is broken/.test(p)));
   });
 
   // "queue add" lists everything missing, and writes the repo only when nothing is.
@@ -1297,7 +1303,11 @@ async function main() {
     queue.readRepo = () => queue.refuse('unreadable list line');
     assert.ok(/unreadable/.test((await w.add(at, m.deps)).text) && !fs.existsSync(path.join(dir, 'repos.json')));
     queue.readRepo = () => ({});
-    try { assert.strictEqual((await w.add(at, m.deps)).ok, true); }
+    cp.execFileSync('git', ['-C', at, 'config', 'core.fsmonitor', 'planted']);
+    try {
+      const added = await w.add(at, m.deps);
+      assert.ok(added.ok && /core\.fsmonitor/.test(added.text));
+    }
     finally { queue.readRepo = readRepo; }
     assert.ok(!queue.REPOS.toy);
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'repos.json'), 'utf8')), { toy: { roadmap: 3, merge: false, cap: 1 } });

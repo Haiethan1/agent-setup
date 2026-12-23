@@ -508,6 +508,8 @@ function recover({ dir, live, now }, error) {
   return state;
 }
 
+// Local git settings that name a program to run.
+const RUNS = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|alternaterefscommand)|filter\.|include|alias\.|credential\.|gpg\.|diff\..*(command|textconv|external)|merge\..*driver|remote\..*(uploadpack|receivepack)|sequence\.editor|pager\.)/i;
 // "queue add": a repo joins once nothing it needs is missing. It joins without merge rights and runs one worker.
 const LABELS = ['agent:ready', 'agent:developing', 'agent:reviewing', 'agent:waiting', 'needs-owner', 'bug', 'urgent'];
 const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = reposDir() }, state) => {
@@ -538,20 +540,22 @@ const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = repo
     .find(i => !i.pull_request && /^## Releases\s*$/m.test(i.body || ''));
   if (!roadmap) missing.push('an open roadmap issue of yours with a "## Releases" heading');
   if (missing.length) q.refuse(`${name} is missing:\n- ${missing.join('\n- ')}`);
-  const config = { roadmap: roadmap.number, merge: false, cap: 1 };
+  const entry = { roadmap: roadmap.number, merge: false, cap: 1 };
   // One repo the queue cannot read stops every repo, so read it the way "queue start" will before adding it.
-  q.REPOS[name] = config;
+  q.REPOS[name] = entry;
   try { q.readRepo(run, name, state); q.developFailures(run, `${q.OWNER}/${name}`); }
   finally { delete q.REPOS[name]; }
   const file = path.join(dir, 'repos.json');
   let added = {};
   try { added = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-  writeJson(file, { ...added, [name]: config });
+  writeJson(file, { ...added, [name]: entry });
   // Until now workers could write here, and git runs these outside their sandbox.
   let hooks = [];
   try { hooks = fs.readdirSync(path.join(at, '.git', 'hooks')).filter(f => !f.endsWith('.sample')); } catch {}
+  const config = spawnSync('git', ['-C', at, 'config', '--local', '--name-only', '--list'], { encoding: 'utf8' }).stdout.split('\n').filter(k => RUNS.test(k));
   return [`added ${name} (roadmap #${roadmap.number}): one worker, and you merge its PRs`,
-    ...(hooks.length ? [`check these git hooks are yours: ${hooks.join(', ')}`] : [])];
+    ...(hooks.length ? [`check these git hooks are yours: ${hooks.join(', ')}`] : []),
+    ...(config.length ? [`check these settings in .git/config are yours, git runs programs through them: ${config.join(', ')}`] : [])];
 });
 
 // "queue undo": GitHub opens the reverting PR, which you review and merge like any other.
@@ -582,8 +586,8 @@ function brokenDevelop(run, state, save, tell) {
     const failed = q.developFailures(run, repo);
     let real = false;
     for (const r of failed.filter(x => x.status === 'completed')) {
-      if (r.run_attempt > 1 || !r.latest) real = true; // nothing left to rerun
-      else try { run('api', '-X', 'POST', `repos/${repo}/actions/runs/${r.id}/rerun-failed-jobs`); }
+      if (r.run_attempt > 1 || (!r.latest && r.settled)) real = true; // nothing left to rerun
+      else if (r.latest) try { run('api', '-X', 'POST', `repos/${repo}/actions/runs/${r.id}/rerun-failed-jobs`); }
       catch { real = true; } // the token may not allow it
     }
     if (failed.length) broken.add(name);

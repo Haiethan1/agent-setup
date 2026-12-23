@@ -238,14 +238,14 @@ const REJECTED = /not mergeable|(Head|Base) branch was modified|rule violations|
 // A first run still going or cancelled (by a newer push) answers nothing, so it hides no earlier failure.
 // latest: no newer run of that workflow exists, so running it again cancels nothing.
 function developFailures(run, repo) {
-  const seen = new Set(), judged = new Set(), failed = [];
+  const newest = new Map(), judged = new Set(), failed = []; // newest: whether each workflow's newest run is over
   for (const r of api(run, `repos/${repo}/actions/runs?branch=develop&event=push&per_page=30`).workflow_runs) { // newest first
-    const latest = !seen.has(r.workflow_id);
-    seen.add(r.workflow_id);
     const done = r.status === 'completed';
+    const latest = !newest.has(r.workflow_id);
+    if (latest) newest.set(r.workflow_id, done);
     if (judged.has(r.workflow_id) || (r.run_attempt === 1 && (!done || ['cancelled', 'skipped'].includes(r.conclusion)))) continue;
     judged.add(r.workflow_id);
-    if (!done || ['failure', 'timed_out', 'startup_failure', 'cancelled'].includes(r.conclusion)) failed.push({ ...r, latest });
+    if (!done || ['failure', 'timed_out', 'startup_failure', 'cancelled'].includes(r.conclusion)) failed.push({ ...r, latest, settled: newest.get(r.workflow_id) });
   }
   return failed;
 }
