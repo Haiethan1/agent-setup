@@ -5,6 +5,7 @@ const { status, listed, lock } = require('./queue');
 
 const OWNER = 'Haiethan1';
 const MARK = '<!-- queue-status -->';
+const T0 = '2026-11-30T10:00:00Z';
 const T1 = '2026-12-01T10:00:00Z';
 const T2 = '2026-12-02T10:00:00Z';
 const T3 = '2026-12-03T10:00:00Z';
@@ -16,7 +17,7 @@ function makeIssue(number, opts = {}) {
     __typename: 'LabeledEvent',
     createdAt: opts.approvedAt ?? T2,
     actor: { login: opts.labelActor ?? OWNER },
-    label: { name },
+    label: { name, updatedAt: T0 },
   }));
   const renameEvents = opts.renameEvents ?? [];
   return {
@@ -183,26 +184,26 @@ async function main() {
         title: 'Re-added by other',
         labels: ['agent:ready'],
         labelEvents: [
-          { __typename: 'LabeledEvent', createdAt: T1, actor: { login: OWNER }, label: { name: 'agent:ready' } },
-          { __typename: 'LabeledEvent', createdAt: T2, actor: { login: 'stranger' }, label: { name: 'agent:ready' } },
+          { __typename: 'LabeledEvent', createdAt: T1, actor: { login: OWNER }, label: { name: 'agent:ready', updatedAt: T0 } },
+          { __typename: 'LabeledEvent', createdAt: T2, actor: { login: 'stranger' }, label: { name: 'agent:ready', updatedAt: T0 } },
         ],
       }), { listInRelease: 100 });
       addIssue(w, 'ValorantApp', makeIssue(103, {
         title: 'Fake urgent bug',
         labels: ['agent:ready', 'bug', 'urgent'],
         labelEvents: [
-          { __typename: 'LabeledEvent', createdAt: T1, actor: { login: OWNER }, label: { name: 'agent:ready' } },
-          { __typename: 'LabeledEvent', createdAt: T2, actor: { login: 'stranger' }, label: { name: 'bug' } },
-          { __typename: 'LabeledEvent', createdAt: T2, actor: { login: 'stranger' }, label: { name: 'urgent' } },
+          { __typename: 'LabeledEvent', createdAt: T1, actor: { login: OWNER }, label: { name: 'agent:ready', updatedAt: T0 } },
+          { __typename: 'LabeledEvent', createdAt: T2, actor: { login: 'stranger' }, label: { name: 'bug', updatedAt: T0 } },
+          { __typename: 'LabeledEvent', createdAt: T2, actor: { login: 'stranger' }, label: { name: 'urgent', updatedAt: T0 } },
         ],
       }));
       addIssue(w, 'ValorantApp', makeIssue(104, {
         title: 'Owner bug stranger urgent',
         labels: ['agent:ready', 'bug', 'urgent'],
         labelEvents: [
-          { __typename: 'LabeledEvent', createdAt: T1, actor: { login: OWNER }, label: { name: 'agent:ready' } },
-          { __typename: 'LabeledEvent', createdAt: T1, actor: { login: OWNER }, label: { name: 'bug' } },
-          { __typename: 'LabeledEvent', createdAt: T2, actor: { login: 'stranger' }, label: { name: 'urgent' } },
+          { __typename: 'LabeledEvent', createdAt: T1, actor: { login: OWNER }, label: { name: 'agent:ready', updatedAt: T0 } },
+          { __typename: 'LabeledEvent', createdAt: T1, actor: { login: OWNER }, label: { name: 'bug', updatedAt: T0 } },
+          { __typename: 'LabeledEvent', createdAt: T2, actor: { login: 'stranger' }, label: { name: 'urgent', updatedAt: T0 } },
         ],
       }), { listInRelease: 100 });
     });
@@ -336,8 +337,8 @@ async function main() {
         approvedAt: T4,
         lastEditedAt: T3,
         labelEvents: [
-          { __typename: 'LabeledEvent', createdAt: T1, actor: { login: OWNER }, label: { name: 'agent:ready' } },
-          { __typename: 'LabeledEvent', createdAt: T4, actor: { login: OWNER }, label: { name: 'agent:ready' } },
+          { __typename: 'LabeledEvent', createdAt: T1, actor: { login: OWNER }, label: { name: 'agent:ready', updatedAt: T0 } },
+          { __typename: 'LabeledEvent', createdAt: T4, actor: { login: OWNER }, label: { name: 'agent:ready', updatedAt: T0 } },
         ],
       }), { listInRelease: 100 });
     });
@@ -542,6 +543,21 @@ async function main() {
     };
     const out = await status({}, { login: () => run, log: () => {}, dir: path.join(os.tmpdir(), 'queue-status-none') });
     assert.match(out.text, /more than 100 issues labelled agent:ready/);
+  }
+  // Another writer renaming a label the owner added into agent:ready, bug or urgent does not approve anything.
+  {
+    const event = (name, updatedAt) => ({ __typename: 'LabeledEvent', createdAt: T2, actor: { login: OWNER }, label: { name, updatedAt } });
+    const w = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101, { labels: ['agent:ready'], labelEvents: [event('agent:ready', T3)] }), { listInRelease: 100 });
+      addIssue(w, 'ValorantApp', makeIssue(102, { labels: ['agent:ready', 'bug', 'urgent'],
+        labelEvents: [event('agent:ready', T0), event('bug', T0), event('urgent', T3)] }));
+      addIssue(w, 'ValorantApp', makeIssue(103, { labels: ['agent:ready'], labelEvents: [event('agent:ready', T2)] }), { listInRelease: 100 });
+    });
+    const out = await runStatus(w);
+    assert.match(out.text, /ValorantApp#101\s+agent:ready was not added by Haiethan1, or the label changed since/);
+    assert.match(out.text, /ValorantApp#102\s+not in the active release/);
+    assert.doesNotMatch(out.text, /ValorantApp#103\s+agent:ready was not added/);
+    assert.ok(w.calls.some(c => String(c[3]).includes('label{name updatedAt}')));
   }
   // A rename after handoff holds. Renames have their own window, so label events cannot push them out.
   {

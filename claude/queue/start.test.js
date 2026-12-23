@@ -7,6 +7,7 @@ const w = require('./workers');
 const { problem } = require('./worker-gate');
 
 const OWNER = 'Haiethan1';
+const T0 = '2026-11-30T10:00:00Z';
 const T1 = '2026-12-01T10:00:00Z';
 const T2 = '2026-12-02T10:00:00Z';
 
@@ -16,7 +17,7 @@ function makeIssue(number, opts = {}) {
     __typename: 'LabeledEvent',
     createdAt: opts.approvedAt ?? T2,
     actor: { login: opts.labelActor ?? OWNER },
-    label: { name },
+    label: { name, updatedAt: T0 },
   }));
   const renameEvents = opts.renameEvents ?? [];
   return {
@@ -41,7 +42,8 @@ function makeIssue(number, opts = {}) {
       number: p.number,
       state: p.state ?? 'OPEN',
     })) },
-    timelineItems: { nodes: [...labelEvents, ...renameEvents] },
+    timelineItems: { nodes: labelEvents },
+    renames: { nodes: renameEvents },
   };
 }
 
@@ -120,7 +122,7 @@ function fakeGh(world) {
             __typename: 'LabeledEvent',
             createdAt: T2,
             actor: { login: OWNER },
-            label: { name: 'agent:developing' },
+            label: { name: 'agent:developing', updatedAt: T0 },
           });
         }
         world.labelsAdded.push(`${repoName}#${number}`);

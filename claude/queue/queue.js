@@ -313,7 +313,7 @@ const ISSUE = `number title state stateReason lastEditedAt
   labels(first:50){pageInfo{hasNextPage} nodes{name}} assignees(first:10){pageInfo{hasNextPage} nodes{login}} subIssues{totalCount}
   blockedBy(first:50){pageInfo{hasNextPage} nodes{number state stateReason repository{name}}}
   closedByPullRequestsReferences(first:20,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state}}
-  timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name}}}}
+  timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name updatedAt}}}}
   renames:timelineItems(last:1,itemTypes:[RENAMED_TITLE_EVENT]){nodes{... on RenamedTitleEvent{createdAt}}}`;
 const ROADMAP = 'number title state body author{login} lastEditedAt editor{login} closed:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{actor{login}}}}';
 const PAGED = ['labels', 'assignees', 'blockedBy', 'closedByPullRequestsReferences'];
@@ -361,10 +361,13 @@ function readRepo(run, name, state) {
 }
 
 // When the owner's account last added this label, if it is still on. Anyone else's label is ignored.
+// An event shows the label's current name, and anyone with write access can rename a label, so a label
+// changed after it was added does not count.
 function ownerLabelled(issue, name) {
   if (!issue.labels.nodes.some(l => l.name === name)) return null;
   const last = issue.timelineItems.nodes.filter(e => e.label?.name === name).pop();
-  return last?.actor?.login === OWNER ? last.createdAt : null;
+  const unchanged = last && Date.parse(last.label.updatedAt) <= Date.parse(last.createdAt);
+  return unchanged && last.actor?.login === OWNER ? last.createdAt : null;
 }
 
 // Why an issue does not run, or { urgent, handoff } if it does.
@@ -389,7 +392,7 @@ function judge(issue, key, inRelease, state) {
   if (!handed && busy) return no(busy === 'agent:reviewing' ? 'Reviewing' : 'Developing', `already labelled ${busy}`);
   const pr = !handed && issue.closedByPullRequestsReferences.nodes.find(p => p.state === 'OPEN');
   if (pr) return no('Reviewing', `has an open PR #${pr.number}`);
-  if (!approved) return no('Not approved', labels.includes('agent:ready') ? `agent:ready was not added by ${OWNER}` : 'needs agent:ready');
+  if (!approved) return no('Not approved', labels.includes('agent:ready') ? `agent:ready was not added by ${OWNER}, or the label changed since: remove and add it again` : 'needs agent:ready');
   const urgent = Boolean(ownerLabelled(issue, 'bug') && ownerLabelled(issue, 'urgent'));
   if (!inRelease && !urgent) return no('Ready', 'not in the active release, and not an urgent bug');
   const edited = [issue.lastEditedAt, ...issue.renames.nodes.map(e => e.createdAt)]
