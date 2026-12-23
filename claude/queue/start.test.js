@@ -993,6 +993,7 @@ async function main() {
     assert.strictEqual(m.pings.filter(p => /paused/.test(p)).length, 1);
     assert.strictEqual(readState(dir).outbox.length, 4, 'unsent messages are kept');
     await w.pause(false, m.deps);
+    assert.deepStrictEqual(readState(dir).streak, [], 'resume starts the count again');
     assert.match((await w.start(undefined, m.deps)).text, /nothing to start/);
     assert.strictEqual(m.launched.length, 6, 'held issues stay held');
     // queue retry (and naming it) starts a held issue again, with a fresh count.
@@ -1009,7 +1010,7 @@ async function main() {
     const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
     const m = makeDeps(world, dir);
     await w.start(undefined, m.deps);
-    await w.stop(undefined, m.deps);
+    await w.stop('ValorantApp#101', m.deps);
     await w.start(undefined, m.deps);
     assert.strictEqual(m.launched.length, 1, 'stopped');
     await w.start('ValorantApp#101', m.deps);
