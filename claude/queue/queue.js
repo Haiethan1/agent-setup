@@ -74,16 +74,39 @@ function pathList(run, repo, file, ref) {
   return list;
 }
 
-function checkFiles(run, repo, pr, develop) {
-  const shielded = pathList(run, repo, '.github/protected-paths.txt', develop);
-  pathList(run, repo, '.github/high-impact-paths.txt', develop); // its one-review path comes with #10
-  const files = pages(run, `repos/${repo}/pulls/${pr.number}/files?per_page=100`).flat();
-  if (files.length !== pr.changed_files) refuse(`GitHub listed ${files.length} of ${pr.changed_files} changed files`);
-  const hit = files.flatMap(f => [f.filename, f.previous_filename]).filter(f => f && shielded.some(g => g.test(f)));
-  if (hit.length) refuse(`protected files, the owner merges: ${hit.slice(0, 5).join(', ')}`);
+// Gemini's two quota windows as [{ left, resets }], or null if unreadable. Costs no tokens.
+function geminiQuota(exec = execFileSync) {
+  try {
+    const rows = exec('agy', ['-p', '/quota', '--print-timeout', '60s'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 90000 })
+      .split('\n').map(l => l.match(/^Gemini.*?\t(\d+)%\t(\S+)/)).filter(Boolean);
+    return rows.length ? rows.map(([, left, resets]) => ({ left: Number(left), resets: Date.parse(resets) })) : null;
+  } catch { return null; }
 }
 
-function checkReviews(run, repo, number, head, config) {
+// Too little left for another review (agy-run.sh refuses below this too). Unreadable counts as available.
+const geminiOut = () => Boolean(geminiQuota()?.some(w => w.left < 3));
+
+// The owner's label on the PR or on an issue it names, or a listed file. A PR naming no issue cannot be told apart.
+function highImpact(run, repo, pr, listed) {
+  const tagged = x => x.labels.some(l => l.name === 'high-impact');
+  if (listed || tagged(pr)) return true;
+  const issues = [...(pr.body || '').matchAll(/\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?|part of):?\s+#(\d+)/gi)].map(m => m[1]);
+  return !issues.length || issues.some(n => tagged(api(run, `repos/${repo}/issues/${n}`)));
+}
+
+// Refuses protected files. Returns whether a high-impact one changed.
+function checkFiles(run, repo, pr, develop) {
+  const shielded = pathList(run, repo, '.github/protected-paths.txt', develop);
+  const heavy = pathList(run, repo, '.github/high-impact-paths.txt', develop);
+  const files = pages(run, `repos/${repo}/pulls/${pr.number}/files?per_page=100`).flat();
+  if (files.length !== pr.changed_files) refuse(`GitHub listed ${files.length} of ${pr.changed_files} changed files`);
+  const names = files.flatMap(f => [f.filename, f.previous_filename]).filter(Boolean);
+  const hit = names.filter(f => shielded.some(g => g.test(f)));
+  if (hit.length) refuse(`protected files, the owner merges: ${hit.slice(0, 5).join(', ')}`);
+  return names.some(f => heavy.some(g => g.test(f)));
+}
+
+function checkReviews(run, repo, number, head, config, claudeAlone) {
   // --admin would merge over a person's "Request changes".
   const state = new Map();
   for (const r of pages(run, `repos/${repo}/pulls/${number}/reviews?per_page=100`).flat())
@@ -92,10 +115,12 @@ function checkReviews(run, repo, number, head, config) {
   if (against.length) refuse(`changes requested by ${against.join(', ')}`);
   const { comments, headRefOid } = JSON.parse(run('pr', 'view', String(number), '-R', repo, '--json', 'headRefOid,comments'));
   if (headRefOid !== head) refuse('the PR got a new commit while being checked');
-  const why = problem(comments, head);
+  // Gemini's review may be missing only while it cannot run one. A review it did post on this commit still counts.
+  const required = !latestReview(comments, 'Gemini')?.body.includes(head.slice(0, 7)) && claudeAlone() ? ['Claude'] : ['Claude', 'Gemini'];
+  const why = problem(comments, head, required);
   if (why) refuse(why);
   if (!config.results) return;
-  for (const who of ['Claude', 'Gemini']) {
+  for (const who of required) {
     const lines = latestReview(comments, who).body.match(/^MERGE:.*$/gm) || [];
     if (!lines.length || lines.some(l => l.trim() !== 'MERGE: claude')) refuse(`the ${who} review does not say "MERGE: claude"`);
   }
@@ -147,7 +172,7 @@ function checkCi(run, repo, { number, created_at }, head, config) {
 const readPr = (run, repo, number) => api(run, `repos/${repo}/pulls/${number}`);
 
 // Checks 1 to 5. Returns the commits they hold for, or { merged } if there is nothing left to do.
-function inspect(run, { repo, number, config }) {
+function inspect(run, { repo, number, config }, out) {
   const me = api(run, 'user').login;
   if (me !== OWNER) refuse(`the limited login belongs to ${me}, not ${OWNER}`);
   const pr = readPr(run, repo, number);
@@ -161,8 +186,8 @@ function inspect(run, { repo, number, config }) {
   if (labels.length) refuse(`labelled ${labels.join(', ')}: it waits for the owner`);
   if (!onlyOwnerPushed(run, repo, pr.head.ref, head, me)) refuse(`cannot show that only ${OWNER} pushed to ${pr.head.ref}`);
   const develop = api(run, `repos/${repo}/git/ref/heads/develop`).object.sha;
-  checkReviews(run, repo, number, head, config);
-  checkFiles(run, repo, pr, develop);
+  const listed = checkFiles(run, repo, pr, develop);
+  checkReviews(run, repo, number, head, config, () => out() && !highImpact(run, repo, pr, listed));
   checkCi(run, repo, pr, head, config);
   return { head, develop };
 }
@@ -232,22 +257,23 @@ const DEPS = {
   check: options => quickCheck({ ...options, env: limitedLogin() }),
   wait: ms => new Promise(r => setTimeout(r, ms)),
   log: writeLog,
+  geminiOut,
 };
 
 // { result: 'merged' | 'refused' | 'unknown', reason }, also written to the log.
 async function merge(spec, deps = {}) {
-  const { login, check, wait, log } = { ...DEPS, ...deps };
+  const { login, check, wait, log, geminiOut: out } = { ...DEPS, ...deps };
   let at = { spec }, held, outcome, unchecked;
   try {
     const t = target(spec);
     at = { repo: t.repo, pr: t.number };
     held = await lock(t.config.port);
     const run = login();
-    let seen = inspect(run, t);
+    let seen = inspect(run, t, out);
     if (!seen.merged) {
       check({ url: `https://github.com/${t.repo}.git`, head: seen.head, develop: seen.develop, commands: t.config.check });
       const tested = seen;
-      seen = inspect(run, t); // labels, reviews, CI and develop can all change while the check runs
+      seen = inspect(run, t, out); // labels, reviews, CI and develop can all change while the check runs
       if (!seen.merged && (seen.head !== tested.head || seen.develop !== tested.develop))
         refuse('the PR or develop moved while being checked; run it again');
       if (seen.head !== tested.head) unchecked = tested.head;
@@ -406,7 +432,7 @@ function judge(issue, key, inRelease, state) {
   if (open.length) return no('Blocked', `blocked by ${open.map(named).join(', ')}`);
   const other = issue.assignees.nodes.find(a => a.login !== OWNER);
   if (other) return no('Taken', `assigned to ${other.login}`);
-  return { status: 'Ready', urgent, handoff: handed, approved };
+  return { status: 'Ready', urgent, high: urgent || labels.includes('priority: high'), geminiBest: labels.includes('gemini-best'), handoff: handed, approved };
 }
 
 // One from each list in turn.
@@ -507,7 +533,7 @@ async function status({ comment = false } = {}, deps = {}) {
   }
 }
 
-module.exports = { OWNER, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRepo, status, plan, resume, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
+module.exports = { OWNER, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRepo, status, plan, resume, geminiQuota, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
 
 // The worker commands, or null if this is not one.
 function workers(command, args) {

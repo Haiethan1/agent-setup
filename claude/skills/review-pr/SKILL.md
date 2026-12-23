@@ -51,6 +51,9 @@ and keep it out of any commit, because agy may not read the scratchpad. A diff c
   It names the head commit and ends with the verdict line.
 - **Gemini:** `agy-run.sh read` in the review worktree with the same prompt, same output rules.
 
+If agy can't run (exit 4), post the Claude review alone, say Gemini was out, and use no other model in its
+place. `queue merge` decides whether one review is enough.
+
 Post each review as a comment via the `pr-reply` skill (automated footer naming the writer), headed
 `## Automated review (Claude <model>)` or `(Gemini)`, naming the commit, after checking it for secrets, host names
 and IPs. Keep that heading, the short commit sha and the reviewer's own `VERDICT:` line exactly: `queue merge`

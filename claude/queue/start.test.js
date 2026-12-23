@@ -156,6 +156,7 @@ function makeDeps(world, dir, overrides = {}) {
     kill: name => { killed.push(name); running.delete(name); },
     busy: () => new Set(),
     note: key => path.join(dir, `${key}.handoff.md`),
+    gemini: () => null,
     usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used: 0, resets_at: 1 }, fresh: true }),
     ...overrides,
   };
@@ -248,6 +249,23 @@ async function main() {
     await w.start(undefined, deps);
     assert.deepStrictEqual([launched.length, fs.existsSync(deps.note('party-games#11'))], [1, false]);
   });
+
+  // Gemini under 30%: gemini-best waits, mixed waits only if Gemini is back soon, high priority always runs.
+  for (const [labels, hours, raise, starts] of [
+    [[], 20, false, true], [[], 0.5, false, false],
+    [['gemini-best'], 20, false, false], [['gemini-best'], 20, true, true],
+    [['priority: high', 'gemini-best'], 0.5, false, true],
+  ]) {
+    await withDir(async dir => {
+      const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11, { labels: ['agent:ready', ...labels] }), { listInRelease: 10 }));
+      if (raise) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ weekly_stop: { percent: 95, resets_at: 1 } }));
+      const { deps, launched } = makeDeps(world, dir, { gemini: () => [{ left: 20, resets: Date.now() + hours * 3600000 }] });
+      const out = await w.start(undefined, deps);
+      assert.strictEqual(launched.length, starts ? 1 : 0, `${labels} ${hours} ${raise}: ${out.text}`);
+      if (starts) assert.strictEqual(require('./queue').readState(dir).workers['party-games#11'].solo, true);
+    });
+  }
+  assert.match(w.prompt('party-games#11', { solo: true }), /do this work yourself/);
 
   // A raised weekly stop never starts a worker that would hand off at once.
   await withDir(async dir => {

@@ -140,6 +140,7 @@ const depsFor = (state, extra = {}) => ({
   check: () => {},
   wait: async () => {},
   log: () => {},
+  geminiOut: () => false,
   ...extra,
 });
 
@@ -231,6 +232,33 @@ async function main() {
     assert.strictEqual(out.result, 'merged');
     assert.match(out.reason, /already merged/);
     assert.strictEqual(state.merges.length, 0);
+  }
+
+  // Gemini out: one Claude review is enough, unless the work is high-impact or Gemini did post on this commit.
+  {
+    const alone = (label, mutate, { out = true, tagged = false } = {}) => {
+      const state = makeState('ValorantApp', s => { s.comments = [rev('Claude sonnet')]; s.pr.body = 'Closes #5'; mutate(s); });
+      const gh = fakeGh(state);
+      const login = () => (...args) => (/\/issues\/5$/.test(args[1]) ? JSON.stringify({ labels: tagged ? [{ name: 'high-impact' }] : [] }) : gh(...args));
+      return merge('ValorantApp#12', depsFor(state, { login, geminiOut: () => out })).then(r => [label, r]);
+    };
+    const [, merged] = await alone('normal', () => {});
+    assert.strictEqual(merged.result, 'merged', merged.reason);
+    for (const run of [
+      () => alone('gemini available', () => {}, { out: false }),
+      () => alone('issue labelled', () => {}, { tagged: true }),
+      () => alone('PR labelled', s => { s.pr.labels = [{ name: 'high-impact' }]; }),
+      () => alone('listed file', s => { s.files = [{ filename: 'src/core/a.txt' }]; }),
+      () => alone('no issue named', s => { s.pr.body = 'a change'; }),
+      () => alone('gemini said no', s => { s.comments = [rev('Claude sonnet'), rev('Gemini', HEAD.slice(0, 7), 'changes needed')]; }),
+    ]) {
+      const [label, r] = await run();
+      assert.strictEqual(r.result, 'refused', label);
+      assert.match(r.reason, /Gemini/, label);
+    }
+    const { geminiQuota } = require('./queue');
+    assert.deepStrictEqual(geminiQuota(() => 'Gemini Models\tFive Hour Limit Remaining\t2%\t2026-12-23T16:00:00Z\n'), [{ left: 2, resets: Date.parse('2026-12-23T16:00:00Z') }]);
+    assert.strictEqual(geminiQuota(() => 'sign in first'), null);
   }
 
   // 4. Dropped connections and GraphQL errors on merge.

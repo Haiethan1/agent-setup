@@ -118,6 +118,10 @@ that spends the other limited budget. Tell the user which window ran out and whe
 then ask whether to: (a) wait for the reset, (b) do it with Claude now, or (c) shrink the task.
 Small tasks that are cheaper to just do inline are the exception.
 
+**In a queue worker (`QUEUE_WORKER` is set), don't ask: nobody is there.** Keep what Gemini wrote and do the rest
+yourself. If the issue is labelled `gemini-best` and Gemini is more than an hour from its reset, hand off instead
+("Handoff" in ship-issue).
+
 ## Interactive workers via herdr (hc)
 
 herdr-core (`hc`) is installed and Claude usually runs inside it (`$HC_TERMINAL_ID` set). Two ways

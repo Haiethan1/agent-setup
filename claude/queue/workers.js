@@ -12,6 +12,7 @@ const REPO_CAP = { 'party-games': 1 }; // its browser tests use fixed ports
 const PER_WORKER = 7; // percent of the 5-hour window to leave for each worker already running
 const FIVE_HOUR_STOP = 80, WEEKLY_STOP = 90;
 const HANDOFF_FIVE = 90, HANDOFF_WEEK = 97; // a running worker saves its work and closes
+const GEMINI_LOW = 30, HOUR = 3600000; // the last of Gemini is kept for running workers and reviews
 const FRESH = 30 * 60e3, MAX_AGE = 8 * 86400e3;
 
 const workerName = key => `q-${key.replace('#', '-').toLowerCase()}`;
@@ -97,11 +98,12 @@ function workerSettings(paths = guarded()) {
   };
 }
 
-function prompt(key, note = notePath(key)) {
+function prompt(key, { note = notePath(key), solo = false } = {}) {
   return [
     `Queue run: work on ${q.OWNER}/${key} with the ship-issue skill, to an open reviewed PR. Never merge.`,
     'Nobody is watching this terminal: if you are blocked, comment and stop as "Queue runs" says, instead of asking here.',
     `If ${note} exists, read it first: an earlier worker handed this issue off. Newer commits and issue comments win over it.`,
+    ...(solo ? ['Gemini is running low: do this work yourself, and use Gemini only for the review.'] : []),
     `First run: bash ${path.join(__dirname, 'preflight.sh')} . If it does not print PREFLIGHT OK, say what it printed and do nothing else, not even a comment.`,
     `Then read ${path.join(ROOT, 'claude/skills/ship-issue/SKILL.md')} and follow that copy, including "Queue runs". For agy use ${path.join(ROOT, 'claude/skills/antigravity/scripts/agy-hc.sh')}.`,
   ].join(' ');
@@ -131,7 +133,7 @@ function worker(spec, deps = {}) {
   process.on('SIGINT', () => {}); // Claude handles ctrl+c itself
   return spawn('claude', [
     ...(skip ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'auto']),
-    '--settings', settings, '--strict-mcp-config', '--remote-control', title, '--name', title, prompt(key),
+    '--settings', settings, '--strict-mcp-config', '--remote-control', title, '--name', title, prompt(key, { solo: record.solo }),
   ], { stdio: 'inherit', env: { ...env(), QUEUE_WORKER: key, QUEUE_SB: sb } }).status ?? 1;
 }
 
@@ -248,7 +250,7 @@ function launch({ name, cwd, key, repo }) {
     '--', process.execPath, path.join(__dirname, 'queue.js'), 'worker', key]);
 }
 
-const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), busy: () => busyNames(), note: notePath, launch, worktree, kill: killWorker, usage: claudeUsage };
+const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), busy: () => busyNames(), note: notePath, gemini: () => q.geminiQuota(), launch, worktree, kill: killWorker, usage: claudeUsage };
 
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -277,7 +279,7 @@ async function locked(deps, work) {
 }
 
 // Fills the free slots once. An issue that was ever started is only started again when named.
-const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log, launch, worktree, dir, usage, note }, state, save) => {
+const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log, launch, worktree, dir, usage, note, gemini }, state, save) => {
   if (state.paused) q.refuse('paused: run "queue resume" first');
   const only = spec && issueOf(spec).key;
   const settings = q.readSettings(dir);
@@ -304,17 +306,24 @@ const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log
   if (only && !next.some(i => i.key === only)) q.refuse(`${only} would not run: ${skipped.find(i => i.key === only)?.why || 'it is not in the queue'}`);
   const slots = [...running].filter(n => n.startsWith('q-'));
   const lines = [...closed], tried = new Set();
-  for (const { key, repo, number, approved } of next) {
+  const low = (next.length && gemini()?.filter(x => x.left < GEMINI_LOW)) || [];
+  const soon = low.every(x => x.resets - Date.now() <= HOUR);
+  for (const { key, repo, number, approved, high, geminiBest } of next) {
     const name = workerName(key);
     if (only ? key !== only : state.workers[key] && !state.workers[key].handedOff) continue;
     if (running.has(name)) continue;
+    // High priority runs on Claude regardless, and so does everything while the owner is using up the week.
+    if (low.length && !only && !high && raised === WEEKLY_STOP && (geminiBest || soon)) {
+      lines.push(`${key} waits: Gemini has ${Math.min(...low.map(x => x.left))}% left, and ${geminiBest ? 'it is labelled gemini-best' : 'is back within an hour'}`);
+      continue;
+    }
     if (slots.length >= max) { lines.push(fresh ? `all ${max} worker slots are taken` : 'no fresh usage reading, so only one worker runs: run "queue start" again after any Claude session has worked a little'); break; }
     const need = five.used + PER_WORKER * slots.length;
     if (need >= FIVE_HOUR_STOP) { lines.push(`${key} waits: 5-hour usage is ${five.used}% and ${slots.length} worker(s) are running (${need}% of ${FIVE_HOUR_STOP}%)`); break; }
     if (slots.filter(n => n.startsWith(`q-${repo.toLowerCase()}-`)).length >= (REPO_CAP[repo] ?? max)) { lines.push(`${key} waits: ${repo} is at its limit`); continue; }
     tried.add(key);
     // Recorded before anything starts, so a crash from here on can never lead to a second worker on its own.
-    state.workers[key] = { name, approved, started: new Date().toISOString() };
+    state.workers[key] = { name, approved, started: new Date().toISOString(), ...(low.length && { solo: true }) };
     state.lastRepo = repo;
     save();
     try {
