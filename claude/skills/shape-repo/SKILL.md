@@ -32,7 +32,7 @@ Only for a repo the owner wants in the queue (`queue add`). Also check:
 
 - A `develop` branch with `AGENTS.md`, `REVIEW.md` and CI workflows that run on it.
 - Labels `agent:ready`, `agent:developing`, `agent:reviewing`, `agent:waiting`, `needs-owner`, `bug`, `urgent`.
-- An open roadmap issue by the owner with a `## Releases` list.
+- An open roadmap issue by the owner with a `## Releases` list, following `docs/roadmap-format.md` in `agent-setup`.
 - Stacking and review rules in `AGENTS.md` or `REVIEW.md`.
 - Before it can get agent merging: `.github/protected-paths.txt` and `.github/high-impact-paths.txt` on `develop`, each listing
   at least one glob. `queue add` does not need them.
