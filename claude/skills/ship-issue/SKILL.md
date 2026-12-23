@@ -75,6 +75,21 @@ without waiting:
   End with: merged, waiting on the owner (exact asks), and what to QA before a release.
 - Never merge into the release branch; releases are the owner's.
 
+## Queue runs
+
+Only when the task starts with "Queue run". Running this skill by hand works as above.
+
+- Your current folder is the issue's own worktree: create the branch there (`git switch -c <branch> origin/develop`),
+  don't make another worktree, and never touch the main checkout.
+- The script has claimed the issue (`agent:developing`), so skip the step 1 checks for a taken issue. If there is
+  already a branch, commits or an open PR for this issue, continue that work; never start a second one.
+- Stack only when the task or the issue says to: branch from the blocker's PR branch and open yours against it.
+- Never merge and never run any `queue` command: the script merges. Don't change status labels, edit or close
+  issues, or request or submit GitHub reviews. The `review-pr` comments are expected.
+- For agy, use the `agy-hc.sh` named in the task, or `agy-run.sh` (no `hc`, no Herdr tabs). `git` and `gh` use the limited login over HTTPS; if something is
+  refused, say what and stop. Don't work around it.
+- Blocked on the owner: comment on the issue or PR with exactly what is needed, and stop.
+
 ## Report
 
 Three lines or fewer: issue, PR, ready or blocked (and on what).

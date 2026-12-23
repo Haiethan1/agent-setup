@@ -288,7 +288,7 @@ function check(command, cwd) {
   return null;
 }
 
-module.exports = { merges, problem, latestReview, check };
+module.exports = { merges, problem, latestReview, check, scan, unwrap };
 
 if (require.main === module) {
   let why;

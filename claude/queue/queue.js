@@ -3,6 +3,7 @@
 //   queue merge ValorantApp#123        exit 0 merged, 1 refused, 2 unknown (look at the PR before trying again)
 // queue status: which issues would run, in what order, and why the others would not. It starts nothing.
 //   queue status [--comment]           --comment also updates the queue's own comment on each active release
+// queue start|stop|pause|resume|take|set: the workers, see workers.js.
 // Everything runs with the limited login. Anything that cannot be read means refuse.
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), net = require('net'), os = require('os'), path = require('path');
@@ -288,8 +289,8 @@ function readJson(file, defaults) {
 }
 
 // Keys are like "party-games#143". held: why. handoff: the approval time the issue was taken with.
-const readState = dir => readJson(path.join(dir, 'state.json'), { held: {}, taken: [], handoff: {}, lastRepo: '' });
-const readSettings = dir => readJson(path.join(dir, 'settings.json'), { max_workers: 2 });
+const readState = dir => readJson(path.join(dir, 'state.json'), { held: {}, taken: [], handoff: {}, lastRepo: '', workers: {}, paused: false });
+const readSettings = dir => readJson(path.join(dir, 'settings.json'), { max_workers: 2, permissions: {} });
 
 // The numbers of the list under "## <heading>". A list line that cannot be read stops everything, not just that line.
 // Anything that looks like a list or table line counts, so a mistyped one cannot drop out and activate a later release.
@@ -312,7 +313,7 @@ const ISSUE = `number title state stateReason lastEditedAt
   labels(first:50){pageInfo{hasNextPage} nodes{name}} assignees(first:10){pageInfo{hasNextPage} nodes{login}} subIssues{totalCount}
   blockedBy(first:50){pageInfo{hasNextPage} nodes{number state stateReason repository{name}}}
   closedByPullRequestsReferences(first:20,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state}}
-  timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name}}}}
+  timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name updatedAt}}}}
   renames:timelineItems(last:1,itemTypes:[RENAMED_TITLE_EVENT]){nodes{... on RenamedTitleEvent{createdAt}}}`;
 const ROADMAP = 'number title state body author{login} lastEditedAt editor{login} closed:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{actor{login}}}}';
 const PAGED = ['labels', 'assignees', 'blockedBy', 'closedByPullRequestsReferences'];
@@ -360,10 +361,13 @@ function readRepo(run, name, state) {
 }
 
 // When the owner's account last added this label, if it is still on. Anyone else's label is ignored.
+// An event shows the label's current name, and anyone with write access can rename a label, so a label
+// changed after it was added does not count.
 function ownerLabelled(issue, name) {
   if (!issue.labels.nodes.some(l => l.name === name)) return null;
   const last = issue.timelineItems.nodes.filter(e => e.label?.name === name).pop();
-  return last?.actor?.login === OWNER ? last.createdAt : null;
+  const unchanged = last && Date.parse(last.label.updatedAt) <= Date.parse(last.createdAt);
+  return unchanged && last.actor?.login === OWNER ? last.createdAt : null;
 }
 
 // Why an issue does not run, or { urgent, handoff } if it does.
@@ -388,7 +392,7 @@ function judge(issue, key, inRelease, state) {
   if (!handed && busy) return no(busy === 'agent:reviewing' ? 'Reviewing' : 'Developing', `already labelled ${busy}`);
   const pr = !handed && issue.closedByPullRequestsReferences.nodes.find(p => p.state === 'OPEN');
   if (pr) return no('Reviewing', `has an open PR #${pr.number}`);
-  if (!approved) return no('Not approved', labels.includes('agent:ready') ? `agent:ready was not added by ${OWNER}` : 'needs agent:ready');
+  if (!approved) return no('Not approved', labels.includes('agent:ready') ? `agent:ready was not added by ${OWNER}, or the label changed since: remove and add it again` : 'needs agent:ready');
   const urgent = Boolean(ownerLabelled(issue, 'bug') && ownerLabelled(issue, 'urgent'));
   if (!inRelease && !urgent) return no('Ready', 'not in the active release, and not an urgent bug');
   const edited = [issue.lastEditedAt, ...issue.renames.nodes.map(e => e.createdAt)]
@@ -402,7 +406,7 @@ function judge(issue, key, inRelease, state) {
   if (open.length) return no('Blocked', `blocked by ${open.map(named).join(', ')}`);
   const other = issue.assignees.nodes.find(a => a.login !== OWNER);
   if (other) return no('Taken', `assigned to ${other.login}`);
-  return { status: 'Ready', urgent, handoff: handed };
+  return { status: 'Ready', urgent, handoff: handed, approved };
 }
 
 // One from each list in turn.
@@ -495,17 +499,39 @@ async function status({ comment = false } = {}, deps = {}) {
   }
 }
 
-module.exports = { status, plan, listed, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
+module.exports = { OWNER, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRepo, status, plan, listed, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
+
+// The worker commands, or null if this is not one.
+function workers(command, args) {
+  const w = require('./workers'); // needs this module's exports, so loaded here
+  const [spec] = args;
+  if (command === 'start' && args.length <= 1) return w.start(spec);
+  if (command === 'stop' && args.length <= 1) return w.stop(spec);
+  if ((command === 'pause' || command === 'resume') && !args.length) return w.pause(command === 'pause');
+  if (command === 'take' && args.length === 1) return w.take(spec);
+  if (command === 'set') return w.set(args);
+  if (command !== 'worker' || args.length !== 1) return null;
+  try { return Promise.resolve({ ok: true, code: w.worker(spec) }); }
+  catch (e) { return Promise.resolve({ ok: false, text: firstLine(e) }); }
+}
 
 if (require.main === module) {
-  const [command, spec, ...extra] = process.argv.slice(2);
-  if (command === 'status' && [undefined, '--comment'].includes(spec) && !extra.length) {
+  const [command, ...args] = process.argv.slice(2);
+  const [spec, ...extra] = args;
+  const work = workers(command, args);
+  if (work) {
+    work.then(({ ok, text, code }) => {
+      if (text) console.log(text);
+      process.exitCode = code ?? (ok ? 0 : 1);
+    });
+  } else if (command === 'status' && [undefined, '--comment'].includes(spec) && !extra.length) {
     status({ comment: spec === '--comment' }).then(({ ok, text }) => {
       console.log(text);
       process.exitCode = ok ? 0 : 1;
     });
   } else if (command !== 'merge' || !spec || extra.length) {
-    console.error('usage: queue merge <repo>#<number>\n       queue status [--comment]');
+    console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue start|stop [<repo>#<number>]', 'queue pause|resume',
+      'queue take <repo>#<number>', 'queue set max_workers 1|2|3', 'queue set <repo> permissions auto|skip'].join('\n       '));
     process.exit(1);
   } else {
     merge(spec).then(({ result, reason }) => {
