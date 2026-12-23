@@ -268,6 +268,8 @@ async function main() {
     const retry = await w.start('ValorantApp#101', deps);
     assert.strictEqual(retry.ok, true, retry.text);
     assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
+    // A kept handoff would make `status` list the running issue as ready.
+    assert.deepStrictEqual(readJsonFile(path.join(dir, 'state.json')).handoff, {});
   });
 
   // 5. Label call throwing leaves the record so plain start does not restart it; start <repo>#<n> does.

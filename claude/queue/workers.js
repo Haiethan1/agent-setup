@@ -211,6 +211,7 @@ const start = (spec, deps) => locked(deps, async ({ login, live, launch, worktre
   }
   const repos = Object.keys(q.REPOS).map(name => q.readRepo(run, name, state));
   const { next, skipped } = q.plan(repos, state);
+  if (only) delete state.handoff[only]; // spent: kept, it would list the running issue as ready
   if (only && !next.some(i => i.key === only)) q.refuse(`${only} would not run: ${skipped.find(i => i.key === only)?.why || 'it is not in the queue'}`);
   const slots = [...running].filter(n => n.startsWith('q-'));
   const lines = [], tried = new Set();
