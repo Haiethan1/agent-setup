@@ -52,19 +52,36 @@ function guarded({ home = os.homedir(), root = ROOT, repos = reposDir() } = {}) 
   return {
     secret: at('.ssh', '.config/gh'),
     secretFiles: [notify.webhookFile(home)],
-    folders: [...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.local/bin', 'Library/LaunchAgents',
+    folders: [...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.claude/skills', '.claude/agents', '.claude/commands', '.claude/plugins', '.local/bin', 'Library/LaunchAgents',
       '.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'), root, path.join(repos, 'agent-setup'),
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))],
     // A checkout's config can name programs that the owner's next git command runs. git still works without
     // writing it; only upstream tracking is not recorded.
-    files: [...at('.claude/settings.json', '.claude/settings.local.json',
+    files: [...at('.claude/settings.json', '.claude/settings.local.json', '.claude/CLAUDE.md', '.claude.json',
       '.zshrc', '.zshenv', '.zprofile', '.zlogin', '.bashrc', '.bash_profile', '.profile', '.gitconfig'),
     ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'config'))],
   };
 }
 
+// What Claude or git run from a worker's folder, outside the sandbox: project settings (hooks take effect at once)
+// and the files that say where git's config is. A rename of a folder around them is refused too.
+// shortcut: only the folder's own .claude is covered; skills in a nested one are not.
+function planted(repos) {
+  const anycase = s => s.replace(/[a-z]/gi, c => `[${c.toLowerCase()}${c.toUpperCase()}]`); // macOS ignores case
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const at = [...new Set([repos, real(repos)])].map(d => `${anycase(esc(d))}/(${Object.keys(q.REPOS).map(r => anycase(esc(r))).join('|')})`);
+  const [claude, git, queued] = ['\\.claude', '\\.git', 'queue-[0-9]+(-old-[0-9]+)?'].map(anycase);
+  return at.flatMap(repo => [
+    `^${repo}(${anycase('-wt')}/[^/]+)?/${claude}(/|$)`,
+    `^${repo}${anycase('-wt')}(/${queued}(/${git})?)?$`,
+    `^${repo}/${git}/${anycase('commondir')}$`,
+    `^${repo}/${git}/${anycase('worktrees')}(/${queued}(/(${anycase('commondir')}|${anycase('gitdir')}|${anycase('config')}\\.${anycase('worktree')}))?)?$`,
+  ]);
+}
+
 // The sandbox for a worker's shell commands. Later rules win, so everything else is allowed first.
-function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root = ROOT, repos = reposDir(), programs = hidden() } = {}) {
+// "locked: false" is for the queue's own git, which has to create and move worktrees.
+function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root = ROOT, repos = reposDir(), programs = hidden(), locked = true } = {}) {
   const both = list => [...new Set(list.flatMap(p => [p, real(p)]))];
   const rule = (op, kind, list) => `(deny ${op} ${both(list).map(p => `(${kind} ${JSON.stringify(p)})`).join(' ')})`;
   const herdr = ['.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'].map(n => path.join(home, n));
@@ -81,6 +98,7 @@ function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root =
     rule('file-write*', 'subpath', folders),
     rule('file-read* file-write*', 'literal', secretFiles),
     rule('file-write*', 'literal', [...files, ...above]),
+    ...(locked ? [`(deny file-write* ${planted(repos).map(re => `(regex #"${re}")`).join(' ')})`] : []),
     rule('process-exec', 'literal', programs),
     ...(sock ? [rule('network-outbound', 'literal', [sock])] : []),
     rule('network-outbound', 'subpath', herdr),
@@ -88,8 +106,10 @@ function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root =
 }
 
 // Passed with --settings, so only workers get it.
-function workerSettings(paths = guarded()) {
+function workerSettings(paths = guarded(), repos = reposDir()) {
   const { secret, secretFiles, folders, files } = paths;
+  const checkouts = Object.keys(q.REPOS).flatMap(r => [path.join(repos, r), path.join(repos, `${r}-wt`, '*')]);
+  const project = [...checkouts.flatMap(c => [`Edit(/${c}/.claude/**)`, `Edit(/${c}/.git)`]), ...Object.keys(q.REPOS).map(r => `Edit(/${path.join(repos, r, '.git')}/**)`)];
   return {
     env: {
       CLAUDE_CODE_SHELL_PREFIX: path.join(__dirname, 'worker-shell'),
@@ -100,7 +120,7 @@ function workerSettings(paths = guarded()) {
     autoContinueAtUsageLimit: false,
     // The sandbox covers shell commands only; these cover Claude's file tools.
     // "//path" is an absolute path in a permission rule.
-    permissions: { deny: [...secret.flatMap(p => [`Read(/${p}/**)`, `Edit(/${p}/**)`]), ...secretFiles.flatMap(p => [`Read(/${p})`, `Edit(/${p})`]), ...folders.map(p => `Edit(/${p}/**)`), ...files.map(p => `Edit(/${p})`)] },
+    permissions: { deny: [...secret.flatMap(p => [`Read(/${p}/**)`, `Edit(/${p}/**)`]), ...secretFiles.flatMap(p => [`Read(/${p})`, `Edit(/${p})`]), ...folders.map(p => `Edit(/${p}/**)`), ...files.map(p => `Edit(/${p})`), ...project] },
     hooks: {
       PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node ${JSON.stringify(path.join(__dirname, 'worker-gate.js'))}`, onFailure: 'block' }] }],
       PostToolUse: [{ hooks: [{ type: 'command', command: `node ${JSON.stringify(path.join(__dirname, 'worker-usage.js'))}` }] }],
@@ -246,13 +266,31 @@ function killWorker(name, { hc = (...args) => out('hc', args), wait = 3 } = {}) 
 // The issue's own folder, a sibling of the main checkout. An existing one is reused, with its work.
 function worktree(repo, number, { repos = reposDir(), env = workerEnv } = {}) {
   const checkout = path.join(repos, repo), dir = path.join(`${checkout}-wt`, `queue-${number}`);
-  if (fs.existsSync(dir)) return dir;
-  // Workers can write in the checkout, so none of its hooks run here.
-  const limited = env();
-  const git = (...args) => out('git', ['-C', checkout, '-c', `core.hooksPath=${os.devNull}`, '-c', 'core.fsmonitor=false', ...args], { env: limited });
-  git('fetch', '--quiet', 'origin', 'develop');
-  git('worktree', 'add', '--quiet', '--detach', dir, 'origin/develop');
+  const git = sandboxedGit(repos, env);
+  if (fs.existsSync(dir)) { checkReused(git, checkout, dir); return dir; }
+  git(checkout, 'fetch', '--quiet', 'origin', 'develop');
+  git(checkout, 'worktree', 'add', '--quiet', '--detach', dir, 'origin/develop');
   return dir;
+}
+
+// Workers can write in these folders, so git runs in their sandbox: config found there gains nothing.
+function sandboxedGit(repos, env) {
+  const limited = env(), sb = profile({ repos, locked: false });
+  return (cwd, ...args) => out('/usr/bin/sandbox-exec', ['-p', sb, 'git', '-C', cwd, '-c', `core.hooksPath=${os.devNull}`, '-c', 'core.fsmonitor=false', ...args], { env: limited });
+}
+
+// A new worker starts in an old folder only if Claude and git would find nothing planted there.
+function checkReused(git, checkout, dir) {
+  let ours = false;
+  try {
+    const link = path.join(dir, '.git');
+    const at = fs.lstatSync(dir).isDirectory() && fs.lstatSync(link).isFile() && fs.readFileSync(link, 'utf8').match(/^gitdir: (.+)\n?$/)?.[1];
+    ours = Boolean(at) && path.dirname(real(at)) === real(path.join(checkout, '.git', 'worktrees')) && fs.readFileSync(path.join(at, 'commondir'), 'utf8').trim() === '../..';
+  } catch { /* unreadable is not ours */ }
+  if (!ours || fs.existsSync(path.join(checkout, '.git', 'commondir'))) q.refuse(`${dir} or its git records are not as git made them: look, or "queue retry --fresh"`);
+  const base = git(dir, 'merge-base', 'HEAD', 'origin/develop').trim();
+  if (git(dir, 'status', '--porcelain', '--ignored', '--', '.claude').trim() || git(dir, 'diff', '--name-only', base, '--', '.claude').trim())
+    q.refuse(`${dir}/.claude was changed: look, or "queue retry --fresh"`);
 }
 
 // The sandbox keeps .git/config, so git reports failure after it has renamed the branch.
@@ -265,9 +303,7 @@ function renameBranch(git, checkout, from, to) {
 function setAside(repo, number, { repos = reposDir(), env = workerEnv, note = notePath(`${repo}#${number}`, repos), stamp = Date.now() } = {}) {
   const checkout = path.join(repos, repo), dir = path.join(`${checkout}-wt`, `queue-${number}`), old = `${dir}-old-${stamp}`;
   if (fs.existsSync(dir)) {
-    const limited = env(), sb = profile({ repos });
-    // The worker could write in this folder, so git runs in the worker's sandbox: config found there gains nothing.
-    const git = (cwd, ...args) => out('/usr/bin/sandbox-exec', ['-p', sb, 'git', '-C', cwd, '-c', `core.hooksPath=${os.devNull}`, '-c', 'core.fsmonitor=false', ...args], { env: limited });
+    const git = sandboxedGit(repos, env);
     let branch = '';
     try { branch = git(dir, 'branch', '--show-current').trim(); } catch { /* damaged: the folder is kept, the branch keeps its name */ }
     try { git(checkout, 'worktree', 'move', dir, old); }

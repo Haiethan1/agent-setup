@@ -85,6 +85,8 @@ State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/set
 ## Current limitations
 
 - **macOS only:** sandboxing uses `/usr/bin/sandbox-exec` and hides macOS keychain tools; Windows is not set up or tested.
+- **Worker folders:** a worker's shell cannot write its folder's `.claude`, replace the folder or its `.git` file, or redirect git's records, because Claude and git use those outside the sandbox. A folder that no longer matches is not reused. An issue that must change `.claude` ends as blocked.
+- **The sandbox is a list of denials:** anything not listed stays writable, including programs on your `PATH` such as Homebrew's.
 - **Sandboxing is best-effort:** Claude itself runs outside the sandbox so it can stay signed in via the keychain; only its shell commands and file tools are restricted. `worker-gate.js` blocks direct `queue`, review, label, and issue-edit `gh` calls in Bash, but a script file or `curl` can bypass it.
 - **Hardcoded config:** `OWNER`, `REPOS`, and `REPO_CAP` live in code; there is no `queue add`.
 - **One-shot:** `queue start` fills slots once (no daemon loop) and does not automatically run `queue merge` when a PR opens.

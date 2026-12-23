@@ -1056,6 +1056,38 @@ async function main() {
     assert.deepStrictEqual(readState(dir).taken, ['ValorantApp#101']);
   });
 
+  // A worker's shell cannot plant what Claude or git would run outside the sandbox.
+  await withDir(async dir => {
+    const cp = require('child_process');
+    const repo = path.join(dir, 'party-games'), wt = path.join(`${repo}-wt`, 'queue-7');
+    const sh = (cwd, ...a) => cp.execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' }).trim();
+    fs.mkdirSync(repo);
+    sh(repo, 'init', '-q');
+    sh(repo, 'commit', '-qm', 'x', '--allow-empty');
+    sh(repo, 'update-ref', 'refs/remotes/origin/develop', 'HEAD');
+    const opts = { repos: dir, env: () => process.env };
+    sh(repo, 'worktree', 'add', '-q', '--detach', wt);
+    const sb = w.profile({ home: path.join(dir, 'home'), repos: dir });
+    const run = script => cp.spawnSync('/usr/bin/sandbox-exec', ['-p', sb, '/bin/sh', '-c', script], { cwd: wt, encoding: 'utf8' });
+    for (const ok of ['git -c user.name=t -c user.email=t@t commit -qm y --allow-empty', 'echo a > file', 'echo a > ../queue-7.handoff.md', 'git worktree add -q --detach ../other'])
+      assert.strictEqual(run(ok).status, 0, `${ok}: ${run(ok).stderr}`);
+    for (const bad of ['mkdir .claude', 'mkdir .CLAUDE', 'mkdir ../../party-games/.claude', 'echo x > .git', 'mv ../queue-7 ../q', `mv "${wt}-wt" x`, 'mv ../../party-games-wt ../../x',
+      'mkdir ../queue-8', 'mkdir ../p && mv ../p ../Queue-9', 'echo x > ../../party-games/.git/commondir', 'echo x > ../../party-games/.git/COMMONDIR',
+      'echo x > ../../party-games/.git/worktrees/queue-7/commondir', 'mv ../../party-games/.git/worktrees/queue-7 ../../r'])
+      assert.notStrictEqual(run(bad).status, 0, bad);
+
+    // An old folder is reused only if it is still as git made it.
+    assert.strictEqual(w.worktree('party-games', 7, opts), wt);
+    fs.mkdirSync(path.join(wt, '.claude'));
+    fs.writeFileSync(path.join(wt, '.claude', 'settings.local.json'), '{}');
+    assert.throws(() => w.worktree('party-games', 7, opts), /\.claude was changed/);
+    fs.rmSync(path.join(wt, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(wt, '.git'), 'gitdir: /tmp/elsewhere\n');
+    assert.throws(() => w.worktree('party-games', 7, opts), /not as git made them/);
+    const deny = w.workerSettings(undefined, dir).permissions.deny;
+    assert.ok(deny.includes(`Edit(/${dir}/party-games-wt/*/.claude/**)`) && deny.includes(`Edit(/${dir}/party-games/.git/**)`));
+  });
+
   // Discord: unsent messages are returned, and only a Discord webhook is ever called.
   await withDir(async dir => {
     const { discord } = require('./notify');
