@@ -55,9 +55,10 @@ For `ship-issue` and `shape-repo`, repos are also expected to state commands, na
 - `queue status --comment` — same as above, and update the `<!-- queue-status -->` comment on each active release issue.
 - `queue start` — close finished workers, then fill free worker slots once from the plan (respecting pause state, caps, and Claude usage).
 - `queue start <repo>#<number>` — start or continue one specific issue, clearing `taken` and reusing its saved approval if busy.
-- `queue stop` — stop all running worker terminals and their marked process groups.
+- `queue stop` — stop all running worker terminals and their marked process groups, and stop the timer starting more.
 - `queue stop <repo>#<number>` — stop that issue's worker terminal and its marked process groups.
 - `queue handoff [<repo>#<number>]` — ask running workers to save their work and close.
+- `queue tick` — what the background job runs, see below.
 - `queue retry <repo>#<number> [--fresh]` — start a held issue again from its saved work. `--fresh` renames the old worktree, branch and handoff note and starts from `develop`.
 - `queue pause` — set `paused` in `~/.claude/queue/state.json` so no new workers start (running ones continue).
 - `queue resume` — clear `paused` in `~/.claude/queue/state.json`.
@@ -68,15 +69,29 @@ For `ship-issue` and `shape-repo`, repos are also expected to state commands, na
 - `queue worker <repo>#<number>` — internal entrypoint run inside the worker's `hc` terminal.
 - `queue merge <repo>#<number>` — run all checks and the quick check, then merge that exact commit (`0` merged, `1` refused, `2` unknown).
 
+## Background run
+
+`install.sh` writes `~/Library/LaunchAgents/com.agent-setup.queue.plist`, which runs `queue tick` every 5 minutes. It loads at your next login, or now with the `launchctl bootstrap` line `install.sh` prints. Re-run `install.sh` after moving `node`, `gh`, `hc`, `claude` or `agy`, because the job keeps the `PATH` it saw.
+
+The timer does nothing until you type `queue start` (with no issue). From then until `queue stop` it closes finished workers, fills free slots, and watches the running ones:
+
+- **Network:** while GitHub can't be reached nothing starts. Once it answers three times 10 seconds apart, the queue carries on. A worker idle for two checks gets one message telling it to check what finished before repeating a push or PR; you hear about it if it stays idle for 30 minutes, or is waiting on a question.
+- **2 hours:** an issue's working time counts only while the timer sees its worker. At 2 hours the worker is asked to hand off and the issue is held. It is never killed for this.
+- **Sign-in:** if Claude is signed out, or GitHub refuses the worker token, nothing starts and you get one message.
+- **Restarts:** workers lost to a Mac restart or an outage are replaced without using up their two tries.
+- **Pause:** `queue pause` stops new workers; the timer keeps watching the running ones.
+
+Errors that stop the job itself go to `~/.claude/queue/tick.err`. To remove it: `launchctl bootout gui/$(id -u)/com.agent-setup.queue` and delete the plist.
+
 ## Stopping and watching workers
 
 - **Watch:** run `hc ls` (worker terminals are named `q-<repo>-<number>`), open the repo's Herdr space if open, attach via Claude Remote Control (`<repo> #<number>`), or inspect `~/.claude/queue/queue.log`.
 - **Stop:** run `queue stop` or `queue stop <repo>#<number>`. It calls `hc kill`, waits 3 seconds, `SIGKILL`s any remaining process groups marked with that worker's `.json` or `.sb` file, and refuses if it is still live. Worker records stay in `state.json`, so stopped issues are not restarted unless named.
 - **Finished workers:** a worker's last step is an issue comment starting `<!-- queue-done -->`, ready or blocked. The next `queue start` closes it once it is idle and frees the slot, including a chat you have since continued over Remote Control. After answering a blocked one, run `queue start <repo>#<number>`. To ask it something later, run `claude --resume "<repo> #<number>"` in its worktree (`<repo>-wt/queue-<number>`). Resume works however long ago it ran (until Claude Code cleans up old transcripts), but re-reads the whole chat; once the prompt cache has expired, a new chat pointed at the PR is usually cheaper. Closing ends its Remote Control chat, so resume from a terminal on this Mac. A resumed session is a normal one, with your own login and no sandbox.
-- **Handoffs:** at 90% of the 5-hour window or 97% of the week (or after `queue handoff`), a hook tells the worker to push its work, write `<repo>-wt/queue-<number>.handoff.md` and post `<!-- queue-handoff -->` on the issue. The next `queue start` closes it and, when usage allows, starts a new worker that reads the note. Nothing starts at or above 97% weekly.
+- **Handoffs:** at 90% of the 5-hour window or 97% of the week (or after `queue handoff`), a hook tells the worker to push its work, write `<repo>-wt/queue-<number>.handoff.md` and post `<!-- queue-handoff -->` on the issue. The next `queue start` or timer check closes it and, when usage allows, starts a new worker that reads the note. After a typed `queue handoff` it stays down until you run `queue start`. Nothing starts at or above 97% weekly.
 - **Gemini under 30%** (either window): issues labelled `priority: high` (or urgent) still start, on Claude. Others start on Claude unless Gemini resets within an hour. Issues labelled `gemini-best` wait. A raised weekly stop, or naming the issue in `queue start`, starts them anyway. An unreadable quota holds nothing.
 - **Reviews:** `queue merge` needs both Claude and Gemini. It accepts Claude alone only when Gemini is under 3% and the PR is not high-impact: no `high-impact` label on the PR or its issue, no file from `.github/high-impact-paths.txt`, and the PR names its issue (`Closes #n` or `Part of #n`).
-- **Failures:** a worker that vanishes without `queue-done` or a handoff, or never starts, gets one more try from the next `queue start`, then its issue is held. Three held issues in a row pause the queue. Workers you end with `queue stop` or `queue take` don't count.
+- **Failures:** a worker that vanishes without `queue-done` or a handoff, or never starts, gets one more try from the next `queue start` or timer check, then its issue is held. Three held issues in a row pause the queue. Workers you end with `queue stop` or `queue take` don't count.
 - **Messages:** each held issue, pause, handoff, and finished or blocked worker raises a Mac notification, sent when a `queue` command notices it. For your phone too, create a Discord webhook and save its address in `~/.claude/queue/discord-webhook` (`(umask 077; pbpaste > ~/.claude/queue/discord-webhook)`). Workers can't read that file. Unsent messages are kept and retried.
 - **Pause or take over:** use `queue pause` to stop new launches, or `queue take <repo>#<number>` to stop one worker and claim its issue.
 
@@ -89,7 +104,9 @@ State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/set
 - **The sandbox is a list of denials:** anything not listed stays writable, including programs on your `PATH` such as Homebrew's.
 - **Sandboxing is best-effort:** Claude itself runs outside the sandbox so it can stay signed in via the keychain; only its shell commands and file tools are restricted. `worker-gate.js` blocks direct `queue`, review, label, and issue-edit `gh` calls in Bash, but a script file or `curl` can bypass it.
 - **Hardcoded config:** `OWNER`, `REPOS`, and `REPO_CAP` live in code; there is no `queue add`.
-- **One-shot:** `queue start` fills slots once (no daemon loop) and does not automatically run `queue merge` when a PR opens.
+- **No automatic merge:** neither `queue start` nor the timer runs `queue merge` when a PR opens.
+- **External disk:** the job reads the repos on the external volume through `node`'s macOS file access. A different `node` may need that access granted again; `tick.err` would show "Operation not permitted".
+- **Outages are not tested live:** the tests fake them. Turning Wi-Fi off for 1 and 15 minutes is part of the supervised trial (#13).
 - **Admin flag on `party-games`:** `queue merge` passes `--admin` only to skip the approval nobody can give yet.
 - **Usage gating:** `queue start` refuses when Claude usage is unknown, runs at most 1 worker if the 5-hour reading is not fresh (older than 30 minutes or after a reset), stops at 80% 5-hour (reserving 7% per running worker), and stops at 90% weekly unless raised with `weekly_stop`.
 - **Merge scope:** `queue merge` only merges owner PRs targeting `develop` and refuses forks, drafts, and owner-wait labels. On exit `2` (unknown), inspect the PR before retrying.

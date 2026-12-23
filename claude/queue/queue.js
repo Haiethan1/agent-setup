@@ -508,7 +508,8 @@ function writeComment(run, name, number, body) {
 
 // A handed-off issue runs again although it is labelled as being developed. Sets that up, and returns the keys.
 function resume(state) {
-  const keys = Object.keys(state.workers).filter(k => state.workers[k].handedOff && !state.workers[k].stopped && !state.taken.includes(k));
+  const keys = Object.keys(state.workers).filter(k => state.workers[k].handedOff && !state.workers[k].stopped && !state.workers[k].parked
+    && !state.workers[k].failed && !state.taken.includes(k));
   for (const k of keys) state.handoff[k] = state.workers[k].approved;
   return keys;
 }
@@ -546,6 +547,7 @@ function workers(command, args) {
   const w = require('./workers'); // needs this module's exports, so loaded here
   const [spec] = args;
   if (command === 'start' && args.length <= 1) return w.start(spec);
+  if (command === 'tick' && !args.length) return w.start(undefined, { auto: true });
   if (command === 'retry' && spec && (args.length === 1 || (args.length === 2 && args[1] === '--fresh'))) return w.start(spec, {}, { fresh: args.length === 2 });
   if (command === 'stop' && args.length <= 1) return w.stop(spec);
   if (command === 'handoff' && args.length <= 1) return w.handoff(spec);
@@ -572,7 +574,7 @@ if (require.main === module) {
       process.exitCode = ok ? 0 : 1;
     });
   } else if (command !== 'merge' || !spec || extra.length) {
-    console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue start|stop|handoff [<repo>#<number>]', 'queue pause|resume', 'queue retry <repo>#<n> [--fresh]',
+    console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue start|stop|handoff [<repo>#<number>]', 'queue tick (the background job: what "queue start" does, plus watching the workers)', 'queue pause|resume', 'queue retry <repo>#<n> [--fresh]',
       'queue take <repo>#<number>', 'queue set max_workers 1|2|3', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
     process.exit(1);
   } else {

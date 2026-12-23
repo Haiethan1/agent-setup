@@ -162,6 +162,13 @@ function makeDeps(world, dir, overrides = {}) {
     ping: text => pings.push(text),
     send: async texts => texts,
     setAside: () => {},
+    status: () => new Map(),
+    claudes: () => new Set(running),
+    say: () => {},
+    boot: () => 0,
+    signedIn: () => true,
+    wait: async () => {},
+    patience: 0,
     usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used: 0, resets_at: 1 }, fresh: true }),
     ...overrides,
   };
@@ -1054,6 +1061,108 @@ async function main() {
     world.me = 'someone-else';
     assert.strictEqual((await w.start('ValorantApp#101', m.deps)).ok, false);
     assert.deepStrictEqual(readState(dir).taken, ['ValorantApp#101']);
+  });
+
+  // The timer: it does nothing until armed, and offline failures and reboots are not the issue's fault.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    let online = true, boot = 0, broken = false;
+    const m = makeDeps(world, dir, { auto: true, boot: () => boot });
+    const gh = m.deps.login;
+    m.deps.login = () => { const run = gh(); return (...args) => { if (!online) throw new Error('could not resolve host'); return run(...args); }; };
+    const launch = m.deps.launch;
+    m.deps.launch = info => { if (broken) { online = false; throw new Error('no network'); } launch(info); };
+    const record = () => readState(dir).workers['ValorantApp#101'];
+
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 0, 'installed but never started');
+    await w.start(undefined, { ...m.deps, auto: false, signedIn: () => false });
+    assert.strictEqual(m.launched.length, 0, 'Claude signed out');
+    await w.start(undefined, m.deps);
+    await w.start(undefined, { ...m.deps, signedIn: () => false });
+    await w.start(undefined, { ...m.deps, signedIn: () => false });
+    assert.strictEqual(m.pings.filter(p => /signed out/.test(p)).length, 2, 'told once each time it happens');
+    assert.strictEqual(m.launched.length, 1);
+
+    // Two failed starts while the network drops, then recovery.
+    m.running.clear();
+    for (let i = 0; i < 2; i++) { broken = true; await w.start(undefined, m.deps); broken = false; online = true; }
+    assert.deepStrictEqual([record().tries, record().failed], [2, undefined]);
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 2, 'not held');
+    // Found dead during an outage, and after a reboot.
+    for (const lose of [async () => { online = false; await w.start(undefined, m.deps); online = true; }, async () => { boot = Date.now() + 1; }]) {
+      m.running.clear();
+      await lose();
+      await w.start(undefined, m.deps);
+    }
+    assert.deepStrictEqual([m.launched.length, record().tries, record().failed], [4, 2, undefined]);
+    boot = 0;
+    m.running.clear();
+    await w.start(undefined, m.deps);
+    assert.strictEqual(record().failed, true, 'a plain crash still counts');
+
+    // Stop lasts; a typed handoff stays down until "queue start".
+    await w.start('ValorantApp#101', { ...m.deps, auto: false });
+    await w.handoff(undefined, m.deps);
+    const state = readState(dir);
+    state.workers['ValorantApp#101'].handedOff = true;
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+    m.running.clear();
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 5, 'owner handoff stays down');
+    await w.stop(undefined, m.deps);
+    addIssue(world, 'ValorantApp', makeIssue(102), { listInRelease: 100 });
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 5, 'stopped');
+    await w.start(undefined, { ...m.deps, auto: false });
+    assert.strictEqual(m.launched.length, 7, 'both again');
+  });
+
+  // Quiet workers are spoken to once, and two hours of work ends in a handoff that stays held.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const said = [];
+    let clock = Date.now(), is = 'working', handedOff = false, online = true;
+    const m = makeDeps(world, dir, { auto: true, now: () => clock, say: (name, text) => said.push(text), status: () => new Map([['q-valorantapp-101', is]]) });
+    const gh = m.deps.login;
+    m.deps.login = () => { const run = gh(); return (...args) => {
+      if (!online) throw new Error('timeout');
+      if (handedOff && /\/comments\?/.test(args[1])) return JSON.stringify([[{ user: { login: OWNER }, body: '<!-- queue-handoff -->', created_at: '2099-01-01T00:00:00Z' }]]);
+      return run(...args);
+    }; };
+    m.deps.busy = () => new Set(['working', 'blocked'].includes(is) ? ['q-valorantapp-101'] : []);
+    const tick = async (n = 1) => { for (let i = 0; i < n; i++) { clock += w.TICK; await w.start(undefined, m.deps); } };
+    const record = () => readState(dir).workers['ValorantApp#101'];
+    await w.start(undefined, { ...m.deps, auto: false });
+
+    is = 'done';
+    await tick(4);
+    assert.strictEqual(said.length, 1, 'one nudge');
+    assert.match(said[0], /network/);
+    await tick(3);
+    assert.strictEqual(m.pings.filter(p => /idle/.test(p)).length, 1);
+    online = false; await tick(); online = true;
+    await tick(2);
+    assert.strictEqual(said.length, 2, 'once more after an outage');
+    is = 'blocked';
+    await tick(2);
+    assert.strictEqual(m.pings.filter(p => /question/.test(p)).length, 1);
+    assert.strictEqual(said.length, 2, 'never typed into');
+
+    is = 'working';
+    const worked = record().worked;
+    clock += 10 * 3600e3; // the Mac slept
+    await tick();
+    assert.ok(record().worked - worked <= 2 * w.TICK, 'sleep is not work');
+    await tick(24);
+    assert.strictEqual(record().overtime, true);
+    assert.ok(fs.existsSync(w.handoffFlag(dir, 'q-valorantapp-101')));
+    handedOff = true; is = 'done';
+    await tick(2);
+    assert.strictEqual(record().failed, true);
+    assert.strictEqual(m.launched.length, 1, 'held, not continued');
+    assert.ok(m.pings.includes('ValorantApp#101: held after 2 hours'));
   });
 
   // A worker's shell cannot plant what Claude or git would run outside the sandbox.
