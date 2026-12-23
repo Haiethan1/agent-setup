@@ -103,7 +103,7 @@ function prompt(key, { note = notePath(key), solo = false } = {}) {
     `Queue run: work on ${q.OWNER}/${key} with the ship-issue skill, to an open reviewed PR. Never merge.`,
     'Nobody is watching this terminal: if you are blocked, comment and stop as "Queue runs" says, instead of asking here.',
     `If ${note} exists, read it first: an earlier worker handed this issue off. Newer commits and issue comments win over it.`,
-    ...(solo ? ['Gemini is running low: do this work yourself, and use Gemini only for the review.'] : []),
+    ...(solo ? ['Gemini is running low: do this work yourself, and use Gemini only for the review. If Gemini runs out, post the Claude review alone; do not hand off for it.'] : []),
     `First run: bash ${path.join(__dirname, 'preflight.sh')} . If it does not print PREFLIGHT OK, say what it printed and do nothing else, not even a comment.`,
     `Then read ${path.join(ROOT, 'claude/skills/ship-issue/SKILL.md')} and follow that copy, including "Queue runs". For agy use ${path.join(ROOT, 'claude/skills/antigravity/scripts/agy-hc.sh')}.`,
   ].join(' ');

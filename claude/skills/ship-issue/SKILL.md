@@ -95,7 +95,8 @@ Only when the task starts with "Queue run". Running this skill by hand works as 
 
 ### Handoff
 
-Only when the hook says "Hand off now". You have little usage left, so do just this:
+Only when the hook says "Hand off now", or the `antigravity` skill says to for a `gemini-best` issue. Then do
+just this:
 
 1. Stop Gemini if it is running. Commit and push your branch (create it first if you have none), marked "wip"
    if it does not pass.
@@ -109,4 +110,5 @@ Only when the hook says "Hand off now". You have little usage left, so do just t
 
 Three lines or fewer: issue, PR, ready or blocked (and on what).
 
-If agy runs out of quota (exit 4), stop and report. Don't move the work to Claude without asking.
+If agy runs out of quota (exit 4), stop and report. Don't move the work to Claude without asking. In a queue
+run, don't ask: follow "When the Gemini quota runs out" in the `antigravity` skill.

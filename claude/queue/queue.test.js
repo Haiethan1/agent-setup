@@ -123,7 +123,7 @@ function fakeGh(state) {
       }
     }
     if (cmd === 'pr' && rest[0] === 'view') {
-      assert.deepStrictEqual(rest, ['view', String(state.pr.number), '-R', state.repo, '--json', 'headRefOid,comments']);
+      assert.deepStrictEqual(rest, ['view', String(state.pr.number), '-R', state.repo, '--json', 'headRefOid,comments,closingIssuesReferences']);
       return JSON.stringify({ headRefOid: state.prViewHead ?? state.pr.head.sha, comments: state.comments });
     }
     if (cmd === 'pr' && rest[0] === 'merge') {
@@ -239,7 +239,13 @@ async function main() {
     const alone = (label, mutate, { out = true, tagged = false } = {}) => {
       const state = makeState('ValorantApp', s => { s.comments = [rev('Claude sonnet')]; s.pr.body = 'Closes #5'; mutate(s); });
       const gh = fakeGh(state);
-      const login = () => (...args) => (/\/issues\/5$/.test(args[1]) ? JSON.stringify({ labels: tagged ? [{ name: 'high-impact' }] : [] }) : gh(...args));
+      const issue = n => JSON.stringify({ labels: tagged && n === '5' ? [{ name: 'high-impact' }] : [], ...(state.prRefs && { pull_request: {} }) });
+      const login = () => (...args) => {
+        const n = args[1].match(/\/issues\/(\d+)$/)?.[1];
+        if (n) return issue(n);
+        const out = gh(...args);
+        return args[0] === 'pr' && args[1] === 'view' ? JSON.stringify({ ...JSON.parse(out), closingIssuesReferences: state.closes || [] }) : out;
+      };
       return merge('ValorantApp#12', depsFor(state, { login, geminiOut: () => out })).then(r => [label, r]);
     };
     const [, merged] = await alone('normal', () => {});
@@ -250,6 +256,12 @@ async function main() {
       () => alone('PR labelled', s => { s.pr.labels = [{ name: 'high-impact' }]; }),
       () => alone('listed file', s => { s.files = [{ filename: 'src/core/a.txt' }]; }),
       () => alone('no issue named', s => { s.pr.body = 'a change'; }),
+      () => alone('second closed issue', s => { s.pr.body = 'Closes #3, #5'; }, { tagged: true }),
+      () => alone('issue by URL', s => { s.pr.body = 'Part of #3\nCloses https://github.com/x/y/issues/5'; }, { tagged: true }),
+      () => alone('issue linked by GitHub only', s => { s.pr.body = 'Part of #3'; s.closes = [{ number: 5 }]; }, { tagged: true }),
+      () => alone('only a PR named', s => { s.pr.body = 'Part of #3'; s.prRefs = true; }),
+      () => alone('gemini objected to an earlier commit', s => { s.comments = [rev('Gemini', '9999999', 'changes needed'), rev('Claude sonnet')]; }),
+      () => alone('gemini reviewed this commit earlier', s => { s.comments = [rev('Gemini', HEAD.slice(0, 7), 'changes needed'), rev('Gemini', '9999999'), rev('Claude sonnet')]; }),
       () => alone('gemini said no', s => { s.comments = [rev('Claude sonnet'), rev('Gemini', HEAD.slice(0, 7), 'changes needed')]; }),
     ]) {
       const [label, r] = await run();

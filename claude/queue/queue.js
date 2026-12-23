@@ -86,12 +86,13 @@ function geminiQuota(exec = execFileSync) {
 // Too little left for another review (agy-run.sh refuses below this too). Unreadable counts as available.
 const geminiOut = () => Boolean(geminiQuota()?.some(w => w.left < 3));
 
-// The owner's label on the PR or on an issue it names, or a listed file. A PR naming no issue cannot be told apart.
-function highImpact(run, repo, pr, listed) {
+// The owner's label on the PR or on anything it names or closes, or a listed file. A PR naming no issue cannot be told apart.
+function highImpact(run, repo, pr, listed, linked) {
   const tagged = x => x.labels.some(l => l.name === 'high-impact');
   if (listed || tagged(pr)) return true;
-  const issues = [...(pr.body || '').matchAll(/\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?|part of):?\s+#(\d+)/gi)].map(m => m[1]);
-  return !issues.length || issues.some(n => tagged(api(run, `repos/${repo}/issues/${n}`)));
+  const named = [...`${pr.title}\n${pr.body || ''}`.matchAll(/(?:#|\/issues\/)(\d+)/g)].map(m => Number(m[1]));
+  const found = [...new Set([...named, ...linked])].map(n => api(run, `repos/${repo}/issues/${n}`));
+  return found.some(tagged) || !found.some(x => !x.pull_request);
 }
 
 // Refuses protected files. Returns whether a high-impact one changed.
@@ -113,10 +114,14 @@ function checkReviews(run, repo, number, head, config, claudeAlone) {
     if (r.state !== 'COMMENTED' && r.state !== 'PENDING') state.set(r.user?.login, r.state);
   const against = [...state].filter(([, s]) => s === 'CHANGES_REQUESTED').map(([who]) => who);
   if (against.length) refuse(`changes requested by ${against.join(', ')}`);
-  const { comments, headRefOid } = JSON.parse(run('pr', 'view', String(number), '-R', repo, '--json', 'headRefOid,comments'));
+  const { comments, headRefOid, closingIssuesReferences: closes = [] } = JSON.parse(run('pr', 'view', String(number), '-R', repo, '--json', 'headRefOid,comments,closingIssuesReferences'));
   if (headRefOid !== head) refuse('the PR got a new commit while being checked');
-  // Gemini's review may be missing only while it cannot run one. A review it did post on this commit still counts.
-  const required = !latestReview(comments, 'Gemini')?.body.includes(head.slice(0, 7)) && claudeAlone() ? ['Claude'] : ['Claude', 'Gemini'];
+  // Gemini's review may be missing only while it cannot run one, and only if it has not objected: nothing it
+  // posted covers this commit, and its newest review, if any, is ok.
+  const gemini = comments.filter(c => c.viewerDidAuthor && c.body.startsWith('## Automated review (Gemini'));
+  const verdicts = gemini.at(-1)?.body.match(/^VERDICT: .*$/gm);
+  const silent = !gemini.some(c => c.body.includes(head.slice(0, 7))) && (!gemini.length || Boolean(verdicts?.every(v => v.trim() === 'VERDICT: ok')));
+  const required = silent && claudeAlone(closes.map(i => i.number)) ? ['Claude'] : ['Claude', 'Gemini'];
   const why = problem(comments, head, required);
   if (why) refuse(why);
   if (!config.results) return;
@@ -187,7 +192,7 @@ function inspect(run, { repo, number, config }, out) {
   if (!onlyOwnerPushed(run, repo, pr.head.ref, head, me)) refuse(`cannot show that only ${OWNER} pushed to ${pr.head.ref}`);
   const develop = api(run, `repos/${repo}/git/ref/heads/develop`).object.sha;
   const listed = checkFiles(run, repo, pr, develop);
-  checkReviews(run, repo, number, head, config, () => out() && !highImpact(run, repo, pr, listed));
+  checkReviews(run, repo, number, head, config, linked => out() && !highImpact(run, repo, pr, listed, linked));
   checkCi(run, repo, pr, head, config);
   return { head, develop };
 }
@@ -432,7 +437,7 @@ function judge(issue, key, inRelease, state) {
   if (open.length) return no('Blocked', `blocked by ${open.map(named).join(', ')}`);
   const other = issue.assignees.nodes.find(a => a.login !== OWNER);
   if (other) return no('Taken', `assigned to ${other.login}`);
-  return { status: 'Ready', urgent, high: urgent || labels.includes('priority: high'), geminiBest: labels.includes('gemini-best'), handoff: handed, approved };
+  return { status: 'Ready', urgent, high: urgent || Boolean(ownerLabelled(issue, 'priority: high')), geminiBest: labels.includes('gemini-best'), handoff: handed, approved };
 }
 
 // One from each list in turn.
