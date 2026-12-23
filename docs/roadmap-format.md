@@ -53,6 +53,17 @@ Goal: <one or two lines: what is true when this ships>
 - Versions: a new project starts at `v0.1.0`, an app already live at `v1.0.0`.
 - The umbrella holds only the goal line and `## Releases`. Status and notes go in comments.
 
+## New issues
+
+Agents create most issues, so each repo's `AGENTS.md` carries the planning rules above and these (agents there don't read this file).
+
+- Search open and closed issues first.
+- Write the problem, then `## Done when`. Where the owner must decide something, make that an item.
+- The owner asked for the work: add it to the upcoming release they name. If they named none, propose one and ask.
+- Found by the agent (follow-up, bug, idea): leave it in the backlog and say which release it would fit. Unattended workers do this in their report.
+- A new release (next minor version, listed on the umbrella) only when the owner agrees. Closing a release is the owner's.
+- Agents never add `urgent` or `agent:ready`.
+
 ## Rules that break the queue if missed
 
 - Headings are exactly `## Releases` and `## Up next`.
@@ -74,7 +85,7 @@ Goal: <one or two lines: what is true when this ships>
 
 1. A `develop` branch with `AGENTS.md`, `REVIEW.md` and CI workflows.
 2. Labels: `agent:ready`, `agent:developing`, `agent:reviewing`, `agent:waiting`, `needs-owner`, `bug`, `urgent`.
-3. The umbrella and release issues above.
+3. The umbrella and release issues above. Put "Planning rules" and "New issues" into the repo's `AGENTS.md`.
 4. Give the limited GitHub token access to the repo.
 5. Check it out next to your other queue repos (name up to 23 letters, digits or `-`), then run `queue add <path>` with no workers running.
 
