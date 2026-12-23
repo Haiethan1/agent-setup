@@ -38,7 +38,8 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
 3. **Develop and test** with the `antigravity` skill, in that worktree. The brief is self-contained: the
    done-when list, the files to start from, a failing test first, run the repo's verify command, never weaken
    a test, don't open secret files, don't commit or push, stop after 3 failed attempts.
-   Claude writes the code itself only for auth, secrets, hidden information, money or points, CI and protected paths.
+   Claude writes the code itself only for auth, secrets, hidden information, money or points, CI and protected paths. A small change is not a reason to write it
+   yourself; this overrides the "tiny tasks" exception in the user instructions.
 4. **Verify.** Claude runs every check `AGENTS.md` asks for, plus end-to-end tests for UI or server changes.
    Confirm a new test fails without the fix. Read the diff against the done-when list and send fixes back to agy.
    Stuck after 3 rounds: stop and report.
@@ -89,6 +90,8 @@ Only when the task starts with "Queue run". Running this skill by hand works as 
 - For agy, use the `agy-hc.sh` named in the task, or `agy-run.sh` (no `hc`, no Herdr tabs). `git` and `gh` use the limited login over HTTPS; if something is
   refused, say what and stop. Don't work around it.
 - Blocked on the owner: comment on the issue or PR with exactly what is needed, and stop.
+- Your last step, ready or blocked (but not after a failed preflight): comment on the issue (not the PR). Start it with the line `<!-- queue-done -->`,
+  then the report lines and the Claude footer. The next `queue start` closes this session after it, to free the slot.
 
 ## Report
 

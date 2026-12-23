@@ -53,7 +53,7 @@ For `ship-issue` and `shape-repo`, repos are also expected to state commands, na
 
 - `queue status` — print which approved issues would run, in what order, and why the others would not; starts nothing.
 - `queue status --comment` — same as above, and update the `<!-- queue-status -->` comment on each active release issue.
-- `queue start` — fill free worker slots once from the plan (respecting pause state, caps, and Claude usage).
+- `queue start` — close finished workers, then fill free worker slots once from the plan (respecting pause state, caps, and Claude usage).
 - `queue start <repo>#<number>` — start or continue one specific issue, clearing `taken` and reusing its saved approval if busy.
 - `queue stop` — stop all running worker terminals and their marked process groups.
 - `queue stop <repo>#<number>` — stop that issue's worker terminal and its marked process groups.
@@ -70,6 +70,7 @@ For `ship-issue` and `shape-repo`, repos are also expected to state commands, na
 
 - **Watch:** run `hc ls` (worker terminals are named `q-<repo>-<number>`), open the repo's Herdr space if open, attach via Claude Remote Control (`<repo> #<number>`), or inspect `~/.claude/queue/queue.log`.
 - **Stop:** run `queue stop` or `queue stop <repo>#<number>`. It calls `hc kill`, waits 3 seconds, `SIGKILL`s any remaining process groups marked with that worker's `.json` or `.sb` file, and refuses if it is still live. Worker records stay in `state.json`, so stopped issues are not restarted unless named.
+- **Finished workers:** a worker's last step is an issue comment starting `<!-- queue-done -->`, ready or blocked. The next `queue start` closes it once it is idle and frees the slot. To ask it something later, run `claude --resume "<repo> #<number>"` in its worktree (`<repo>-wt/queue-<number>`). Resume works however long ago it ran (until Claude Code cleans up old transcripts), but re-reads the whole chat; once the prompt cache has expired, a new chat pointed at the PR is usually cheaper. Closing ends its Remote Control chat, so resume from a terminal on this Mac. A resumed session is a normal one, with your own login and no sandbox.
 - **Pause or take over:** use `queue pause` to stop new launches, or `queue take <repo>#<number>` to stop one worker and claim its issue.
 
 State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/settings.json`. Only one `queue status --comment` or worker command runs at a time (port `47610`), and one `queue merge` per repo (`47611`, `47612`).
