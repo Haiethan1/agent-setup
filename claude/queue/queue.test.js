@@ -450,3 +450,16 @@ main().catch(e => {
   console.error(e);
   process.exit(1);
 });
+
+// repos.json adds repos, never merge rights, and cannot change a listed one.
+{
+  const fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-home-'));
+  fs.mkdirSync(path.join(home, '.claude', 'queue'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude', 'queue', 'repos.json'), JSON.stringify({ ValorantApp: { roadmap: 9 }, toy: { roadmap: 3, merge: true, admin: true } }));
+  const out = require('child_process').execFileSync(process.execPath, ['-p', `JSON.stringify(require(${JSON.stringify(require.resolve('./queue'))}).REPOS)`], { env: { ...process.env, HOME: home }, encoding: 'utf8' });
+  const repos = JSON.parse(out);
+  assert.strictEqual(repos.ValorantApp.roadmap, 179);
+  assert.deepStrictEqual(repos.toy, { roadmap: 3, merge: false, cap: 1 });
+  fs.rmSync(home, { recursive: true, force: true });
+}

@@ -29,8 +29,11 @@ const REPOS = {
 // Repos joined with "queue add". Workers cannot write this file. A damaged one stops everything: skipping it
 // would also drop those repos' .git protection from the sandbox.
 const ADDED = path.join(os.homedir(), '.claude', 'queue', 'repos.json');
-try { Object.assign(REPOS, JSON.parse(fs.readFileSync(ADDED, 'utf8'))); }
-catch (e) { if (e.code !== 'ENOENT') throw new Error(`cannot read ${ADDED}: ${e.message}`); }
+try {
+  // Only the roadmap number is read from the file: it cannot grant merging or change a repo listed above.
+  for (const [name, c] of Object.entries(JSON.parse(fs.readFileSync(ADDED, 'utf8'))))
+    if (!Object.hasOwn(REPOS, name)) REPOS[name] = { roadmap: c.roadmap, merge: false, cap: 1 };
+} catch (e) { if (e.code !== 'ENOENT') throw new Error(`cannot read ${ADDED}: ${e.message}`); }
 
 class Refused extends Error {}
 const refuse = why => { throw new Refused(why); };
