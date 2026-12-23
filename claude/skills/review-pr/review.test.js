@@ -443,12 +443,12 @@ if (mode === 'clean' || mode === 'sonnet') {
       const [reviewerHome, noTraffic, files] = seen.split('|');
       assert.notStrictEqual(reviewerHome, home);
       assert.strictEqual(noTraffic, '1');
-      assert.strictEqual(files, 'Library');
+      assert.strictEqual(files, '.claude.json,Library');
       assert.strictEqual(fs.existsSync(reviewerHome), false);
     }
 
     // A reviewer whose HOME ended up with the account email is rejected.
-    if (process.platform === 'darwin') await assert.rejects(() => runReviewer('clean', 'MARKER_PROFILE'), /could see the account email/);
+    if (process.platform === 'darwin') await assert.rejects(() => runReviewer('clean', 'MARKER_PROFILE'), /may have seen the account email/);
 
     // (b)-(g) start with autoPost
     const isDarwin = process.platform === 'darwin';

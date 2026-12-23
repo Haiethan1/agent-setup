@@ -124,6 +124,13 @@ const REVIEWER_ARGS = model => ['-p', '--safe-mode', '--restricted', '--tools', 
   '--disable-slash-commands', '--no-session-persistence', '--model', model, '--output-format', 'stream-json', '--verbose'];
 const KEEP_ENV = /^(HOME|PATH|USER|LOGNAME|LANG|LC_\w+|TMPDIR|TEMP|TMP|USERPROFILE|APPDATA|LOCALAPPDATA|SystemRoot)$/i;
 
+// Claude Code puts the account's email in the context, where a hostile diff could ask for it. This stand-in is
+// complete and fresh, so the real profile is not fetched over it.
+const NOBODY = { accountUuid: '00000000-0000-0000-0000-000000000000', organizationUuid: '00000000-0000-0000-0000-000000000000',
+  emailAddress: 'reviewer@example.invalid', displayName: 'reviewer', hasExtraUsageEnabled: false, billingType: 'stripe_subscription',
+  accountCreatedAt: '2025-01-01T00:00:00Z', subscriptionCreatedAt: '2025-01-01T00:00:00Z', ccOnboardingFlags: {},
+  claudeCodeTrialEndsAt: null, claudeCodeTrialDurationDays: null, seatTier: null };
+
 // Why this stream event shows the reviewer is not locked down, or null.
 function unsafe(event) {
   if (event.type === 'system' && event.subtype === 'init' && !(event.tools?.length === 0 && event.mcp_servers?.length === 0))
@@ -135,14 +142,15 @@ function unsafe(event) {
 function runReviewer(model, prompt) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'review-pr-'));
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => KEEP_ENV.test(k)));
-  // Claude Code puts the account's email in the context, where a hostile diff could ask for it. An empty HOME
-  // with only the keychain, and no profile fetch, leaves it out.
+  // A HOME with only the keychain and NOBODY as the account.
   // shortcut: macOS only; elsewhere --post is refused until the same is tested there.
   let home = null;
   if (process.platform === 'darwin') {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'review-pr-home-'));
     fs.mkdirSync(path.join(home, 'Library'));
     fs.symlinkSync(path.join(os.homedir(), 'Library', 'Keychains'), path.join(home, 'Library', 'Keychains'));
+    fs.writeFileSync(path.join(home, '.claude.json'),
+      JSON.stringify({ oauthAccount: { ...NOBODY, profileFetchedAt: Date.now() }, hasCompletedOnboarding: true }));
     Object.assign(env, { HOME: home, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' });
   }
   const child = spawn('claude', REVIEWER_ARGS(model), { cwd, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: 900000 });
@@ -166,13 +174,10 @@ function runReviewer(model, prompt) {
     child.on('close', code => {
       fs.rmSync(cwd, { recursive: true, force: true });
       if (home) {
-        // A profile fetch (after a token refresh, say) would have put the email in the context.
-        try {
-          if (JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8')).oauthAccount?.emailAddress)
-            why ||= 'the reviewer could see the account email, run it again';
-        } catch (e) {
-          if (e.code !== 'ENOENT') why ||= 'cannot tell what the reviewer could see';
-        }
+        // A profile fetch (after a token refresh, say) would have replaced NOBODY, maybe before the context was built.
+        let email;
+        try { email = JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8')).oauthAccount.emailAddress; } catch {}
+        if (email !== NOBODY.emailAddress) why ||= 'the reviewer may have seen the account email, run it again';
         fs.rmSync(home, { recursive: true, force: true }); // removes the link, not the keychains
       }
       if (why || !locked || code !== 0 || !result) reject(new Error(why || `the reviewer failed (exit ${code})`));
