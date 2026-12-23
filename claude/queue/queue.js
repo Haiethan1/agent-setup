@@ -320,7 +320,7 @@ function readJson(file, defaults) {
 }
 
 // Keys are like "party-games#143". held: why. handoff: the approval time the issue was taken with.
-const readState = dir => readJson(path.join(dir, 'state.json'), { held: {}, taken: [], handoff: {}, lastRepo: '', workers: {}, paused: false });
+const readState = dir => readJson(path.join(dir, 'state.json'), { held: {}, taken: [], handoff: {}, lastRepo: '', workers: {}, paused: false, streak: [], outbox: [] });
 const readSettings = dir => readJson(path.join(dir, 'settings.json'), { max_workers: 2, permissions: {} });
 
 // The numbers of the list under "## <heading>". A list line that cannot be read stops everything, not just that line.
@@ -411,6 +411,7 @@ function judge(issue, key, inRelease, state) {
   if (issue.subIssues.totalCount || labels.includes('umbrella')) return no('Umbrella', 'umbrella issue: its sub-issues run, not this');
   if (state.taken.includes(key)) return no('Taken', 'taken by you');
   if (Object.hasOwn(state.held, key)) return no('Held', `held: ${state.held[key]}`);
+  if (state.workers?.[key]?.failed) return no('Held', `held: its worker failed twice (queue retry ${key})`);
   const busy = labels.find(l => BUSY_LABELS.includes(l));
   const waiting = labels.find(l => HOLD_LABELS.includes(l));
   // state.handoff holds the owner's approval time the issue was taken with. It only counts while a worker's
@@ -545,6 +546,7 @@ function workers(command, args) {
   const w = require('./workers'); // needs this module's exports, so loaded here
   const [spec] = args;
   if (command === 'start' && args.length <= 1) return w.start(spec);
+  if (command === 'retry' && spec && (args.length === 1 || (args.length === 2 && args[1] === '--fresh'))) return w.start(spec, {}, { fresh: args.length === 2 });
   if (command === 'stop' && args.length <= 1) return w.stop(spec);
   if (command === 'handoff' && args.length <= 1) return w.handoff(spec);
   if ((command === 'pause' || command === 'resume') && !args.length) return w.pause(command === 'pause');
@@ -570,7 +572,7 @@ if (require.main === module) {
       process.exitCode = ok ? 0 : 1;
     });
   } else if (command !== 'merge' || !spec || extra.length) {
-    console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue start|stop|handoff [<repo>#<number>]', 'queue pause|resume',
+    console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue start|stop|handoff [<repo>#<number>]', 'queue pause|resume', 'queue retry <repo>#<n> [--fresh]',
       'queue take <repo>#<number>', 'queue set max_workers 1|2|3', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
     process.exit(1);
   } else {

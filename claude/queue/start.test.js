@@ -109,6 +109,7 @@ function fakeGh(world) {
       return JSON.stringify({ data: { repository: data } });
     }
     if (cmd === 'api' && typeof rest[0] === 'string') {
+      if (/\/comments\?/.test(rest[0])) return '[[]]';
       const labelMatch = rest[0].match(/^repos\/Haiethan1\/([^/]+)\/issues\/(\d+)\/labels$/);
       if (labelMatch) {
         const [, repoName, numStr] = labelMatch;
@@ -142,6 +143,7 @@ function readJsonFile(file) {
 }
 
 function makeDeps(world, dir, overrides = {}) {
+  const pings = [];
   const launched = [];
   const killed = [];
   const logs = [];
@@ -157,10 +159,13 @@ function makeDeps(world, dir, overrides = {}) {
     busy: () => new Set(),
     note: key => path.join(dir, `${key}.handoff.md`),
     gemini: () => null,
+    ping: text => pings.push(text),
+    send: async texts => texts,
+    setAside: () => {},
     usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used: 0, resets_at: 1 }, fresh: true }),
     ...overrides,
   };
-  return { deps, launched, killed, logs, running };
+  return { deps, launched, killed, logs, running, pings };
 }
 
 function listFiles(dir) {
@@ -326,7 +331,7 @@ async function main() {
     assert.match(out.text, /party-games#12 waits: party-games is at its limit/);
   });
 
-  // 3. A second start never launches an issue already recorded or live.
+  // 3. A second start never launches a live issue, and one that vanished is tried once more.
   await withDir(async dir => {
     const world = makeWorld(w => {
       addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
@@ -338,14 +343,17 @@ async function main() {
     assert.strictEqual(first.ok, true, first.text);
     assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
 
-    running.delete(w.workerName('ValorantApp#101')); // even if worker exits, record stays
+    running.delete(w.workerName('ValorantApp#101')); // it vanished with no last comment
     const second = await w.start(undefined, deps);
     assert.strictEqual(second.ok, true, second.text);
-    assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
-    assert.match(second.text, /ValorantApp#101 was started and has no worker/);
+    assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101', 'ValorantApp#101']);
+    running.delete(w.workerName('ValorantApp#101'));
+    const third = await w.start(undefined, deps);
+    assert.strictEqual(launched.length, 2, third.text);
+    assert.match(third.text, /ValorantApp#101 is held/);
   });
 
-  // 4. Launch throwing leaves the record so plain start does not restart it; start <repo>#<n> does.
+  // 4. Launch throwing leaves the record, and the next plain start tries once more.
   await withDir(async dir => {
     const world = makeWorld(w => {
       addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
@@ -366,19 +374,14 @@ async function main() {
     assert.ok(stateAfter.workers['ValorantApp#101'], 'record must remain after launch error');
 
     shouldThrow = false;
-    const plain = await w.start(undefined, deps);
-    assert.strictEqual(plain.ok, true, plain.text);
-    assert.strictEqual(launched.length, 0);
-    assert.match(plain.text, /ValorantApp#101 was started and has no worker/);
-
-    const retry = await w.start('ValorantApp#101', deps);
+    const retry = await w.start(undefined, deps);
     assert.strictEqual(retry.ok, true, retry.text);
     assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
     // A kept handoff would make `status` list the running issue as ready.
     assert.deepStrictEqual(readJsonFile(path.join(dir, 'state.json')).handoff, {});
   });
 
-  // 5. Label call throwing leaves the record so plain start does not restart it; start <repo>#<n> does.
+  // 5. Label call throwing leaves the record, and the next plain start tries once more.
   await withDir(async dir => {
     const world = makeWorld(w => {
       addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
@@ -392,12 +395,7 @@ async function main() {
     assert.ok(readJsonFile(path.join(dir, 'state.json')).workers['ValorantApp#101']);
 
     world.failLabel = null;
-    const plain = await w.start(undefined, deps);
-    assert.strictEqual(plain.ok, true, plain.text);
-    assert.strictEqual(launched.length, 0);
-    assert.match(plain.text, /ValorantApp#101 was started and has no worker/); // it has no status label
-
-    const retry = await w.start('ValorantApp#101', deps);
+    const retry = await w.start(undefined, deps);
     assert.strictEqual(retry.ok, true, retry.text);
     assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
   });
@@ -642,6 +640,7 @@ async function main() {
     assert.ok(sb.includes('"/opt/repos/ValorantApp/.git/hooks"'));
     assert.ok(sb.includes('"/opt/repos/party-games/.git/hooks"'));
     assert.ok(sb.includes('"/Users/testuser/.claude/settings.json"'));
+    assert.ok(sb.includes('(deny file-read* file-write* (literal "/Users/testuser/.claude/queue/discord-webhook")'));
     assert.ok(sb.includes('(deny process-exec'));
     assert.ok(sb.includes('"/usr/bin/security"'));
     assert.ok(sb.includes('"/usr/local/bin/hc"'));
@@ -733,6 +732,7 @@ async function main() {
     for (const p of ['.zshenv', '.gitconfig']) assert.ok(s.permissions.deny.includes(`Edit(/${home}/${p})`), p);
     for (const p of ['.ssh', '.config/gh', '.config/gh-worker', '.local/bin']) assert.ok(s.permissions.deny.includes(`Edit(/${home}/${p}/**)`), p);
     assert.ok(s.permissions.deny.includes(`Read(/${home}/.ssh/**)`));
+    assert.ok(s.permissions.deny.includes(`Read(/${home}/.claude/queue/discord-webhook)`));
     assert.ok(s.permissions.deny.some(rule => rule.endsWith('/ValorantApp/.git/config)')));
     assert.strictEqual(s.env.CLAUDE_CODE_RETRY_WATCHDOG, '1');
     assert.strictEqual(s.env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS, '1000');
@@ -969,6 +969,89 @@ async function main() {
     assert.strictEqual(staleOut.ok, true, staleOut.text);
     assert.strictEqual(mStale.launched.length, 0);
     assert.match(staleOut.text, /no fresh usage reading/);
+  });
+
+  const readState = dir => readJsonFile(path.join(dir, 'state.json'));
+
+  // A worker that vanishes gets one more try, then the issue is held. Three held in a row pause the queue.
+  await withDir(async dir => {
+    const world = makeWorld(x => { for (const n of [101, 102, 103]) addIssue(x, 'ValorantApp', makeIssue(n), { listInRelease: 100 }); });
+    const m = makeDeps(world, dir);
+    await w.set(['max_workers', '3'], m.deps);
+    const vanish = () => m.running.clear();
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 3);
+    vanish();
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 6, 'each gets one more try');
+    assert.strictEqual(readState(dir).workers['ValorantApp#101'].tries, 2);
+    vanish();
+    const held = await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 6);
+    assert.strictEqual(readState(dir).paused, true, held.text);
+    assert.strictEqual(m.pings.filter(p => /held/.test(p)).length, 3);
+    assert.strictEqual(m.pings.filter(p => /paused/.test(p)).length, 1);
+    assert.strictEqual(readState(dir).outbox.length, 4, 'unsent messages are kept');
+    await w.pause(false, m.deps);
+    assert.match((await w.start(undefined, m.deps)).text, /nothing to start/);
+    assert.strictEqual(m.launched.length, 6, 'held issues stay held');
+    // queue retry (and naming it) starts a held issue again, with a fresh count.
+    const aside = [];
+    const again = await w.start('ValorantApp#101', { ...m.deps, setAside: (...a) => aside.push(a) }, { fresh: true });
+    assert.strictEqual(m.launched.length, 7, again.text);
+    assert.deepStrictEqual(aside, [['ValorantApp', 101]]);
+    const record = readState(dir).workers['ValorantApp#101'];
+    assert.deepStrictEqual([record.tries, record.failed, record.fresh], [1, undefined, true]);
+  });
+
+  // Stopped, taken, and records from before tries were counted are never restarted.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const m = makeDeps(world, dir);
+    await w.start(undefined, m.deps);
+    await w.stop(undefined, m.deps);
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 1, 'stopped');
+    await w.start('ValorantApp#101', m.deps);
+    m.running.clear(); // died, then the owner stops everything
+    await w.stop(undefined, m.deps);
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 2, 'stopped after it died');
+    const state = readState(dir);
+    delete state.workers['ValorantApp#101'].stopped;
+    delete state.workers['ValorantApp#101'].tries;
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 2, 'old record');
+  });
+
+  // Discord: unsent messages are returned, and only a Discord webhook is ever called.
+  await withDir(async dir => {
+    const { discord } = require('./notify');
+    const file = path.join(dir, 'discord-webhook'), sent = [];
+    const post = async (url, o) => { sent.push(JSON.parse(o.body).content); return { ok: sent.length < 2 }; };
+    assert.deepStrictEqual(await discord(['a'], { file, post }), [], 'not set up');
+    fs.writeFileSync(file, 'https://example.com/hook\n');
+    assert.deepStrictEqual(await discord(['a'], { file, post }), ['a']);
+    assert.strictEqual(sent.length, 0);
+    fs.writeFileSync(file, 'https://discord.com/api/webhooks/1/x\n');
+    assert.deepStrictEqual(await discord(['a', 'b', 'c'], { file, post }), ['b', 'c']);
+  });
+
+  // "retry --fresh" keeps the earlier work under other names.
+  await withDir(async dir => {
+    const sh = (cwd, ...a) => require('child_process').execFileSync('git', ['-C', cwd, ...a], { encoding: 'utf8' }).trim();
+    const repo = path.join(dir, 'party-games'), wt = path.join(`${repo}-wt`, 'queue-7'), note = `${wt}.handoff.md`;
+    fs.mkdirSync(repo);
+    sh(repo, 'init', '-q');
+    sh(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x', '--allow-empty');
+    sh(repo, 'worktree', 'add', '-qb', 'agent/7', wt);
+    fs.writeFileSync(path.join(wt, 'unsaved'), 'work');
+    fs.writeFileSync(note, 'note');
+    w.setAside('party-games', 7, { repos: dir, env: () => process.env, note, stamp: 1 });
+    assert.strictEqual(fs.existsSync(wt) || fs.existsSync(note), false);
+    assert.strictEqual(fs.readFileSync(`${wt}-old-1/unsaved`, 'utf8'), 'work');
+    assert.strictEqual(sh(`${wt}-old-1`, 'branch', '--show-current'), 'agent/7-old-1');
   });
 
   console.log('ok');

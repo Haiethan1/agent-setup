@@ -5,6 +5,7 @@
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
 const q = require('./queue');
+const notify = require('./notify');
 
 const ROOT = path.resolve(__dirname, '..', '..'); // this copy of agent-setup
 const MAX_WORKERS = 3;
@@ -14,6 +15,7 @@ const FIVE_HOUR_STOP = 80, WEEKLY_STOP = 90;
 const HANDOFF_FIVE = 90, HANDOFF_WEEK = 97; // a running worker saves its work and closes
 const GEMINI_LOW = 30, HOUR = 3600000; // the last of Gemini is kept for running workers and reviews
 const FRESH = 30 * 60e3, MAX_AGE = 8 * 86400e3;
+const TRIES = 2, FAILS_TO_PAUSE = 3; // one more try per issue; this many failed issues in a row point at a shared cause
 
 const workerName = key => `q-${key.replace('#', '-').toLowerCase()}`;
 const real = p => { try { return fs.realpathSync(p); } catch { return p; } };
@@ -49,6 +51,7 @@ function guarded({ home = os.homedir(), root = ROOT, repos = reposDir() } = {}) 
   const at = (...names) => names.map(n => path.join(home, n));
   return {
     secret: at('.ssh', '.config/gh'),
+    secretFiles: [notify.webhookFile(home)],
     folders: [...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.local/bin', 'Library/LaunchAgents',
       '.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'), root, path.join(repos, 'agent-setup'),
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))],
@@ -65,11 +68,12 @@ function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root =
   const both = list => [...new Set(list.flatMap(p => [p, real(p)]))];
   const rule = (op, kind, list) => `(deny ${op} ${both(list).map(p => `(${kind} ${JSON.stringify(p)})`).join(' ')})`;
   const herdr = ['.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'].map(n => path.join(home, n));
-  const { secret, folders, files } = guarded({ home, root, repos });
+  const { secret, secretFiles, folders, files } = guarded({ home, root, repos });
   return [
     '(version 1)', '(allow default)',
     rule('file-read* file-write*', 'subpath', secret),
     rule('file-write*', 'subpath', folders),
+    rule('file-read* file-write*', 'literal', secretFiles),
     rule('file-write*', 'literal', files),
     rule('process-exec', 'literal', programs),
     ...(sock ? [rule('network-outbound', 'literal', [sock])] : []),
@@ -79,7 +83,7 @@ function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root =
 
 // Passed with --settings, so only workers get it.
 function workerSettings(paths = guarded()) {
-  const { secret, folders, files } = paths;
+  const { secret, secretFiles, folders, files } = paths;
   return {
     env: {
       CLAUDE_CODE_SHELL_PREFIX: path.join(__dirname, 'worker-shell'),
@@ -90,7 +94,7 @@ function workerSettings(paths = guarded()) {
     autoContinueAtUsageLimit: false,
     // The sandbox covers shell commands only; these cover Claude's file tools.
     // "//path" is an absolute path in a permission rule.
-    permissions: { deny: [...secret.flatMap(p => [`Read(/${p}/**)`, `Edit(/${p}/**)`]), ...folders.map(p => `Edit(/${p}/**)`), ...files.map(p => `Edit(/${p})`)] },
+    permissions: { deny: [...secret.flatMap(p => [`Read(/${p}/**)`, `Edit(/${p}/**)`]), ...secretFiles.flatMap(p => [`Read(/${p})`, `Edit(/${p})`]), ...folders.map(p => `Edit(/${p}/**)`), ...files.map(p => `Edit(/${p})`)] },
     hooks: {
       PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node ${JSON.stringify(path.join(__dirname, 'worker-gate.js'))}`, onFailure: 'block' }] }],
       PostToolUse: [{ hooks: [{ type: 'command', command: `node ${JSON.stringify(path.join(__dirname, 'worker-usage.js'))}` }] }],
@@ -98,11 +102,12 @@ function workerSettings(paths = guarded()) {
   };
 }
 
-function prompt(key, { note = notePath(key), solo = false } = {}) {
+function prompt(key, { note = notePath(key), solo = false, fresh = false } = {}) {
   return [
     `Queue run: work on ${q.OWNER}/${key} with the ship-issue skill, to an open reviewed PR. Never merge.`,
     'Nobody is watching this terminal: if you are blocked, comment and stop as "Queue runs" says, instead of asking here.',
     `If ${note} exists, read it first: an earlier worker handed this issue off. Newer commits and issue comments win over it.`,
+    ...(fresh ? ['An earlier attempt was set aside: start from develop on a new branch name, and do not build on its branch or PR.'] : []),
     ...(solo ? ['Gemini is running low: do this work yourself, and use Gemini only for the review. If Gemini runs out, post the Claude review alone; do not hand off for it.'] : []),
     `First run: bash ${path.join(__dirname, 'preflight.sh')} . If it does not print PREFLIGHT OK, say what it printed and do nothing else, not even a comment.`,
     `Then read ${path.join(ROOT, 'claude/skills/ship-issue/SKILL.md')} and follow that copy, including "Queue runs". For agy use ${path.join(ROOT, 'claude/skills/antigravity/scripts/agy-hc.sh')}.`,
@@ -133,7 +138,7 @@ function worker(spec, deps = {}) {
   process.on('SIGINT', () => {}); // Claude handles ctrl+c itself
   return spawn('claude', [
     ...(skip ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'auto']),
-    '--settings', settings, '--strict-mcp-config', '--remote-control', title, '--name', title, prompt(key, { solo: record.solo }),
+    '--settings', settings, '--strict-mcp-config', '--remote-control', title, '--name', title, prompt(key, { solo: record.solo, fresh: record.fresh }),
   ], { stdio: 'inherit', env: { ...env(), QUEUE_WORKER: key, QUEUE_SB: sb } }).status ?? 1;
 }
 
@@ -192,7 +197,7 @@ const busyNames = (hcLs = out('hc', ['ls'])) => new Set(JSON.parse(hcLs).termina
 const FINISHED = '<!-- queue-done -->', HANDED_OFF = '<!-- queue-handoff -->';
 
 // Closes finished workers so they free their slots. The record stays, so the issue is not restarted on its own.
-function closeFinished(run, state, running, { busy, kill, log, note }, save) {
+function closeFinished(run, state, running, { busy, kill, log, note }, save, { tell, unread }) {
   const lines = [];
   for (const [key, w] of Object.entries(state.workers)) {
     if (w.finished || w.handedOff || busy().has(w.name)) continue;
@@ -211,9 +216,11 @@ function closeFinished(run, state, running, { busy, kill, log, note }, save) {
           : `closed ${w.name}: it reported ready or blocked on the issue (to ask it something: cd to its worktree, then claude --resume "${repo} #${number}")`);
         log({ command: 'workers', result: lines.at(-1) }); // a later refusal would drop the line
       }
-    } catch (e) { lines.push(`could not close ${w.name}: ${q.firstLine(e)}`); continue; }
+    } catch (e) { unread.add(key); lines.push(`could not close ${w.name}: ${q.firstLine(e)}`); continue; }
     if (how === 'finished') fs.rmSync(note(key), { force: true }); // a later run must not follow it
     w[how] = true;
+    if (how === 'finished') state.streak = [];
+    tell(`${key}: ${how === 'finished' ? 'ready or blocked' : 'handed off'}`);
     save();
   }
   return lines;
@@ -242,6 +249,18 @@ function worktree(repo, number, { repos = reposDir(), env = workerEnv } = {}) {
   return dir;
 }
 
+// "queue retry --fresh": the earlier attempt keeps its folder, uncommitted work, branch and note under other names.
+function setAside(repo, number, { repos = reposDir(), env = workerEnv, note = notePath(`${repo}#${number}`, repos), stamp = Date.now() } = {}) {
+  const checkout = path.join(repos, repo), dir = path.join(`${checkout}-wt`, `queue-${number}`), old = `${dir}-old-${stamp}`;
+  if (fs.existsSync(note)) fs.renameSync(note, `${old}.handoff.md`);
+  if (!fs.existsSync(dir)) return;
+  const limited = env();
+  const git = (cwd, ...args) => out('git', ['-C', cwd, '-c', `core.hooksPath=${os.devNull}`, '-c', 'core.fsmonitor=false', ...args], { env: limited });
+  git(checkout, 'worktree', 'move', dir, old);
+  const branch = git(old, 'branch', '--show-current').trim();
+  if (branch) git(old, 'branch', '-m', branch, `${branch}-old-${stamp}`);
+}
+
 // A tab in the repo's Herdr space if the window has one; otherwise the terminal is only in hc.
 function launch({ name, cwd, key, repo }) {
   let space;
@@ -250,7 +269,7 @@ function launch({ name, cwd, key, repo }) {
     '--', process.execPath, path.join(__dirname, 'queue.js'), 'worker', key]);
 }
 
-const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), busy: () => busyNames(), note: notePath, gemini: () => q.geminiQuota(), launch, worktree, kill: killWorker, usage: claudeUsage };
+const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), busy: () => busyNames(), note: notePath, gemini: () => q.geminiQuota(), ping: notify.mac, send: (texts, dir) => notify.discord(texts, { file: path.join(dir, 'discord-webhook') }), setAside, launch, worktree, kill: killWorker, usage: claudeUsage };
 
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -261,12 +280,14 @@ function writeJson(file, value) {
 // One script at a time, and every change to state.json goes through here.
 async function locked(deps, work) {
   const d = { ...DEPS, ...deps };
-  let held;
+  let held, state, save;
+  // Saved before it is sent, so a message is not lost with the network or the script.
+  const tell = text => { state.outbox.push(text); save(); d.ping(text); };
   try {
     held = await q.lock(q.SCRIPT_PORT, 'another queue script is running');
-    const state = q.readState(d.dir);
-    const save = () => writeJson(path.join(d.dir, 'state.json'), state);
-    const lines = await work(d, state, save);
+    state = q.readState(d.dir);
+    save = () => writeJson(path.join(d.dir, 'state.json'), state);
+    const lines = await work(d, state, save, tell);
     d.log({ command: 'workers', result: lines });
     return { ok: true, text: lines.join('\n') };
   } catch (e) {
@@ -274,12 +295,13 @@ async function locked(deps, work) {
     d.log({ command: 'workers', result: 'refused', reason });
     return { ok: false, text: reason };
   } finally {
+    if (state?.outbox.length) try { state.outbox = await d.send(state.outbox, d.dir); save(); } catch { /* kept for next time */ }
     held?.close();
   }
 }
 
 // Fills the free slots once. An issue that was ever started is only started again when named.
-const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log, launch, worktree, dir, usage, note, gemini }, state, save) => {
+const start = (spec, deps, { fresh: startOver = false } = {}) => locked(deps, async ({ login, live, busy, kill, log, launch, worktree, setAside, dir, usage, note, gemini }, state, save, tell) => {
   if (state.paused) q.refuse('paused: run "queue resume" first');
   const only = spec && issueOf(spec).key;
   const settings = q.readSettings(dir);
@@ -287,7 +309,8 @@ const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log
   const me = q.api(run, 'user').login;
   if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
   const running = live();
-  const closed = closeFinished(run, state, running, { busy, kill, log, note }, save);
+  const unread = new Set();
+  const closed = closeFinished(run, state, running, { busy, kill, log, note }, save, { tell, unread });
   const { five_hour: five, seven_day: week, fresh } = readUsage(usage);
   // A raised weekly stop ends with the week it was set in.
   const raised = sameWindow(settings.weekly_stop?.resets_at, week.resets_at) ? settings.weekly_stop.percent : WEEKLY_STOP;
@@ -297,20 +320,43 @@ const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log
   if (only) {
     if (running.has(workerName(only))) q.refuse(`${only} already has a worker (${workerName(only)})`);
     state.taken = state.taken.filter(k => k !== only);
-    if (state.workers[only]) state.handoff[only] = state.workers[only].approved; // continue it despite its status label
+    if (state.workers[only]) {
+      state.handoff[only] = state.workers[only].approved; // continue it despite its status label
+      delete state.workers[only].failed;
+    }
   }
   const handed = q.resume(state);
+  // Gone with no last comment, and nobody stopped it: it crashed or never started. Only records that count tries.
+  const dead = Object.entries(state.workers).filter(([k, w]) => !only && w.tries && !w.finished && !w.handedOff && !w.stopped && !w.failed
+    && !running.has(w.name) && !unread.has(k) && !state.taken.includes(k)).map(([k]) => k);
+  for (const k of dead) state.handoff[k] = state.workers[k].approved;
   const repos = Object.keys(q.REPOS).map(name => q.readRepo(run, name, state));
   const { next, skipped } = q.plan(repos, state);
-  for (const k of only ? [only, ...handed] : handed) delete state.handoff[k]; // spent: kept, it would list a running issue as ready
+  for (const k of only ? [only, ...handed] : [...handed, ...dead]) delete state.handoff[k]; // spent: kept, it would list a running issue as ready
   if (only && !next.some(i => i.key === only)) q.refuse(`${only} would not run: ${skipped.find(i => i.key === only)?.why || 'it is not in the queue'}`);
   const slots = [...running].filter(n => n.startsWith('q-'));
   const lines = [...closed], tried = new Set();
+  const again = new Set(dead);
+  for (const { key } of next.filter(i => again.has(i.key) && state.workers[i.key].tries >= TRIES)) {
+    state.workers[key].failed = true;
+    state.streak = [...new Set([...state.streak, key])];
+    tell(`${key}: held, its worker failed twice`);
+    lines.push(`${key} is held: its worker crashed or failed to start twice. "queue retry ${key}" continues it, --fresh starts over.`);
+    if (state.streak.length >= FAILS_TO_PAUSE && !state.paused) {
+      state.paused = true;
+      tell('queue paused: three issues failed in a row');
+      lines.push('paused: three issues failed in a row, so the cause is probably shared. "queue resume" continues.');
+    }
+    save();
+  }
+  if (state.paused) return lines;
   const low = (next.length && gemini()?.filter(x => x.left < GEMINI_LOW)) || [];
   const soon = low.every(x => x.resets - Date.now() <= HOUR);
   for (const { key, repo, number, approved, high, geminiBest } of next) {
     const name = workerName(key);
-    if (only ? key !== only : state.workers[key] && !state.workers[key].handedOff) continue;
+    const before = state.workers[key];
+    if (before?.failed) continue;
+    if (only ? key !== only : before && !before.handedOff && !again.has(key)) continue;
     if (running.has(name)) continue;
     // High priority runs on Claude regardless, and so does everything while the owner is using up the week.
     if (low.length && !only && !high && raised === WEEKLY_STOP && (geminiBest || soon)) {
@@ -323,16 +369,18 @@ const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log
     if (slots.filter(n => n.startsWith(`q-${repo.toLowerCase()}-`)).length >= (REPO_CAP[repo] ?? max)) { lines.push(`${key} waits: ${repo} is at its limit`); continue; }
     tried.add(key);
     // Recorded before anything starts, so a crash from here on can never lead to a second worker on its own.
-    state.workers[key] = { name, approved, started: new Date().toISOString(), ...(low.length && { solo: true }) };
+    state.workers[key] = { name, approved, started: new Date().toISOString(), tries: again.has(key) ? before.tries + 1 : 1,
+      ...(low.length && { solo: true }), ...((startOver || (again.has(key) && before.fresh)) && { fresh: true }) };
     state.lastRepo = repo;
     save();
     try {
       run('api', `repos/${q.OWNER}/${repo}/issues/${number}/labels`, '-f', 'labels[]=agent:developing');
       fs.rmSync(handoffFlag(dir, name), { force: true });
+      if (startOver) setAside(repo, number);
       launch({ name, key, repo, cwd: worktree(repo, number) });
     } catch (e) {
       // Stop here: whatever failed (Herdr, GitHub, git) would fail for the next issue too and mark it as started.
-      lines.push(`${key} did not start: ${q.firstLine(e)}. Retry with "queue start ${key}".`);
+      lines.push(`${key} did not start: ${q.firstLine(e)}. The next "queue start" tries once more, or name it now: "queue start ${key}".`);
       break;
     }
     slots.push(name);
@@ -350,8 +398,10 @@ const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log
 });
 
 // Ends worker terminals. Their records stay, so they are not restarted on their own.
-function end(keys, { live, kill }) {
+function end(keys, { live, kill }, state, save) {
   const running = live();
+  for (const key of keys) if (state.workers[key]) state.workers[key].stopped = true; // meant, so not a crash
+  save();
   return keys.map(key => {
     if (!running.has(workerName(key))) return `${key} has no worker`;
     try { kill(workerName(key)); } catch (e) { return `could not stop ${key}: ${q.firstLine(e)}`; }
@@ -359,10 +409,13 @@ function end(keys, { live, kill }) {
   });
 }
 
-const stop = (spec, deps) => locked(deps, async (d, state) => {
+const stop = (spec, deps) => locked(deps, async (d, state, save) => {
   const running = d.live();
   const keys = spec ? [issueOf(spec).key] : Object.keys(state.workers).filter(k => running.has(workerName(k)));
-  return keys.length ? end(keys, d) : ['no workers are running'];
+  // Stopping everything also keeps a worker that already died from being restarted.
+  if (!spec) for (const w of Object.values(state.workers)) if (!w.finished && !w.handedOff) w.stopped = true;
+  save();
+  return keys.length ? end(keys, d, state, save) : ['no workers are running'];
 });
 
 // Asks running workers to save their work and close, as they do by themselves near a limit.
@@ -381,6 +434,7 @@ const handoff = (spec, deps) => locked(deps, async ({ live, dir }, state) => {
 
 const pause = (paused, deps) => locked(deps, async (d, state, save) => {
   state.paused = paused;
+  if (!paused) state.streak = [];
   save();
   return [paused ? 'paused: no new workers until "queue resume" (running ones continue)' : 'resumed'];
 });
@@ -389,7 +443,7 @@ const take = (spec, deps) => locked(deps, async (d, state, save) => {
   const { key } = issueOf(spec);
   if (!state.taken.includes(key)) state.taken.push(key);
   save();
-  return [`${key} is yours: the queue leaves it alone until "queue start ${key}"`, ...end([key], d)];
+  return [`${key} is yours: the queue leaves it alone until "queue start ${key}"`, ...end([key], d, state, save)];
 });
 
 const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
@@ -406,4 +460,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')} (for new workers)`];
 });
 
-module.exports = { HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, profile, prompt, liveNames, killWorker, worktree };
+module.exports = { HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, profile, prompt, liveNames, killWorker, worktree };

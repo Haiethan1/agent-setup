@@ -58,6 +58,7 @@ For `ship-issue` and `shape-repo`, repos are also expected to state commands, na
 - `queue stop` — stop all running worker terminals and their marked process groups.
 - `queue stop <repo>#<number>` — stop that issue's worker terminal and its marked process groups.
 - `queue handoff [<repo>#<number>]` — ask running workers to save their work and close.
+- `queue retry <repo>#<number> [--fresh]` — start a held issue again from its saved work. `--fresh` renames the old worktree, branch and handoff note and starts from `develop`.
 - `queue pause` — set `paused` in `~/.claude/queue/state.json` so no new workers start (running ones continue).
 - `queue resume` — clear `paused` in `~/.claude/queue/state.json`.
 - `queue take <repo>#<number>` — mark the issue as taken and stop its worker so the queue leaves it alone until named in `queue start`.
@@ -75,6 +76,8 @@ For `ship-issue` and `shape-repo`, repos are also expected to state commands, na
 - **Handoffs:** at 90% of the 5-hour window or 97% of the week (or after `queue handoff`), a hook tells the worker to push its work, write `<repo>-wt/queue-<number>.handoff.md` and post `<!-- queue-handoff -->` on the issue. The next `queue start` closes it and, when usage allows, starts a new worker that reads the note. Nothing starts at or above 97% weekly.
 - **Gemini under 30%** (either window): issues labelled `priority: high` (or urgent) still start, on Claude. Others start on Claude unless Gemini resets within an hour. Issues labelled `gemini-best` wait. A raised weekly stop, or naming the issue in `queue start`, starts them anyway. An unreadable quota holds nothing.
 - **Reviews:** `queue merge` needs both Claude and Gemini. It accepts Claude alone only when Gemini is under 3% and the PR is not high-impact: no `high-impact` label on the PR or its issue, no file from `.github/high-impact-paths.txt`, and the PR names its issue (`Closes #n` or `Part of #n`).
+- **Failures:** a worker that vanishes without `queue-done` or a handoff, or never starts, gets one more try from the next `queue start`, then its issue is held. Three held issues in a row pause the queue. Workers you end with `queue stop` or `queue take` don't count.
+- **Messages:** each held issue, pause, handoff, and finished or blocked worker raises a Mac notification, sent when a `queue` command notices it. For your phone too, create a Discord webhook and save its address in `~/.claude/queue/discord-webhook` (`(umask 077; pbpaste > ~/.claude/queue/discord-webhook)`). Workers can't read that file. Unsent messages are kept and retried.
 - **Pause or take over:** use `queue pause` to stop new launches, or `queue take <repo>#<number>` to stop one worker and claim its issue.
 
 State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/settings.json`. Only one `queue status --comment` or worker command runs at a time (port `47610`), and one `queue merge` per repo (`47611`, `47612`).
