@@ -3,6 +3,7 @@
 // Guards against slips, not tampering.
 // shortcut: misses commands held in variables, aliases, base64, scripts on disk and remote.*.push / push.default=matching config;
 // use server-side branch protection if that matters.
+// Also misses commands typed into a running terminal with "hc send" or "hc keys".
 const { execFileSync } = require('child_process');
 const path = require('path');
 
@@ -112,11 +113,36 @@ const WRAPPERS = {
   sudo: /^(-[A-Za-z]*[ugpCDhrtUT]|--user|--group|--prompt|--chdir|--host|--role|--type)$/,
 };
 
+// "hc run"/"hc exec" options that take a separate value.
+const HC_VALUE = /^--(cwd|env|on|timeout|name|label|parent)$/;
+
+// Strips "hc [globals] run|exec [options]" from a, noting on it the folder the command runs in.
+function unwrapHc(a) {
+  let k = 1;
+  while (a[k]?.startsWith('-')) k++;
+  if (!/^(run|exec)$/.test(a[k])) return false;
+  a.splice(0, k + 1);
+  a.hc = true;
+  while (a[0]?.startsWith('-')) {
+    const flag = a.shift();
+    if (flag === '--') break;
+    const eq = flag.indexOf('='), key = eq < 0 ? flag : flag.slice(0, eq);
+    if (!HC_VALUE.test(key)) continue;
+    const value = eq < 0 ? a.shift() : flag.slice(eq + 1);
+    if (key === '--cwd') a.dir = a.dir === undefined ? value : into(a.dir, value); // a nested hc starts in the outer one's folder
+    if (key === '--on') a.remote = true;
+  }
+  // A lone plain word ("sh") stays as it is, so it still reads what is piped in.
+  if (a.length === 1 && /[^\w./-]/.test(a[0])) a.splice(0, 1, 'sh', '-c', a[0]); // hc runs a lone argument as shell text
+  return true;
+}
+
 function unwrap(words) {
   const a = [...words];
   while (a.length) {
     const name = path.basename(a[0]);
     if (/^\w+\+?=/.test(a[0]) || KEYWORD.test(a[0])) a.shift();
+    else if (name === 'hc' && unwrapHc(a)) continue;
     else if (Object.hasOwn(WRAPPERS, name)) {
       a.shift();
       if (name === 'rtk' && /^(bypass|proxy)$/.test(a[0])) a.shift();
@@ -132,6 +158,9 @@ function unwrap(words) {
 }
 
 const home = p => p.replace(/^~(?=\/|$)/, () => require('os').homedir());
+
+// The folder "to" names, seen from the folder "from".
+const into = (from, to) => path.isAbsolute(home(to)) ? home(to) : path.join(from ?? '.', home(to));
 
 function ghEvent(args, stdin) {
   const rest = [];
@@ -155,6 +184,9 @@ function walk(command, state = {}, events = []) {
     if (item === '(') { stack.push(state); state = { ...state }; continue; }
     if (item === ')') { state = stack.pop(); continue; }
     const a = unwrap(item.words);
+    const outer = a.hc && { dir: state.dir, remote: state.remote }; // what hc changes ends with its command
+    if (a.dir !== undefined) state.dir = into(state.dir, a.dir);
+    if (a.remote) state.remote = true;
     const name = path.basename(a.shift() ?? '');
     const input = [...piped, ...item.stdin];
     piped = item.pipe ? input : [];
@@ -162,8 +194,7 @@ function walk(command, state = {}, events = []) {
       [state.dir, state.prev] = [state.prev, state.dir];
     } else if (name === 'cd' || name === 'pushd') {
       state.prev = state.dir;
-      const to = home(a.filter(x => !/^-./.test(x))[0] ?? '~');
-      state.dir = path.isAbsolute(to) ? to : path.join(state.dir ?? '.', to);
+      state.dir = into(state.dir, a.filter(x => !/^-./.test(x))[0] ?? '~');
     } else if (/^(ba|z|da)?sh$/.test(name)) {
       let inline = false;
       while (/^[-+]./.test(a[0])) {
@@ -185,9 +216,11 @@ function walk(command, state = {}, events = []) {
         if (/^(-C|-c|--git-dir|--work-tree|--namespace)$/.test(flag)) opts.push(flag, home(a.shift() ?? ''));
         else if (/^--(git-dir|work-tree)=/.test(flag)) opts.push(flag);
       }
-      const sub = a.shift(), where = { dir: state.dir, opts };
+      // Another machine's branch cannot be looked up: a folder that does not exist makes an implicit push blocked.
+      const dir = state.remote ? '/dev/null/remote' : state.dir;
+      const sub = a.shift(), where = { dir, opts };
       if (sub === 'push') {
-        events.push({ type: 'push', args: a, opts, dir: state.dir, switched: state.switched });
+        events.push({ type: 'push', args: a, opts, dir, switched: state.remote ? null : state.switched });
       } else if (sub === 'checkout' || sub === 'switch') {
         const create = a.findIndex(x => /^(-[bBcC]|--create|--force-create|--orphan)$/.test(x));
         const rest = a.filter(x => x === '-' || !x.startsWith('-'));
@@ -200,6 +233,7 @@ function walk(command, state = {}, events = []) {
         state.switched = { where, branch: a[1] };
       }
     }
+    if (outer) Object.assign(state, outer);
   }
   return events;
 }

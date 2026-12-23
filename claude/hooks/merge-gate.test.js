@@ -152,7 +152,6 @@ assert.strictEqual(run('ls').status, 0);
 assert.strictEqual(run('git push origin feat').status, 0);
 assert.strictEqual(hook('not json').status, 2);
 assert.strictEqual(hook('{}').status, 2);
-fs.rmSync(tmp, { recursive: true });
 for (const w of ['gtimeout 60', 'nice -n 5', 'caffeinate -i'])
   assert.match(check(`${w} gh pr merge --merge`, '.'), /Merge blocked/, w);
 assert.strictEqual(check('docker push "x', '.'), null); // unparsable, but nothing to guard
@@ -177,4 +176,33 @@ assert.strictEqual(check('docker push "x', '.'), null); // unparsable, but nothi
   fs.rmSync(root, { recursive: true });
 }
 assert.strictEqual(check("gh pr comment 1 --body $'don\\'t merge yet'", '.'), null);
+// Commands run through hc.
+for (const cmd of [
+  'hc exec -- gh pr merge 5', 'hc run --bg -- gh pr merge 5', 'hc exec gh pr merge 5', '~/.local/bin/hc --json run gh pr merge 5',
+  'hc run --cwd /tmp --env A=1 --on vps --timeout 5 --name x --label k=v --parent t1 gh pr merge 5',
+  'hc exec --cwd=/tmp --timeout=5 gh pr merge 5', 'hc run "gh pr merge 5"', 'hc exec -- "true; gh pr merge 5"',
+  'hc run --bg bash -c "gh pr merge 5"', 'rtk hc exec env A=1 gh pr merge 5', "cat <<'EOF' | hc exec -i sh\ngh pr merge 5\nEOF",
+]) assert.strictEqual(kind(cmd), 'merge', cmd);
+for (const cmd of [
+  'hc exec -- git push origin main', 'hc run --bg "cd app && git push origin main"', `hc exec --cwd ${onMain} git push`,
+  `hc run --cwd=${onMain} -- git push`, 'hc run --cwd ../main-repo git push origin HEAD', 'hc exec --on vps git push',
+  'hc exec git checkout main && git push',
+  `hc run --on vps "cd ${feat} && git push"`, `hc exec --on vps -- bash -c "cd ${feat} && git push origin HEAD"`,
+  `hc exec --on vps hc exec --cwd ${feat} git push`, 'git checkout -b new && hc exec --on vps git push',
+  'hc run --on vps "git checkout -b new && git push -u origin HEAD"',
+  'hc exec --on a git checkout -b new && hc exec --on b git push',
+  'hc run --cwd ../main-repo hc exec --cwd . git push',
+]) assert.strictEqual(kind(cmd), 'main', cmd);
+for (const cmd of [
+  'hc run --bg --name w-5 --cwd /tmp claude "do not run gh pr merge"', 'hc send t1 "gh pr merge was blocked"', 'hc ls',
+  'hc exec -- git push origin feat', 'hc exec --on vps git push origin feat', 'hc run echo --cwd x',
+]) assert.strictEqual(kind(cmd), 'allow', cmd);
+assert.strictEqual(kind(`hc exec --cwd ${feat} git push`, onMain), 'allow');
+assert.strictEqual(kind(`hc exec --cwd ${onMain} ls && git push`), 'allow'); // hc's folder ends with its command
+assert.strictEqual(kind(`hc exec -- cd ${feat} && git push`, onMain), 'main');
+assert.strictEqual(kind('hc run --on vps "git checkout -b new && git push -u origin new"'), 'allow');
+assert.strictEqual(kind('hc exec --on vps ls && git push'), 'allow');
+const worker = require('../queue/worker-gate');
+for (const cmd of ['hc exec -- gh issue close 1', 'hc run "queue merge a#1"']) assert.ok(worker.problem(cmd), cmd);
+fs.rmSync(tmp, { recursive: true });
 console.log('ok');

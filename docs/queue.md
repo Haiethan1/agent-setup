@@ -18,7 +18,7 @@ The queue script runs `claude/queue/preflight.sh` under the worker's sandbox bef
 ## Preparing an existing repo
 
 ### Labels
-- **Approval:** `agent:ready`, added by the owner (`Haiethan1`). The label itself must not have been updated or renamed after it was added.
+- **Approval:** `agent:ready`, added with the owner's (`Haiethan1`) login: by the owner, or by the `ready-release` skill once they approve. The label itself must not have been updated or renamed after it was added.
 - **Urgent bug:** both `bug` and `urgent`, owner-added and unchanged. These run even if not in the active release.
 - **Busy:** `agent:developing` (added by `queue start`) and `agent:reviewing`.
 - **Hold:** `needs-owner`, `needs-human`, `agent:waiting`, `blocked`, `decision`. The first three also block `queue merge`.
@@ -26,7 +26,7 @@ The queue script runs `claude/queue/preflight.sh` under the worker's sandbox bef
 
 A worker is given only the approved title and body and the owner's own unedited comments, in `~/.claude/queue/workers/q-<repo>-<number>.issue.md`, written as it starts. Everything else is untrusted data to it, so to add an instruction, post a new comment (an edited one is left out).
 
-If an issue's title or body changes after `agent:ready` was added, it is held until the owner removes and re-adds `agent:ready`.
+If an issue's title or body changes after `agent:ready` was added, it is held until `agent:ready` is removed and added again, after the owner approves the new text.
 
 ### Roadmap issue format
 - Each repo has one roadmap issue number, in `REPOS` or `~/.claude/queue/repos.json` (`179` for `ValorantApp`, `1` for `party-games`).
