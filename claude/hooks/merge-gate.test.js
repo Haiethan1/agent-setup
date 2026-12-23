@@ -189,6 +189,9 @@ for (const cmd of [
   'hc exec git checkout main && git push',
   `hc run --on vps "cd ${feat} && git push"`, `hc exec --on vps -- bash -c "cd ${feat} && git push origin HEAD"`,
   `hc exec --on vps hc exec --cwd ${feat} git push`, 'git checkout -b new && hc exec --on vps git push',
+  'hc run --on vps "git checkout -b new && git push -u origin HEAD"',
+  'hc exec --on a git checkout -b new && hc exec --on b git push',
+  'hc run --cwd ../main-repo hc exec --cwd . git push',
 ]) assert.strictEqual(kind(cmd), 'main', cmd);
 for (const cmd of [
   'hc run --bg --name w-5 --cwd /tmp claude "do not run gh pr merge"', 'hc send t1 "gh pr merge was blocked"', 'hc ls',
@@ -197,7 +200,7 @@ for (const cmd of [
 assert.strictEqual(kind(`hc exec --cwd ${feat} git push`, onMain), 'allow');
 assert.strictEqual(kind(`hc exec --cwd ${onMain} ls && git push`), 'allow'); // hc's folder ends with its command
 assert.strictEqual(kind(`hc exec -- cd ${feat} && git push`, onMain), 'main');
-assert.strictEqual(kind('hc run --on vps "git checkout -b new && git push -u origin HEAD"'), 'allow');
+assert.strictEqual(kind('hc run --on vps "git checkout -b new && git push -u origin new"'), 'allow');
 assert.strictEqual(kind('hc exec --on vps ls && git push'), 'allow');
 const worker = require('../queue/worker-gate');
 for (const cmd of ['hc exec -- gh issue close 1', 'hc run "queue merge a#1"']) assert.ok(worker.problem(cmd), cmd);

@@ -129,7 +129,7 @@ function unwrapHc(a) {
     const eq = flag.indexOf('='), key = eq < 0 ? flag : flag.slice(0, eq);
     if (!HC_VALUE.test(key)) continue;
     const value = eq < 0 ? a.shift() : flag.slice(eq + 1);
-    if (key === '--cwd') a.dir = value;
+    if (key === '--cwd') a.dir = a.dir === undefined ? value : into(a.dir, value); // a nested hc starts in the outer one's folder
     if (key === '--on') a.remote = true;
   }
   // A lone plain word ("sh") stays as it is, so it still reads what is piped in.
@@ -220,7 +220,7 @@ function walk(command, state = {}, events = []) {
       const dir = state.remote ? '/dev/null/remote' : state.dir;
       const sub = a.shift(), where = { dir, opts };
       if (sub === 'push') {
-        events.push({ type: 'push', args: a, opts, dir, switched: state.switched });
+        events.push({ type: 'push', args: a, opts, dir, switched: state.remote ? null : state.switched });
       } else if (sub === 'checkout' || sub === 'switch') {
         const create = a.findIndex(x => /^(-[bBcC]|--create|--force-create|--orphan)$/.test(x));
         const rest = a.filter(x => x === '-' || !x.startsWith('-'));
