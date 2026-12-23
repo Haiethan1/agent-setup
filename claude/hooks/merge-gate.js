@@ -122,7 +122,7 @@ function unwrapHc(a) {
   while (a[k]?.startsWith('-')) k++;
   if (!/^(run|exec)$/.test(a[k])) return false;
   a.splice(0, k + 1);
-  let remote = false;
+  a.hc = true;
   while (a[0]?.startsWith('-')) {
     const flag = a.shift();
     if (flag === '--') break;
@@ -130,9 +130,8 @@ function unwrapHc(a) {
     if (!HC_VALUE.test(key)) continue;
     const value = eq < 0 ? a.shift() : flag.slice(eq + 1);
     if (key === '--cwd') a.dir = value;
-    if (key === '--on') remote = true;
+    if (key === '--on') a.remote = true;
   }
-  if (remote) a.dir = '/dev/null/remote'; // another machine's branch cannot be looked up, so an implicit push is blocked
   // A lone plain word ("sh") stays as it is, so it still reads what is piped in.
   if (a.length === 1 && /[^\w./-]/.test(a[0])) a.splice(0, 1, 'sh', '-c', a[0]); // hc runs a lone argument as shell text
   return true;
@@ -185,8 +184,9 @@ function walk(command, state = {}, events = []) {
     if (item === '(') { stack.push(state); state = { ...state }; continue; }
     if (item === ')') { state = stack.pop(); continue; }
     const a = unwrap(item.words);
-    const outer = state.dir;
-    if (a.dir !== undefined) state.dir = into(state.dir, a.dir); // hc --cwd, for this command only
+    const outer = a.hc && { dir: state.dir, remote: state.remote }; // what hc changes ends with its command
+    if (a.dir !== undefined) state.dir = into(state.dir, a.dir);
+    if (a.remote) state.remote = true;
     const name = path.basename(a.shift() ?? '');
     const input = [...piped, ...item.stdin];
     piped = item.pipe ? input : [];
@@ -216,9 +216,11 @@ function walk(command, state = {}, events = []) {
         if (/^(-C|-c|--git-dir|--work-tree|--namespace)$/.test(flag)) opts.push(flag, home(a.shift() ?? ''));
         else if (/^--(git-dir|work-tree)=/.test(flag)) opts.push(flag);
       }
-      const sub = a.shift(), where = { dir: state.dir, opts };
+      // Another machine's branch cannot be looked up: a folder that does not exist makes an implicit push blocked.
+      const dir = state.remote ? '/dev/null/remote' : state.dir;
+      const sub = a.shift(), where = { dir, opts };
       if (sub === 'push') {
-        events.push({ type: 'push', args: a, opts, dir: state.dir, switched: state.switched });
+        events.push({ type: 'push', args: a, opts, dir, switched: state.switched });
       } else if (sub === 'checkout' || sub === 'switch') {
         const create = a.findIndex(x => /^(-[bBcC]|--create|--force-create|--orphan)$/.test(x));
         const rest = a.filter(x => x === '-' || !x.startsWith('-'));
@@ -231,7 +233,7 @@ function walk(command, state = {}, events = []) {
         state.switched = { where, branch: a[1] };
       }
     }
-    if (a.dir !== undefined) state.dir = outer;
+    if (outer) Object.assign(state, outer);
   }
   return events;
 }
