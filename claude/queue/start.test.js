@@ -211,13 +211,18 @@ async function main() {
       running,
       busy: () => new Set(),
       login: () => (...args) => (/\/comments\?/.test(args[1])
-        ? JSON.stringify([[{ user: { login: author }, body: '<!-- queue-done -->\nready', created_at: '2099-01-01T00:00:00Z' }]])
+        ? JSON.stringify([[{ user: { login: author }, body: '<!-- queue-done -->\nready', created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' }]])
         : gh(...args)),
     });
     await w.start(undefined, deps);
     await w.start(undefined, deps);
     assert.deepStrictEqual([launched.length, killed.length], [1, 0]);
     author = OWNER;
+    const edited = { ...deps, login: () => (...args) => (/\/comments\?/.test(args[1])
+      ? JSON.stringify([[{ user: { login: OWNER }, body: '<!-- queue-done -->', created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-02T00:00:00Z' }]])
+      : gh(...args)) };
+    await w.start(undefined, edited);
+    assert.deepStrictEqual(killed, [], 'an edited marker closes nothing');
     const out = await w.start(undefined, deps);
     assert.deepStrictEqual(killed, ['q-party-games-11'], out.text);
     assert.deepStrictEqual(launched.map(l => l.key), ['party-games#11', 'party-games#12'], out.text);
@@ -234,7 +239,7 @@ async function main() {
     const { deps, launched, killed } = makeDeps(world, dir, {
       usage: () => ({ five_hour: { used, resets_at: 1 }, seven_day: { used: 0, resets_at: 1 }, fresh: true }),
       login: () => (...args) => (/\/comments\?/.test(args[1])
-        ? JSON.stringify([said ? [{ user: { login: OWNER }, body: '<!-- queue-handoff -->', created_at: '2099-01-01T00:00:00Z' }] : []])
+        ? JSON.stringify([said ? [{ user: { login: OWNER }, body: '<!-- queue-handoff -->', created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' }] : []])
         : gh(...args)),
     });
     await w.start(undefined, deps);
@@ -258,7 +263,7 @@ async function main() {
   await withDir(async dir => {
     const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
     const gh = fakeGh(world);
-    const said = m => ({ user: { login: OWNER }, body: m, created_at: '2099-01-01T00:00:00Z' });
+    const said = m => ({ user: { login: OWNER }, body: m, created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' });
     const { deps, launched } = makeDeps(world, dir, {
       login: () => (...args) => (/\/comments\?/.test(args[1])
         ? JSON.stringify([[said('<!-- queue-done -->'), said('<!-- queue-handoff -->')]]) : gh(...args)),
@@ -1136,7 +1141,7 @@ async function main() {
     const gh = m.deps.login;
     m.deps.login = () => { const run = gh(); return (...args) => {
       if (!online) throw new Error('timeout');
-      if (handedOff && /\/comments\?/.test(args[1])) return JSON.stringify([[{ user: { login: OWNER }, body: '<!-- queue-handoff -->', created_at: '2099-01-01T00:00:00Z' }]]);
+      if (handedOff && /\/comments\?/.test(args[1])) return JSON.stringify([[{ user: { login: OWNER }, body: '<!-- queue-handoff -->', created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' }]]);
       return run(...args);
     }; };
     m.deps.busy = () => new Set(['working', 'blocked'].includes(is) ? ['q-valorantapp-101'] : []);

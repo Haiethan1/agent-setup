@@ -249,7 +249,8 @@ function closeFinished(run, state, running, { busy, kill, log, note }, save, { t
     let how;
     try {
       const said = q.pages(run, `repos/${q.OWNER}/${repo}/issues/${number}/comments?since=${w.started}&per_page=100`).flat()
-        .filter(c => c.user?.login === q.OWNER && Date.parse(c.created_at) >= Date.parse(w.started))
+        // Others with write access can edit the owner's comment into a marker, so an edited one does not count.
+        .filter(c => c.user?.login === q.OWNER && c.updated_at === c.created_at && Date.parse(c.created_at) >= Date.parse(w.started))
         .map(c => [FINISHED, HANDED_OFF].find(m => c.body?.startsWith(m))).filter(Boolean);
       if (!said.length || busy().has(w.name)) continue; // it may have woken during the read
       how = said.includes(FINISHED) ? 'finished' : 'handedOff'; // a finished issue is never restarted as a handoff

@@ -263,6 +263,8 @@ const latestReview = (comments, who) => comments.filter(c => c.viewerDidAuthor &
 
 // Why this head has not passed review, or null. The latest review per reviewer wins, and all its verdict lines must be ok. Used by queue merge.
 function problem(comments, head, required = ['Claude', 'Gemini']) {
+  // Others with write access can edit the owner's comments, even a review's heading away, so any edit counts.
+  if (comments.some(c => c.viewerDidAuthor && c.includesCreatedEdit)) return 'a comment of yours on this PR was edited: read it, delete it, and review again';
   const bad = required.filter(who => {
     const last = latestReview(comments, who);
     const verdicts = last ? last.body.match(/^VERDICT: .*$/gm) : null;
