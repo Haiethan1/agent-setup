@@ -683,6 +683,174 @@ async function main() {
     assert.strictEqual(allowedRes.status, 0, allowedRes.stderr);
   }
 
+  // 20. claudeUsage(base, now) reads claude-limits/*.json and state/claude-api-limits.json.
+  {
+    const now = Date.UTC(2026, 11, 23, 12, 0, 0);
+    const sec = Math.floor(now / 1000);
+    const write = (base, rel, data) => {
+      const file = path.join(base, rel);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(data));
+    };
+    const both = (five, seven = { used_percentage: 10, resets_at: sec + 86400 }) => ({ five_hour: five, seven_day: seven });
+
+    // No files -> null.
+    await withDir(base => assert.strictEqual(w.claudeUsage(base, now), null));
+
+    // Newest window wins, then highest used in that window (across status line and api files).
+    await withDir(base => {
+      const newer = Math.round((sec + 7200) / 60) * 60;
+      write(base, 'claude-limits/old.json', { written_at: now - 1000, rate_limits: both({ used_percentage: 90, resets_at: sec + 3600 }) });
+      write(base, 'claude-limits/new.json', { written_at: now - 1000, rate_limits: both({ used_percentage: 12, resets_at: newer }) });
+      write(base, 'state/claude-api-limits.json', { fetched_at: now - 1000, windows: both({ used_percentage: 25, resets_at: newer + 10 }) });
+      const u = w.claudeUsage(base, now);
+      assert.deepStrictEqual(u.five_hour, { used: 25, resets_at: newer });
+      assert.strictEqual(u.seven_day.used, 10);
+      assert.strictEqual(u.fresh, true);
+    });
+
+    // Expired window -> used 0 and fresh false.
+    await withDir(base => {
+      write(base, 'claude-limits/a.json', {
+        written_at: now,
+        rate_limits: both({ used_percentage: 55, resets_at: sec - 60 }, { used_percentage: 40, resets_at: sec - 60 }),
+      });
+      assert.deepStrictEqual(w.claudeUsage(base, now), {
+        five_hour: { used: 0, resets_at: 0 },
+        seven_day: { used: 0, resets_at: 0 },
+        fresh: false,
+      });
+    });
+
+    // Reading older than 30 min -> fresh false, but used kept.
+    await withDir(base => {
+      const reset = Math.round((sec + 3600) / 60) * 60;
+      write(base, 'claude-limits/a.json', { written_at: now - 31 * 60e3, rate_limits: both({ used_percentage: 42, resets_at: reset }) });
+      const u = w.claudeUsage(base, now);
+      assert.deepStrictEqual(u.five_hour, { used: 42, resets_at: reset });
+      assert.strictEqual(u.fresh, false);
+    });
+
+    // Reading older than 8 days is ignored.
+    await withDir(base => {
+      write(base, 'claude-limits/old.json', { written_at: now - 8 * 86400e3 - 1, rate_limits: both({ used_percentage: 99, resets_at: sec + 3600 }) });
+      assert.strictEqual(w.claudeUsage(base, now), null);
+    });
+
+    // A window never seen -> null.
+    await withDir(base => {
+      write(base, 'claude-limits/a.json', { written_at: now, rate_limits: { five_hour: { used_percentage: 10, resets_at: sec + 3600 } } });
+      assert.strictEqual(w.claudeUsage(base, now), null);
+    });
+  }
+
+  // 21. start() obeys Claude usage limits.
+  const usageOf = (five, seven, fresh = true) => () => ({
+    five_hour: { used: five, resets_at: 1000 },
+    seven_day: { used: seven, resets_at: 2000 },
+    fresh,
+  });
+
+  // null usage starts nothing.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const { deps, launched } = makeDeps(world, dir, { usage: () => null });
+    const out = await w.start(undefined, deps);
+    assert.strictEqual(out.ok, false);
+    assert.match(out.text, /Claude usage is unknown/);
+    assert.strictEqual(launched.length, 0);
+  });
+
+  // Weekly 90 refuses; set weekly_stop 100 --until-reset allows it only for the same resets_at.
+  await withDir(async dir => {
+    const world = makeWorld(x => {
+      addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+      addIssue(x, 'ValorantApp', makeIssue(102), { listInRelease: 100 });
+    });
+    const m = makeDeps(world, dir, { usage: usageOf(0, 90) });
+    const refused = await w.start(undefined, m.deps);
+    assert.strictEqual(refused.ok, false);
+    assert.match(refused.text, /weekly usage is 90%.*at 90%/);
+    assert.strictEqual(m.launched.length, 0);
+
+    const setOut = await w.set(['weekly_stop', '100', '--until-reset'], m.deps);
+    assert.strictEqual(setOut.ok, true, setOut.text);
+    const allowed = await w.start(undefined, m.deps);
+    assert.strictEqual(allowed.ok, true, allowed.text);
+    assert.strictEqual(m.launched.length, 2);
+
+    // New week (different resets_at) falls back to 90.
+    const world2 = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(103), { listInRelease: 100 }));
+    const m2 = makeDeps(world2, dir, {
+      usage: () => ({ five_hour: { used: 0, resets_at: 1000 }, seven_day: { used: 90, resets_at: 3000 }, fresh: true }),
+    });
+    const nextWeek = await w.start(undefined, m2.deps);
+    assert.strictEqual(nextWeek.ok, false);
+    assert.match(nextWeek.text, /weekly usage is 90%.*at 90%/);
+    assert.strictEqual(m2.launched.length, 0);
+  });
+
+  // 5-hour 73 starts exactly one of two; 80 starts none.
+  await withDir(async dir => {
+    const world = makeWorld(x => {
+      addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+      addIssue(x, 'ValorantApp', makeIssue(102), { listInRelease: 100 });
+    });
+    const { deps, launched } = makeDeps(world, dir, { usage: usageOf(73, 0) });
+    const out = await w.start(undefined, deps);
+    assert.strictEqual(out.ok, true, out.text);
+    assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
+    assert.match(out.text, /5-hour usage is 73%.*80% of 80%/);
+  });
+
+  await withDir(async dir => {
+    const world = makeWorld(x => {
+      addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+      addIssue(x, 'ValorantApp', makeIssue(102), { listInRelease: 100 });
+    });
+    const { deps, launched } = makeDeps(world, dir, { usage: usageOf(80, 0) });
+    const out = await w.start(undefined, deps);
+    assert.strictEqual(out.ok, true, out.text);
+    assert.strictEqual(launched.length, 0);
+    assert.match(out.text, /5-hour usage is 80%/);
+  });
+
+  // fresh: false starts exactly one, and none if one is already running.
+  await withDir(async dir => {
+    const world = makeWorld(x => {
+      addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+      addIssue(x, 'ValorantApp', makeIssue(102), { listInRelease: 100 });
+    });
+    const { deps, launched } = makeDeps(world, dir, { usage: usageOf(0, 0, false) });
+    const first = await w.start(undefined, deps);
+    assert.strictEqual(first.ok, true, first.text);
+    assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
+    assert.match(first.text, /no fresh usage reading/);
+
+    const second = await w.start(undefined, deps);
+    assert.strictEqual(second.ok, true, second.text);
+    assert.strictEqual(launched.length, 1);
+    assert.match(second.text, /no fresh usage reading/);
+  });
+
+  // A named start obeys the limits.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const mWeekly = makeDeps(world, dir, { usage: usageOf(0, 90) });
+    assert.strictEqual((await w.start('ValorantApp#101', mWeekly.deps)).ok, false);
+    assert.strictEqual(mWeekly.launched.length, 0);
+
+    const mFive = makeDeps(world, dir, { usage: usageOf(80, 0) });
+    assert.strictEqual((await w.start('ValorantApp#101', mFive.deps)).ok, true);
+    assert.strictEqual(mFive.launched.length, 0);
+
+    const mStale = makeDeps(world, dir, { usage: usageOf(0, 0, false), running: new Set([w.workerName('ValorantApp#999')]) });
+    const staleOut = await w.start('ValorantApp#101', mStale.deps);
+    assert.strictEqual(staleOut.ok, true, staleOut.text);
+    assert.strictEqual(mStale.launched.length, 0);
+    assert.match(staleOut.text, /no fresh usage reading/);
+  });
+
   console.log('ok');
 }
 
