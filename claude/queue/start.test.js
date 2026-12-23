@@ -154,6 +154,7 @@ function makeDeps(world, dir, overrides = {}) {
     launch: info => { launched.push(info); running.add(info.name); },
     worktree: (repo, number) => `/tmp/wt/${repo}-${number}`,
     kill: name => { killed.push(name); running.delete(name); },
+    usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used: 0, resets_at: 1 }, fresh: true }),
     ...overrides,
   };
   return { deps, launched, killed, logs, running };

@@ -9,6 +9,9 @@ const q = require('./queue');
 const ROOT = path.resolve(__dirname, '..', '..'); // this copy of agent-setup
 const MAX_WORKERS = 3;
 const REPO_CAP = { 'party-games': 1 }; // its browser tests use fixed ports
+const PER_WORKER = 7; // percent of the 5-hour window to leave for each worker already running
+const FIVE_HOUR_STOP = 80, WEEKLY_STOP = 90;
+const FRESH = 30 * 60e3, MAX_AGE = 8 * 86400e3;
 
 const workerName = key => `q-${key.replace('#', '-').toLowerCase()}`;
 const real = p => { try { return fs.realpathSync(p); } catch { return p; } };
@@ -118,6 +121,34 @@ function worker(spec, deps = {}) {
   ], { stdio: 'inherit', env: { ...env(), QUEUE_WORKER: key, QUEUE_SB: sb } }).status ?? 1;
 }
 
+// Claude usage as the status lines saved it (statusline.js). null means unknown. `fresh` is false after a reset
+// or when nothing was saved lately: then only one worker starts, and its status line saves a new reading.
+function claudeUsage(base = process.env.AI_DASH_DATA || path.join(os.homedir(), '.ai-dashboard'), now = Date.now()) {
+  const read = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+  let files = [];
+  try { files = fs.readdirSync(path.join(base, 'claude-limits')).filter(f => f.endsWith('.json')); } catch {}
+  const api = read(path.join(base, 'state', 'claude-api-limits.json'));
+  const readings = [
+    ...files.map(f => read(path.join(base, 'claude-limits', f))).map(j => ({ at: j?.written_at, windows: j?.rate_limits })),
+    { at: api?.fetched_at, windows: api?.windows },
+  ].filter(r => r.windows && now - r.at <= MAX_AGE);
+  const usage = { fresh: true };
+  for (const name of ['five_hour', 'seven_day']) {
+    const all = readings.map(r => ({ at: r.at, ...r.windows[name] }))
+      .filter(w => Number.isFinite(w.used_percentage) && Number.isFinite(w.resets_at));
+    if (!all.length) return null;
+    const current = all.filter(w => w.resets_at * 1000 > now);
+    // Sessions report at different times: take the newest window, then the highest number seen in it.
+    const resets = Math.max(0, ...current.map(w => Math.round(w.resets_at / 60)));
+    const window = current.filter(w => Math.round(w.resets_at / 60) === resets);
+    usage[name] = { used: Math.max(0, ...window.map(w => w.used_percentage)), resets_at: resets * 60 };
+    if (name === 'five_hour' && !window.some(w => now - w.at <= FRESH)) usage.fresh = false;
+  }
+  return usage;
+}
+
+const readUsage = read => read() ?? q.refuse('Claude usage is unknown: use any Claude session so its status line saves a reading, then try again');
+
 function issueOf(spec) {
   const { repo, number } = q.target(spec);
   const name = repo.split('/')[1];
@@ -166,7 +197,7 @@ function launch({ name, cwd, key, repo }) {
     '--', process.execPath, path.join(__dirname, 'queue.js'), 'worker', key]);
 }
 
-const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), launch, worktree, kill: killWorker };
+const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), launch, worktree, kill: killWorker, usage: claudeUsage };
 
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -195,11 +226,15 @@ async function locked(deps, work) {
 }
 
 // Fills the free slots once. An issue that was ever started is only started again when named.
-const start = (spec, deps) => locked(deps, async ({ login, live, launch, worktree, dir }, state, save) => {
+const start = (spec, deps) => locked(deps, async ({ login, live, launch, worktree, dir, usage }, state, save) => {
   if (state.paused) q.refuse('paused: run "queue resume" first');
   const only = spec && issueOf(spec).key;
   const settings = q.readSettings(dir);
-  const max = Math.min(MAX_WORKERS, Math.max(1, Math.floor(settings.max_workers) || 1));
+  const { five_hour: five, seven_day: week, fresh } = readUsage(usage);
+  // A raised weekly stop ends with the week it was set in.
+  const stop = settings.weekly_stop?.resets_at === week.resets_at ? settings.weekly_stop.percent : WEEKLY_STOP;
+  if (week.used >= stop) q.refuse(`Claude weekly usage is ${week.used}%, and nothing starts at ${stop}%`);
+  const max = fresh ? Math.min(MAX_WORKERS, Math.max(1, Math.floor(settings.max_workers) || 1)) : 1;
   const run = login();
   const me = q.api(run, 'user').login;
   if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
@@ -219,7 +254,9 @@ const start = (spec, deps) => locked(deps, async ({ login, live, launch, worktre
     const name = workerName(key);
     if (only ? key !== only : state.workers[key]) continue;
     if (running.has(name)) continue;
-    if (slots.length >= max) { lines.push(`all ${max} worker slots are taken`); break; }
+    if (slots.length >= max) { lines.push(fresh ? `all ${max} worker slots are taken` : 'no fresh usage reading, so only one worker runs: run "queue start" again once it has worked a little'); break; }
+    const need = five.used + PER_WORKER * slots.length;
+    if (need >= FIVE_HOUR_STOP) { lines.push(`${key} waits: 5-hour usage is ${five.used}% and ${slots.length} worker(s) are running (${need}% of ${FIVE_HOUR_STOP}%)`); break; }
     if (slots.filter(n => n.startsWith(`q-${repo.toLowerCase()}-`)).length >= (REPO_CAP[repo] ?? max)) { lines.push(`${key} waits: ${repo} is at its limit`); continue; }
     tried.add(key);
     // Recorded before anything starts, so a crash from here on can never lead to a second worker on its own.
@@ -273,14 +310,18 @@ const take = (spec, deps) => locked(deps, async (d, state, save) => {
   return [`${key} is yours: the queue leaves it alone until "queue start ${key}"`, ...end([key], d)];
 });
 
-const set = (args, deps) => locked(deps, async ({ dir }) => {
+const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   const settings = q.readSettings(dir);
   const [a, b, c] = args;
   if (a === 'max_workers' && /^[1-3]$/.test(b) && args.length === 2) settings.max_workers = Number(b);
   else if (Object.hasOwn(q.REPOS, a) && b === 'permissions' && ['auto', 'skip'].includes(c) && args.length === 3) settings.permissions = { ...settings.permissions, [a]: c };
-  else q.refuse('usage: queue set max_workers 1|2|3\n       queue set <repo> permissions auto|skip');
+  else if (a === 'weekly_stop' && /^(9\d|100)$/.test(b) && c === '--until-reset' && args.length === 3) {
+    const { resets_at } = readUsage(usage).seven_day;
+    if (!resets_at) q.refuse('this week has no usage reading yet, so there is no reset to wait for');
+    settings.weekly_stop = { percent: Number(b), resets_at };
+  } else q.refuse('usage: queue set max_workers 1|2|3\n       queue set <repo> permissions auto|skip\n       queue set weekly_stop 90..100 --until-reset');
   writeJson(path.join(dir, 'settings.json'), settings);
   return [`set ${args.join(' ')} (for new workers)`];
 });
 
-module.exports = { start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, profile, prompt, liveNames, killWorker, worktree };
+module.exports = { claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, profile, prompt, liveNames, killWorker, worktree };

@@ -531,7 +531,7 @@ if (require.main === module) {
     });
   } else if (command !== 'merge' || !spec || extra.length) {
     console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue start|stop [<repo>#<number>]', 'queue pause|resume',
-      'queue take <repo>#<number>', 'queue set max_workers 1|2|3', 'queue set <repo> permissions auto|skip'].join('\n       '));
+      'queue take <repo>#<number>', 'queue set max_workers 1|2|3', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
     process.exit(1);
   } else {
     merge(spec).then(({ result, reason }) => {
