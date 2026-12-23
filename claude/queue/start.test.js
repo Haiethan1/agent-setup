@@ -704,7 +704,7 @@ async function main() {
       write(base, 'claude-limits/new.json', { written_at: now - 1000, rate_limits: both({ used_percentage: 12, resets_at: newer }) });
       write(base, 'state/claude-api-limits.json', { fetched_at: now - 1000, windows: both({ used_percentage: 25, resets_at: newer + 10 }) });
       const u = w.claudeUsage(base, now);
-      assert.deepStrictEqual(u.five_hour, { used: 25, resets_at: newer });
+      assert.deepStrictEqual(u.five_hour, { used: 25, resets_at: newer + 10 });
       assert.strictEqual(u.seven_day.used, 10);
       assert.strictEqual(u.fresh, true);
     });
@@ -743,6 +743,21 @@ async function main() {
       assert.strictEqual(w.claudeUsage(base, now), null);
     });
   }
+
+  // A weekly reset alone is not fresh, and reset times a few seconds apart are one window.
+  await withDir(base => {
+    const now = Date.UTC(2026, 11, 23), sec = now / 1000;
+    fs.mkdirSync(path.join(base, 'claude-limits'));
+    const save = (file, used, five, seven) => fs.writeFileSync(path.join(base, 'claude-limits', file), JSON.stringify({
+      written_at: now,
+      rate_limits: { five_hour: { used_percentage: used, resets_at: five }, seven_day: { used_percentage: 5, resets_at: seven } },
+    }));
+    save('a.json', 70, sec + 3629, sec - 1);
+    save('b.json', 10, sec + 3631, sec - 1);
+    const u = w.claudeUsage(base, now);
+    assert.strictEqual(u.five_hour.used, 70);
+    assert.strictEqual(u.fresh, false);
+  });
 
   // 21. start() obeys Claude usage limits.
   const usageOf = (five, seven, fresh = true) => () => ({

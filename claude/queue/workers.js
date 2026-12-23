@@ -121,6 +121,9 @@ function worker(spec, deps = {}) {
   ], { stdio: 'inherit', env: { ...env(), QUEUE_WORKER: key, QUEUE_SB: sb } }).status ?? 1;
 }
 
+// The sources disagree on a window's reset time by a few seconds.
+const sameWindow = (a, b) => Math.abs(a - b) <= 120;
+
 // Claude usage as the status lines saved it (statusline.js). null means unknown. `fresh` is false after a reset
 // or when nothing was saved lately: then only one worker starts, and its status line saves a new reading.
 function claudeUsage(base = process.env.AI_DASH_DATA || path.join(os.homedir(), '.ai-dashboard'), now = Date.now()) {
@@ -139,10 +142,10 @@ function claudeUsage(base = process.env.AI_DASH_DATA || path.join(os.homedir(), 
     if (!all.length) return null;
     const current = all.filter(w => w.resets_at * 1000 > now);
     // Sessions report at different times: take the newest window, then the highest number seen in it.
-    const resets = Math.max(0, ...current.map(w => Math.round(w.resets_at / 60)));
-    const window = current.filter(w => Math.round(w.resets_at / 60) === resets);
-    usage[name] = { used: Math.max(0, ...window.map(w => w.used_percentage)), resets_at: resets * 60 };
-    if (name === 'five_hour' && !window.some(w => now - w.at <= FRESH)) usage.fresh = false;
+    const resets = Math.max(0, ...current.map(w => w.resets_at));
+    const window = current.filter(w => sameWindow(w.resets_at, resets));
+    usage[name] = { used: Math.max(0, ...window.map(w => w.used_percentage)), resets_at: resets };
+    if (!window.length || (name === 'five_hour' && !window.some(w => now - w.at <= FRESH))) usage.fresh = false;
   }
   return usage;
 }
@@ -232,7 +235,7 @@ const start = (spec, deps) => locked(deps, async ({ login, live, launch, worktre
   const settings = q.readSettings(dir);
   const { five_hour: five, seven_day: week, fresh } = readUsage(usage);
   // A raised weekly stop ends with the week it was set in.
-  const stop = settings.weekly_stop?.resets_at === week.resets_at ? settings.weekly_stop.percent : WEEKLY_STOP;
+  const stop = sameWindow(settings.weekly_stop?.resets_at, week.resets_at) ? settings.weekly_stop.percent : WEEKLY_STOP;
   if (week.used >= stop) q.refuse(`Claude weekly usage is ${week.used}%, and nothing starts at ${stop}%`);
   const max = fresh ? Math.min(MAX_WORKERS, Math.max(1, Math.floor(settings.max_workers) || 1)) : 1;
   const run = login();
@@ -254,7 +257,7 @@ const start = (spec, deps) => locked(deps, async ({ login, live, launch, worktre
     const name = workerName(key);
     if (only ? key !== only : state.workers[key]) continue;
     if (running.has(name)) continue;
-    if (slots.length >= max) { lines.push(fresh ? `all ${max} worker slots are taken` : 'no fresh usage reading, so only one worker runs: run "queue start" again once it has worked a little'); break; }
+    if (slots.length >= max) { lines.push(fresh ? `all ${max} worker slots are taken` : 'no fresh usage reading, so only one worker runs: run "queue start" again after any Claude session has worked a little'); break; }
     const need = five.used + PER_WORKER * slots.length;
     if (need >= FIVE_HOUR_STOP) { lines.push(`${key} waits: 5-hour usage is ${five.used}% and ${slots.length} worker(s) are running (${need}% of ${FIVE_HOUR_STOP}%)`); break; }
     if (slots.filter(n => n.startsWith(`q-${repo.toLowerCase()}-`)).length >= (REPO_CAP[repo] ?? max)) { lines.push(`${key} waits: ${repo} is at its limit`); continue; }
