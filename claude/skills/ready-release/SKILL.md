@@ -35,7 +35,9 @@ Read it with `gh issue view <n> --json title,body,author,comments,labels,assigne
 | Stale | Already done, partly done, or scope no longer right | Propose closing or rewriting it; do what the owner picks |
 | Too big | More than one PR | Propose sub-issues and, once the owner agrees, list each under `## Up next` as `1. #n note` (one bad line stops the queue). Never label the parent |
 
-Ready issues lose resolved hold labels too (see step 4). An issue not in the Ready group that already has `agent:ready` loses it now, before any question.
+**Before any edit or label change**, remove `agent:ready` from every issue you are checking, so the queue can't start one
+before the owner approves. It goes back only in step 7; tell the owner which issues you took it off. Ready issues lose
+resolved hold labels too (see step 4).
 
 ## 3. Ask
 
@@ -71,8 +73,7 @@ release, it becomes eligible as soon as the earlier ones close. Ask for a yes. O
 
 Label **last**: a title or body edit at or after the label holds the issue. For each approved issue, compare its title,
 body and comments with the saved file just before and just after labelling. On any difference don't label it (or
-remove the label), show the change and ask again. If it already has `agent:ready`, remove it first, or the approval
-date stays old. Never re-add the label after an edit without a fresh yes. Never add `urgent` or `priority: high`.
+remove the label), show the change and ask again. Never re-add the label after an edit without a fresh yes. Never add `urgent` or `priority: high`.
 
 ## 8. Check
 
