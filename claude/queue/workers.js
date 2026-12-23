@@ -561,8 +561,7 @@ const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = repo
   const git = (...a) => spawnSync('git', ['-C', at, ...a], { encoding: 'utf8' }).stdout.trim();
   const stored = git('config', '--local', '--get-all', 'remote.origin.url'), used = git('remote', 'get-url', '--all', 'origin');
   const ours = new RegExp(`^(https://github\\.com/|git@github\\.com:|ssh://git@github\\.com/)${q.OWNER}/${name}(\\.git)?/?$`, 'i');
-  const origin = stored === used ? stored : '';
-  if (!ours.test(origin)) q.refuse(`${at}: its origin is not github.com/${q.OWNER}/${name}`);
+  if (!ours.test(stored) || !ours.test(used)) q.refuse(`${at}: its origin is not github.com/${q.OWNER}/${name}`);
   const run = login(), slug = `repos/${q.OWNER}/${name}`;
   const missing = [];
   const need = (what, read) => { try { if (read() !== false) return; } catch (e) { if (!/HTTP (404|409)/.test(`${e.message} ${e.stderr || ''}`)) throw e; } missing.push(what); };
