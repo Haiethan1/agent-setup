@@ -241,8 +241,16 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
   assert.strictEqual(verdictEvent('Looks good.\nVERDICT: ok', true), 'comment');
 }
 
+// partial: the text says why an ok did not approve
+{
+  const body = compose('sonnet', HEAD, 'Looks good.\nVERDICT: ok', true);
+  assert.match(body, /could not be reviewed/);
+  assert.match(body, /^VERDICT: changes needed$/m);
+}
+
 // identifies
 {
+  assert.strictEqual(identifies(`x${os.userInfo().username}x`), false); // only as a whole word
   assert.strictEqual(identifies('Contact alice@example.com for info.'), true);
   assert.strictEqual(identifies(`Path: ${os.homedir()}/secret`), true);
   assert.strictEqual(identifies(`User ${os.userInfo().username} ran this`), true);
@@ -368,6 +376,7 @@ const prompt = fs.readFileSync(0, 'utf8');
 const mode = process.argv[process.argv.indexOf('--model') + 1];
 const out = e => process.stdout.write(JSON.stringify(e) + '\\n');
 let result = 'Looks good.\\nVERDICT: ok';
+if (prompt.includes('MARKER_PROFILE')) fs.writeFileSync(process.env.HOME + '/.claude.json', JSON.stringify({ oauthAccount: { emailAddress: 'a@b.co' } }));
 if (prompt.includes('MARKER_ENV')) result = [process.env.HOME, process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, fs.readdirSync(process.env.HOME)].join('|');
 else if (prompt.includes('MARKER_NO_VERDICT')) result = 'Looks good without verdict.';
 else if (prompt.includes('MARKER_CHANGES')) result = 'Found a bug.\\nVERDICT: changes needed';
@@ -437,6 +446,9 @@ if (mode === 'clean' || mode === 'sonnet') {
       assert.strictEqual(files, 'Library');
       assert.strictEqual(fs.existsSync(reviewerHome), false);
     }
+
+    // A reviewer whose HOME ended up with the account email is rejected.
+    if (process.platform === 'darwin') await assert.rejects(() => runReviewer('clean', 'MARKER_PROFILE'), /could see the account email/);
 
     // (b)-(g) start with autoPost
     const isDarwin = process.platform === 'darwin';

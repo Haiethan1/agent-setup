@@ -1,11 +1,11 @@
 ---
 name: pr-reply
-description: Write anything that gets posted on a GitHub PR or issue - review comments, replies to contributors, review summaries, approvals or change requests - in the user's repos. Adds the Claude-written footer and enforces that the user reads every message to another person before it is sent. Use for "reply to", "comment on #N", "post the findings". To review a PR, use review-pr.
+description: Write anything that gets posted on a GitHub PR or issue - review comments, replies to contributors, review summaries, approvals or change requests - in the user's repos. Adds the Claude-written footer and enforces that the user reads every message to another person before it is sent (except a review they typed a request for, via review-pr). Use for "reply to", "comment on #N", "post the findings". To review a PR, use review-pr.
 ---
 
 # Reply on a PR
 
-Anything posted to GitHub in the user's name carries a footer, and a human reads it first when it goes to someone else.
+Anything posted to GitHub in the user's name carries a footer, and a human reads it first when it goes to someone else (the one exception: `review.js start <pr> --post`, below).
 
 ## Footer
 
@@ -24,7 +24,7 @@ The one exception to reading first is `review.js start <pr> --post`, under `revi
 
 | Target                                                                                                                    | Before sending                                               |
 | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| Someone else's PR or issue (friends, contributors)                                                                        | Always show the user the full text and wait for a clear yes. |
+| Someone else's PR or issue (friends, contributors)                                                                        | Always show the user the full text and wait for a clear yes (except `review-pr --post`). |
 | The user's own PR: automated reviews, fix notes, status comments made during a ship-issue or release run the user started | Send without asking, automated footer.                       |
 | Anything else on the user's own PR                                                                                        | Show it first, unless the user said to send it.              |
 
