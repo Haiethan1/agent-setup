@@ -71,12 +71,13 @@ function planted(repos) {
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const at = [...new Set([repos, real(repos)])].map(d => `${anycase(esc(d))}/(${Object.keys(q.REPOS).map(r => anycase(esc(r))).join('|')})`);
   const [claude, git, queued] = ['\\.claude', '\\.git', 'queue-[0-9]+(-old-[0-9]+)?'].map(anycase);
-  return at.flatMap(repo => [
-    `^${repo}(${anycase('-wt')}/[^/]+)?/${claude}(/|$)`,
+  const above = [...new Set([repos, real(repos)])].map(d => `^${anycase(esc(d))}/${claude}(/|$)`);
+  return [...above, ...at.flatMap(repo => [
+    `^${repo}(${anycase('-wt')}(/[^/]+)?)?/${claude}(/|$)`,
     `^${repo}${anycase('-wt')}(/${queued}(/${git})?)?$`,
     `^${repo}/${git}/${anycase('commondir')}$`,
     `^${repo}/${git}/${anycase('worktrees')}(/${queued}(/(${anycase('commondir')}|${anycase('gitdir')}|${anycase('config')}\\.${anycase('worktree')}))?)?$`,
-  ]);
+  ])];
 }
 
 // The sandbox for a worker's shell commands. Later rules win, so everything else is allowed first.

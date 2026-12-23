@@ -1071,7 +1071,7 @@ async function main() {
     const run = script => cp.spawnSync('/usr/bin/sandbox-exec', ['-p', sb, '/bin/sh', '-c', script], { cwd: wt, encoding: 'utf8' });
     for (const ok of ['git -c user.name=t -c user.email=t@t commit -qm y --allow-empty', 'echo a > file', 'echo a > ../queue-7.handoff.md', 'git worktree add -q --detach ../other'])
       assert.strictEqual(run(ok).status, 0, `${ok}: ${run(ok).stderr}`);
-    for (const bad of ['mkdir .claude', 'mkdir .CLAUDE', 'mkdir ../../party-games/.claude', 'echo x > .git', 'mv ../queue-7 ../q', `mv "${wt}-wt" x`, 'mv ../../party-games-wt ../../x',
+    for (const bad of ['mkdir .claude', 'mkdir .CLAUDE', 'mkdir ../../party-games/.claude', 'mkdir ../.claude', 'mkdir ../../.claude', 'echo x > .git', 'mv ../queue-7 ../q', `mv "${wt}-wt" x`, 'mv ../../party-games-wt ../../x',
       'mkdir ../queue-8', 'mkdir ../p && mv ../p ../Queue-9', 'echo x > ../../party-games/.git/commondir', 'echo x > ../../party-games/.git/COMMONDIR',
       'echo x > ../../party-games/.git/worktrees/queue-7/commondir', 'mv ../../party-games/.git/worktrees/queue-7 ../../r'])
       assert.notStrictEqual(run(bad).status, 0, bad);
