@@ -261,12 +261,12 @@ function pushesMain({ args, opts, dir, switched }, cwd) {
 // The reviewer's last review comment, if any.
 const latestReview = (comments, who) => comments.filter(c => c.viewerDidAuthor && c.body.startsWith(`## Automated review (${who}`)).pop();
 
-// Why this head has not passed review, or null. The latest review per reviewer wins. Used by queue merge.
+// Why this head has not passed review, or null. The latest review per reviewer wins, and all its verdict lines must be ok. Used by queue merge.
 function problem(comments, head) {
   const bad = ['Claude', 'Gemini'].filter(who => {
     const last = latestReview(comments, who);
     const verdicts = last ? last.body.match(/^VERDICT: .*$/gm) : null;
-    return !(last && last.body.includes(head.slice(0, 7)) && verdicts && verdicts.pop().trim() === 'VERDICT: ok');
+    return !(last && last.body.includes(head.slice(0, 7)) && verdicts && verdicts.every(v => v.trim() === 'VERDICT: ok'));
   });
   return bad.length ? `no "VERDICT: ok" review of head ${head.slice(0, 7)} from: ${bad.join(', ')}` : null;
 }

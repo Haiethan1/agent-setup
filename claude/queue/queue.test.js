@@ -52,7 +52,9 @@ function makeState(name = 'ValorantApp', mutate = () => {}) {
     protectedText: 'secrets/**\n**/AGENTS.md\n',
     highImpactText: 'src/core/**\n',
     files: [{ filename: 'src/app.js', status: 'modified' }],
-    runs: [{ id: 10, path: '.github/workflows/ci.yml', run_number: 1, status: 'completed', conclusion: 'success' }],
+    reviews: [],
+    events: [],
+    runs: [{ id: 10, path: '.github/workflows/ci.yml', created_at: '2026-12-22T10:00:00Z', run_number: 1, status: 'completed', conclusion: 'success' }],
     jobsByRun: { 10: jobs },
     logs: {
       'test-guard': guardLog(),
@@ -102,6 +104,8 @@ function fakeGh(state) {
         assert.deepStrictEqual(rest.slice(1), ['--paginate', '--slurp']);
         return JSON.stringify([{ workflow_runs: state.runs }]);
       }
+      if (url === `repos/${state.repo}/pulls/${state.pr.number}/reviews?per_page=100`) return JSON.stringify([state.reviews]);
+      if (url === `repos/${state.repo}/issues/${state.pr.number}/events?per_page=100`) return JSON.stringify([state.events]);
       const jobsMatch = url.match(new RegExp(`^repos/${state.repo}/actions/runs/(\\d+)/jobs\\?per_page=100$`));
       if (jobsMatch) {
         assert.deepStrictEqual(rest.slice(1), ['--paginate', '--slurp']);
@@ -185,6 +189,10 @@ async function main() {
     ['replay wrong base', 'ValorantApp#12', /did not run against develop/, s => { s.logs.replay = replayLog({ base: 'origin/feat/other' }); }],
     ['unreadable API call', 'ValorantApp#12', /could not check/, s => { s.failApi = url => url.startsWith('repos/'); }],
     ['wrong login user', 'ValorantApp#12', /not Haiethan1/, s => { s.me = 'other-user'; }],
+    ['changes requested', 'ValorantApp#12', /changes requested by friend/, s => { s.reviews = [{ user: { login: 'friend' }, state: 'CHANGES_REQUESTED' }, { user: { login: 'friend' }, state: 'COMMENTED' }]; }],
+    ['base changed after CI', 'ValorantApp#12', /base branch changed/, s => { s.events = [{ event: 'base_ref_changed', created_at: '2026-12-22T11:00:00Z' }]; }],
+    ['later quoted ok', 'ValorantApp#12', /Claude/, s => { s.comments = [rev('Claude sonnet', HEAD.slice(0, 7), 'changes needed\nVERDICT: ok'), rev('Gemini')]; }],
+    ['protected directory', 'ValorantApp#12', /protected files/, s => { s.protectedText = 'secrets/\n'; s.files = [{ filename: 'secrets/a.txt' }]; }],
     ['non-queue repo', 'other/repo#1', /not a queue repo/, () => {}],
   ];
   for (const [label, spec, pattern, mutate] of refusedCases) {
@@ -257,6 +265,20 @@ async function main() {
     assert.strictEqual(out.result, 'refused');
     assert.match(out.reason, /GraphQL:/);
     assert.strictEqual(state.merges.length, 1);
+  }
+
+  // Ambiguous errors: the merge lands after the first read, so never "refused".
+  for (const message of ['GraphQL: Something went wrong while executing your query.', 'HTTP 408: Request Timeout']) {
+    const state = makeState('ValorantApp', s => { s.onMerge = () => { throw new Error(message); }; });
+    const out = await merge('ValorantApp#12', depsFor(state, { wait: async ms => { if (ms) state.pr.merged = true; } }));
+    assert.strictEqual(out.result, 'merged', `${message}: ${out.reason}`);
+  }
+  // Merged at another commit: by this request, or by someone else during the check.
+  const other = 'eee1234deadbeef0000000000000000000000005';
+  const moveAndMerge = s => { s.pr.head.sha = other; s.pr.merged = true; };
+  for (const [state, extra] of [[makeState('ValorantApp', s => { s.onMerge = moveAndMerge; }), {}], (s => [s, { check: () => moveAndMerge(s) }])(makeState())]) {
+    const out = await merge('ValorantApp#12', depsFor(state, extra));
+    assert.strictEqual(out.result, 'unknown', out.reason);
   }
 
   // 5. quickCheck with real temporary git repos.

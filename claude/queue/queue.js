@@ -56,7 +56,7 @@ const ghWith = env => (...args) =>
 
 // '**' crosses '/', '*' does not.
 function globs(text) {
-  return text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#')).map(glob => new RegExp(`^${
+  return text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#')).map(l => l.endsWith('/') ? `${l}**` : l).map(glob => new RegExp(`^${
     glob.split(/(\*\*\/|\*\*|\*)/).map(part =>
       part === '**/' ? '(?:.*/)?' : part === '**' ? '.*' : part === '*' ? '[^/]*' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('')}$`));
 }
@@ -81,6 +81,12 @@ function checkFiles(run, repo, pr, develop) {
 }
 
 function checkReviews(run, repo, number, head, config) {
+  // --admin would merge over a person's "Request changes".
+  const state = new Map();
+  for (const r of pages(run, `repos/${repo}/pulls/${number}/reviews?per_page=100`).flat())
+    if (r.state !== 'COMMENTED' && r.state !== 'PENDING') state.set(r.user?.login, r.state);
+  const against = [...state].filter(([, s]) => s === 'CHANGES_REQUESTED').map(([who]) => who);
+  if (against.length) refuse(`changes requested by ${against.join(', ')}`);
   const { comments, headRefOid } = JSON.parse(run('pr', 'view', String(number), '-R', repo, '--json', 'headRefOid,comments'));
   if (headRefOid !== head) refuse('the PR got a new commit while being checked');
   const why = problem(comments, head);
@@ -97,7 +103,6 @@ function checkResults(run, repo, jobs) {
   const log = name => {
     const text = run('api', `repos/${repo}/actions/jobs/${jobs.get(name)}/logs`, '--allow-escape-sequences');
     const lines = text.split(/\r?\n/).map(l => l.replace(/^\s*\d{4}-\d\d-\d\dT[\d:.]+Z /, ''));
-    // A stacked PR moved onto develop keeps green results measured against its old base.
     if (!lines.some(l => l.startsWith('##[group]Run python') && l.includes('--base "origin/develop"')))
       refuse(`${name} did not run against develop; close and reopen the PR`);
     return lines;
@@ -110,12 +115,16 @@ function checkResults(run, repo, jobs) {
 }
 
 // The newest pull_request run of every workflow on this commit must be green, with every expected job.
-function checkCi(run, repo, head, config) {
+function checkCi(run, repo, number, head, config) {
   const newest = new Map();
   for (const r of pages(run, `repos/${repo}/actions/runs?head_sha=${head}&event=pull_request&per_page=100`).flatMap(p => p.workflow_runs))
     if (!(newest.get(r.path)?.run_number > r.run_number)) newest.set(r.path, r);
+  // A stacked PR moved onto develop keeps green results measured against its old base.
+  const moved = pages(run, `repos/${repo}/issues/${number}/events?per_page=100`).flat()
+    .filter(e => e.event === 'base_ref_changed' || e.event === 'automatic_base_change_succeeded').map(e => e.created_at).sort().pop();
   const jobs = new Map();
   for (const r of newest.values()) {
+    if (moved && !(r.created_at > moved)) refuse(`${r.path} ran before the base branch changed; close and reopen the PR`);
     if (r.status !== 'completed' || r.conclusion !== 'success') refuse(`CI is not green: ${r.path} is ${r.conclusion || r.status}`);
     for (const job of pages(run, `repos/${repo}/actions/runs/${r.id}/jobs?per_page=100`).flatMap(p => p.jobs)) {
       if (job.conclusion === 'skipped' && !config.jobs.includes(job.name)) continue;
@@ -147,7 +156,7 @@ function inspect(run, { repo, number, config }) {
   const develop = api(run, `repos/${repo}/git/ref/heads/develop`).object.sha;
   checkReviews(run, repo, number, head, config);
   checkFiles(run, repo, pr, develop);
-  checkCi(run, repo, head, config);
+  checkCi(run, repo, number, head, config);
   return { head, develop };
 }
 
@@ -158,7 +167,8 @@ function quickCheck({ url, head, develop, commands, env }) {
   const exec = (command, args, childEnv) => {
     const r = spawnSync(command, args, { cwd: dir, env: childEnv, encoding: 'utf8', maxBuffer: 64 << 20, timeout: 20 * 60000 });
     if (r.status !== 0) {
-      const tail = `${r.stdout || ''}${r.stderr || ''}`.trim().split('\n').slice(-15).join('\n');
+      const tail = `${r.stdout || ''}${r.stderr || ''}`.trim().split('\n').slice(-15).join('\n')
+        .replace(/github_pat_\w+/g, '[token]'); // the reason is printed and logged
       refuse(`"${[command, ...args].join(' ')}" failed on the PR merged into develop (${r.error?.message || `exit ${r.status ?? r.signal}`})\n${tail}`);
     }
   };
@@ -173,8 +183,9 @@ function quickCheck({ url, head, develop, commands, env }) {
   }
 }
 
-// GitHub refused, so it did not merge. Anything else (timeout, dropped connection, 5xx) may have.
-const REJECTED = /GraphQL:|HTTP 4\d\d|not mergeable|Head branch was modified|rule violations|protected branch/i;
+// Only these say GitHub refused, so it did not merge. Anything else (timeout, "Something went wrong", dropped
+// connection, 408, 5xx) may still merge.
+const REJECTED = /not mergeable|(Head|Base) branch was modified|rule violations|protected branch|required status check|approving review|Resource not accessible|HTTP (401|403|404|405|409|422)\b/i;
 
 // One merge request at most. What GitHub says afterwards is the result, not what the request returned.
 async function mergeOnce(run, { repo, number, config }, head, wait) {
@@ -219,7 +230,7 @@ const DEPS = {
 // { result: 'merged' | 'refused' | 'unknown', reason }, also written to the log.
 async function merge(spec, deps = {}) {
   const { login, check, wait, log } = { ...DEPS, ...deps };
-  let at = { spec }, held, outcome;
+  let at = { spec }, held, outcome, unchecked;
   try {
     const t = target(spec);
     at = { repo: t.repo, pr: t.number };
@@ -232,9 +243,11 @@ async function merge(spec, deps = {}) {
       seen = inspect(run, t); // labels, reviews, CI and develop can all change while the check runs
       if (!seen.merged && (seen.head !== tested.head || seen.develop !== tested.develop))
         refuse('the PR or develop moved while being checked; run it again');
+      if (seen.head !== tested.head) unchecked = tested.head;
     }
     at.head = seen.head;
-    if (seen.merged) outcome = { result: 'merged', reason: 'it was already merged; nothing was sent' };
+    if (unchecked) outcome = { result: 'unknown', reason: `merged by someone else at ${seen.head}, not the checked ${unchecked}` };
+    else if (seen.merged) outcome = { result: 'merged', reason: 'it was already merged; nothing was sent' };
     else {
       log({ ...at, result: 'merging', reason: `all checks passed on develop ${seen.develop}` });
       outcome = await mergeOnce(run, t, seen.head, wait);
