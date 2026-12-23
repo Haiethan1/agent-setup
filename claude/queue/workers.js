@@ -537,7 +537,7 @@ function brokenDevelop(run, state, save, tell) {
     let real = false;
     for (const r of failed.filter(x => x.status === 'completed')) {
       if (r.run_attempt > 1) real = true;
-      else try { run('api', '-X', 'POST', `repos/${repo}/actions/runs/${r.id}/rerun-failed-jobs`); }
+      else if (r.latest && !state.broken?.[name]) try { run('api', '-X', 'POST', `repos/${repo}/actions/runs/${r.id}/rerun-failed-jobs`); }
       catch { real = true; } // the token may not allow it
     }
     if (failed.length) broken.add(name);
@@ -580,6 +580,8 @@ const start = (spec, deps, { fresh: startOver = false } = {}) => locked(deps, as
   if (auto) watch(d, state, running, save, tell);
   // Not worth failing the run over: a missed one is tried again in 5 minutes.
   if (auto && state.on) try { d.summarize(d, run, state, save, tell); } catch (e) { closed.push(`no morning summary yet: ${q.firstLine(e)}`); }
+  // Also while paused or out of usage: running workers still merge.
+  const broken = !auto || state.on ? brokenDevelop(run, state, save, tell) : new Set();
   if (auto && (!state.on || state.paused)) return closed; // the running ones are still watched
   if (!d.signedIn()) {
     if (state.notice !== 'claude') { state.notice = 'claude'; save(); tell('queue: Claude is signed out, so nothing starts'); }
@@ -635,7 +637,6 @@ const start = (spec, deps, { fresh: startOver = false } = {}) => locked(deps, as
     save();
   }
   if (state.paused) return lines;
-  const broken = brokenDevelop(run, state, save, tell);
   const low = (next.length && gemini()?.filter(x => x.left < GEMINI_LOW)) || [];
   const soon = low.every(x => x.resets - Date.now() <= HOUR);
   for (const { key, repo, number, approved, high, urgent, geminiBest } of next) {

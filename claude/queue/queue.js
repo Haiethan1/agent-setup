@@ -224,20 +224,28 @@ function quickCheck({ url, head, develop, commands, env }) {
 // connection, 408, 5xx) may still merge.
 const REJECTED = /not mergeable|(Head|Base) branch was modified|rule violations|protected branch|required status check|approving review|Resource not accessible|HTTP (401|403|404|405|409|422)\b/i;
 
-// The runs that make develop broken: a workflow's newest push run there failed, or is being run again.
+// The runs that make develop broken, one per workflow: the newest with an answer failed, or is being run again.
+// A first run still going or cancelled (by a newer push) answers nothing, so it hides no earlier failure.
+// latest: no newer run of that workflow exists, so running it again cancels nothing.
 function developFailures(run, repo) {
-  const newest = new Map(); // GitHub lists the newest first
-  for (const r of api(run, `repos/${repo}/actions/runs?branch=develop&event=push&per_page=30`).workflow_runs)
-    if (!newest.has(r.workflow_id)) newest.set(r.workflow_id, r);
-  return [...newest.values()].filter(r => r.status === 'completed' ? ['failure', 'timed_out', 'startup_failure'].includes(r.conclusion) : r.run_attempt > 1);
+  const seen = new Set(), judged = new Set(), failed = [];
+  for (const r of api(run, `repos/${repo}/actions/runs?branch=develop&event=push&per_page=30`).workflow_runs) { // newest first
+    const latest = !seen.has(r.workflow_id);
+    seen.add(r.workflow_id);
+    const done = r.status === 'completed';
+    if (judged.has(r.workflow_id) || (r.run_attempt === 1 && (!done || ['cancelled', 'skipped'].includes(r.conclusion)))) continue;
+    judged.add(r.workflow_id);
+    if (!done || ['failure', 'timed_out', 'startup_failure', 'cancelled'].includes(r.conclusion)) failed.push({ ...r, latest });
+  }
+  return failed;
 }
 
 // Whether the PR closes a bug you labelled urgent: the one kind that merges while develop is broken.
 function fixesUrgent(run, { repo, number }) {
   const [owner, name] = repo.split('/');
-  const pr = query(run, name, `pullRequest(number:${number}){closingIssuesReferences(first:10){nodes{repository{name owner{login}}
+  const pr = query(run, name, `pullRequest(number:${number}){closingIssuesReferences(first:10){nodes{state repository{name owner{login}}
     labels(first:50){nodes{name}} timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name updatedAt}}}}}}}`).pullRequest;
-  return pr.closingIssuesReferences.nodes.some(i => i.repository.name === name && i.repository.owner.login === owner
+  return pr.closingIssuesReferences.nodes.some(i => i.state === 'OPEN' && i.repository.name === name && i.repository.owner.login === owner
     && ownerLabelled(i, 'bug') && ownerLabelled(i, 'urgent'));
 }
 

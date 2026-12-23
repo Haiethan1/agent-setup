@@ -328,13 +328,22 @@ async function main() {
     const red = s => { s.developRuns = [{ id: 1, workflow_id: 1, status: 'completed', conclusion: 'failure', run_attempt: 2 }]; };
     const state = makeState('ValorantApp', red);
     const gh = fakeGh(state);
-    const bug = (names, actor) => ({ repository: { name: 'ValorantApp', owner: { login: 'Haiethan1' } }, labels: { nodes: names.map(name => ({ name })) },
+    const bug = (names, actor) => ({ state: 'OPEN', repository: { name: 'ValorantApp', owner: { login: 'Haiethan1' } }, labels: { nodes: names.map(name => ({ name })) },
       timelineItems: { nodes: names.map(name => ({ createdAt: '2026-12-02T00:00:00Z', actor: { login: actor }, label: { name, updatedAt: '2026-12-01T00:00:00Z' } })) } });
     let issue = bug(['bug'], 'Haiethan1');
     const login = () => (...args) => args[1] === 'graphql' && args[3].includes('closingIssuesReferences')
       ? JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: [issue] } } } } }) : gh(...args);
     const held = await merge('ValorantApp#12', depsFor(state, { login }));
     assert.deepStrictEqual([held.result, /develop is broken/.test(held.reason), state.merges.length], ['refused', true, 0]);
+    issue = bug(['bug', 'urgent'], 'Haiethan1');
+    issue.state = 'CLOSED';
+    assert.strictEqual((await merge('ValorantApp#12', depsFor(state, { login }))).result, 'refused');
+    issue.state = 'OPEN';
+    // A newer push still running or cancelled does not hide the failure.
+    state.developRuns.unshift({ id: 3, workflow_id: 1, status: 'in_progress', conclusion: null, run_attempt: 1 },
+      { id: 2, workflow_id: 1, status: 'completed', conclusion: 'cancelled', run_attempt: 1 });
+    issue = bug(['bug'], 'Haiethan1');
+    assert.strictEqual((await merge('ValorantApp#12', depsFor(state, { login }))).result, 'refused');
     issue = bug(['bug', 'urgent'], 'Haiethan1');
     assert.strictEqual((await merge('ValorantApp#12', depsFor(state, { login }))).result, 'merged');
   }
