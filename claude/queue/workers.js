@@ -557,7 +557,7 @@ const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = repo
   const link = f => { try { return fs.lstatSync(path.join(at, '.git', f)).isSymbolicLink(); } catch { return false; } };
   if (fs.existsSync(path.join(at, '.git', 'commondir')) || ['config', 'config.worktree', 'hooks', 'worktrees'].some(link))
     q.refuse(`${at}: its .git has a "commondir" file, or a linked config, hooks or worktrees folder or file`);
-  // One stored address, and git must use it as is: a second "url" line or a rewrite would fetch something else.
+  // One stored address, and git must end up at the same repo: a second "url" line or a rewrite could fetch something else.
   const git = (...a) => spawnSync('git', ['-C', at, ...a], { encoding: 'utf8' }).stdout.trim();
   const stored = git('config', '--local', '--get-all', 'remote.origin.url'), used = git('remote', 'get-url', '--all', 'origin');
   const ours = new RegExp(`^(https://github\\.com/|git@github\\.com:|ssh://git@github\\.com/)${q.OWNER}/${name}(\\.git)?/?$`, 'i');
