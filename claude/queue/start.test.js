@@ -285,6 +285,7 @@ async function main() {
     const plain = await w.start(undefined, deps);
     assert.strictEqual(plain.ok, true, plain.text);
     assert.strictEqual(launched.length, 0);
+    assert.match(plain.text, /ValorantApp#101 was started and has no worker/); // it has no status label
 
     const retry = await w.start('ValorantApp#101', deps);
     assert.strictEqual(retry.ok, true, retry.text);
@@ -571,6 +572,14 @@ async function main() {
     for (const cmd of allowed) {
       assert.strictEqual(problem(cmd), null, `expected allowed: ${cmd}`);
     }
+  }
+
+  // liveNames: hc's live terminals plus claude processes left behind.
+  {
+    const hcLs = JSON.stringify({ terminals: [{ name: 'q-a-1', state: 'live' }, { name: 'q-a-2', state: 'exited' }] });
+    const ps = 'claude --permission-mode auto --settings /h/.claude/queue/workers/q-a-3.json --strict-mcp-config\nnode x.js q-a-4.json\n';
+    assert.deepStrictEqual([...w.liveNames(hcLs, ps)].sort(), ['q-a-1', 'q-a-3']);
+    assert.throws(() => w.liveNames('not json', ps));
   }
 
   // 19. worker-gate.js as a subprocess with hook JSON on stdin.

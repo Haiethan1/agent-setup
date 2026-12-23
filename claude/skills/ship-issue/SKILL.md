@@ -86,7 +86,7 @@ Only when the task starts with "Queue run". Running this skill by hand works as 
 - Stack only when the task or the issue says to: branch from the blocker's PR branch and open yours against it.
 - Never merge and never run any `queue` command: the script merges. Don't change status labels, edit or close
   issues, or request or submit GitHub reviews. The `review-pr` comments are expected.
-- Use `agy-hc.sh` only (no `hc`, no Herdr tabs). `git` and `gh` use the limited login over HTTPS; if something is
+- For agy, use the `agy-hc.sh` named in the task, or `agy-run.sh` (no `hc`, no Herdr tabs). `git` and `gh` use the limited login over HTTPS; if something is
   refused, say what and stop. Don't work around it.
 - Blocked on the owner: comment on the issue or PR with exactly what is needed, and stop.
 

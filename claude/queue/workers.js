@@ -109,10 +109,22 @@ function issueOf(spec) {
   return { repo: name, number, key: `${name}#${number}` };
 }
 
-// Live terminal names, from hc. If hc cannot say, nothing starts.
-function hcLive() {
-  const { terminals } = JSON.parse(out('hc', ['ls']));
-  return new Set(terminals.filter(t => t.state === 'live' && t.name).map(t => t.name));
+// A worker's claude has its settings file in its arguments. It can outlive its terminal.
+const settingsArg = name => `/workers/${name}.json`;
+const ORPHAN = /--settings \S*\/workers\/(q-[a-z0-9-]+)\.json/g;
+
+// Names of workers that are alive: a live hc terminal, or a claude process left behind. If either cannot be read, nothing starts.
+function liveNames(hcLs = out('hc', ['ls']), ps = out('ps', ['-axww', '-o', 'command='], { maxBuffer: 32 << 20 })) {
+  return new Set([...JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && t.name).map(t => t.name),
+    ...Array.from(ps.matchAll(ORPHAN), m => m[1])]);
+}
+
+// hc only asks a process to end, so whatever is still there afterwards is killed.
+function killWorker(name) {
+  try { out('hc', ['kill', name]); } catch { /* its terminal is already gone */ }
+  execFileSync('sleep', ['3']);
+  spawnSync('pkill', ['-KILL', '-f', '--', `--settings .*${settingsArg(name).replace('.', '\\.')}`]);
+  if (liveNames().has(name)) q.refuse(`${name} is still running`);
 }
 
 // The issue's own folder, a sibling of the main checkout. An existing one is reused, with its work.
@@ -135,7 +147,7 @@ function launch({ name, cwd, key, repo }) {
     '--', process.execPath, path.join(__dirname, 'queue.js'), 'worker', key]);
 }
 
-const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: hcLive, launch, worktree, kill: name => out('hc', ['kill', name]) };
+const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), launch, worktree, kill: killWorker };
 
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -182,13 +194,14 @@ const start = (spec, deps) => locked(deps, async ({ login, live, launch, worktre
   const { next, skipped } = q.plan(repos, state);
   if (only && !next.some(i => i.key === only)) q.refuse(`${only} would not run: ${skipped.find(i => i.key === only)?.why || 'it is not in the queue'}`);
   const slots = [...running].filter(n => n.startsWith('q-'));
-  const lines = [];
+  const lines = [], tried = new Set();
   for (const { key, repo, number, approved } of next) {
     const name = workerName(key);
     if (only ? key !== only : state.workers[key]) continue;
     if (running.has(name)) continue;
     if (slots.length >= max) { lines.push(`all ${max} worker slots are taken`); break; }
     if (slots.filter(n => n.startsWith(`q-${repo.toLowerCase()}-`)).length >= (REPO_CAP[repo] ?? max)) { lines.push(`${key} waits: ${repo} is at its limit`); continue; }
+    tried.add(key);
     // Recorded before anything starts, so a crash from here on can never lead to a second worker on its own.
     state.workers[key] = { name, approved, started: new Date().toISOString() };
     state.lastRepo = repo;
@@ -203,8 +216,9 @@ const start = (spec, deps) => locked(deps, async ({ login, live, launch, worktre
     slots.push(name);
     lines.push(`started ${key} in ${name}`);
   }
+  // A record with no worker would otherwise sit unnoticed, with or without its status label.
   for (const [key, w] of Object.entries(state.workers))
-    if (!slots.includes(w.name) && skipped.some(i => i.key === key && /agent:/.test(i.why)))
+    if (!tried.has(key) && !running.has(w.name) && (next.some(i => i.key === key) || skipped.some(i => i.key === key && /agent:/.test(i.why))))
       lines.push(`${key} was started and has no worker: "queue start ${key}" continues it`);
   return lines.length ? lines : ['nothing to start'];
 });
@@ -248,4 +262,4 @@ const set = (args, deps) => locked(deps, async ({ dir }) => {
   return [`set ${args.join(' ')} (for new workers)`];
 });
 
-module.exports = { start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, profile, prompt };
+module.exports = { start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, profile, prompt, liveNames, killWorker };
