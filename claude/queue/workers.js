@@ -6,6 +6,7 @@ const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
 const q = require('./queue');
 const notify = require('./notify');
+const report = require('./report');
 
 const ROOT = path.resolve(__dirname, '..', '..'); // this copy of agent-setup
 const MAX_WORKERS = 3;
@@ -16,6 +17,7 @@ const HANDOFF_FIVE = 90, HANDOFF_WEEK = 97; // a running worker saves its work a
 const GEMINI_LOW = 30, HOUR = 3600000; // the last of Gemini is kept for running workers and reviews
 const FRESH = 30 * 60e3, MAX_AGE = 8 * 86400e3;
 const TRIES = 2, FAILS_TO_PAUSE = 3; // one more try per issue; this many failed issues in a row point at a shared cause
+const MORNING = 7; // the morning summary goes with the first tick from this hour
 const TICK = 5 * 60e3, LIMIT = 2 * HOUR; // how often the timer runs (install.sh says the same), and one issue's working time
 const NUDGE = 'Queue check: you have been idle for a while, and the network may have dropped. Check what already finished (git, GitHub) before repeating a push, PR or merge, then carry on. If you are waiting on a background job, a review or CI, keep waiting.';
 const OVERTIME = 'Queue check: this issue has had 2 hours. Hand off now: follow "Handoff" in the ship-issue skill.';
@@ -413,7 +415,7 @@ function launch({ name, cwd, key, repo }) {
 
 const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), busy: () => busyNames(), note: notePath, gemini: () => q.geminiQuota(), ping: notify.mac, send: (texts, dir) => notify.discord(texts, { file: path.join(dir, 'discord-webhook') }), setAside, launch, worktree, kill: killWorker, usage: claudeUsage,
   status: () => statuses(), claudes: () => new Set(marked(processes()).map(p => p.name)), say: (name, text) => out('hc', ['send', name, text]),
-  boot: () => Date.now() - os.uptime() * 1000, now: () => Date.now(), signedIn, wait: q.DEPS.wait, patience: 60 };
+  boot: () => Date.now() - os.uptime() * 1000, now: () => Date.now(), signedIn, wait: q.DEPS.wait, patience: 60, summarize };
 
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -442,8 +444,10 @@ async function locked(deps, work) {
       try { held = await q.lock(q.SCRIPT_PORT, 'another queue script is running'); }
       catch (e) { if (left <= 0) throw e; await d.wait(500); }
     }
-    state = q.readState(d.dir);
+    let damaged;
+    try { state = q.readState(d.dir); } catch (e) { state = recover(d, e); damaged = true; }
     save = () => writeJson(path.join(d.dir, 'state.json'), state);
+    if (damaged) tell('queue paused: its saved state was damaged. Check anything you had taken or held, then "queue resume" and "queue start"');
     const lines = await work(d, state, save, tell);
     report({ result: lines }, lines.join('\n'));
     return { ok: true, text: lines.join('\n') };
@@ -460,6 +464,64 @@ async function locked(deps, work) {
     held?.close();
   }
 }
+
+// Once a day: what happened, what is stuck, and every new approval. Only repo, issue number and status.
+function summarize({ now, dir }, run, state, save, tell) {
+  const at = now(), today = new Date(at).toDateString();
+  if (state.summary === today || new Date(at).getHours() < MORNING) return;
+  const repos = Object.keys(q.REPOS).map(name => q.readRepo(run, name, state));
+  const since = Date.parse(state.summaryAt) || at - 24 * HOUR;
+  const approved = repos.flatMap(r => r.issues.filter(i => Date.parse(q.ownerLabelled(i, 'agent:ready')) > since).map(i => `${r.name}#${i.number}`));
+  const { skipped } = q.plan(repos, state);
+  const lines = [`queue, morning summary${state.paused ? ' (paused)' : ''}`, report.stats(dir, { days: 1, now: at }).at(-1).replace('total', 'last day'),
+    `new approvals: ${approved.join(', ') || 'none'}`];
+  for (const status of ['Waiting for you', 'Held', 'Reviewing', 'Blocked']) {
+    const keys = skipped.filter(i => i.status === status).map(i => i.key);
+    if (keys.length) lines.push(`${status.toLowerCase()}: ${keys.join(', ')}`);
+  }
+  report.prune(dir, { now: at });
+  state.summary = today;
+  state.summaryAt = new Date(at).toISOString();
+  tell(lines.join('\n').slice(0, 1900)); // Discord takes 2000
+}
+
+// A damaged state file is kept aside, and the queue comes back paused. GitHub's labels still keep started issues from
+// running again. What only the file knew (taken issues, holds) is lost, so nothing starts until the owner looks.
+function recover({ dir, live, now }, error) {
+  const file = path.join(dir, 'state.json');
+  try { fs.readFileSync(file); } catch { throw error; } // not readable at all: nothing to set aside
+  const running = [...live()];
+  fs.renameSync(file, `${file}.damaged-${now()}`);
+  const state = { ...q.readState(dir), paused: true };
+  const started = new Date(now()).toISOString();
+  for (const name of running) {
+    const repo = Object.keys(q.REPOS).find(r => name.startsWith(`q-${r.toLowerCase()}-`));
+    const number = repo && name.slice(repo.length + 3);
+    // Stopped: closed when it reports, never restarted on its own.
+    if (/^\d+$/.test(number)) state.workers[`${repo}#${number}`] = { name, started, approved: started, stopped: true };
+  }
+  return state;
+}
+
+// "queue undo": GitHub opens the reverting PR, which you review and merge like any other.
+const undo = (spec, deps) => locked(deps, async (d, state, save) => {
+  const { key, repo, number } = issueOf(spec);
+  const run = d.login();
+  const pr = q.api(run, 'graphql', '-f', `query=query { repository(owner: "${q.OWNER}", name: "${repo}") { pullRequest(number: ${number}) {
+    id merged closingIssuesReferences(first: 10) { nodes { number repository { name } } } } } }`).data.repository.pullRequest;
+  if (!pr?.merged) q.refuse(`${key} is not a merged PR: name the PR, not the issue`);
+  const made = q.api(run, 'graphql', '-f', `query=mutation($id: ID!) { revertPullRequest(input: { pullRequestId: $id }) { revertPullRequest { number } } }`,
+    '-f', `id=${pr.id}`).data.revertPullRequest.revertPullRequest.number;
+  const lines = [`opened ${repo}#${made}, which reverts ${key}: check and merge it`];
+  for (const issue of pr.closingIssuesReferences.nodes.filter(i => i.repository.name === repo)) {
+    const closed = `${repo}#${issue.number}`;
+    state.held[closed] = `undone by #${made}`;
+    save();
+    run('api', `repos/${q.OWNER}/${repo}/issues/${issue.number}`, '-X', 'PATCH', '-f', 'state=open');
+    lines.push(`reopened ${closed} and held it`);
+  }
+  return lines;
+});
 
 // Fills the free slots once. An issue that was ever started is only started again when named.
 // The timer ("queue tick", deps.auto) does the same after a bare "queue start", until "queue stop".
@@ -491,6 +553,8 @@ const start = (spec, deps, { fresh: startOver = false } = {}) => locked(deps, as
   const unread = new Set();
   const closed = closeFinished(run, state, running, { busy, kill, log, note }, save, { tell, unread });
   if (auto) watch(d, state, running, save, tell);
+  // Not worth failing the run over: a missed one is tried again in 5 minutes.
+  if (auto && state.on) try { d.summarize(d, run, state, save, tell); } catch (e) { closed.push(`no morning summary yet: ${q.firstLine(e)}`); }
   if (auto && (!state.on || state.paused)) return closed; // the running ones are still watched
   if (!d.signedIn()) {
     if (state.notice !== 'claude') { state.notice = 'claude'; save(); tell('queue: Claude is signed out, so nothing starts'); }
@@ -661,4 +725,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')} (for new workers)`];
 });
 
-module.exports = { HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };
+module.exports = { summarize, undo, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };

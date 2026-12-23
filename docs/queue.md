@@ -49,12 +49,23 @@ For `ship-issue` and `shape-repo`, repos are also expected to state commands, na
 
 `queue add` does not exist yet. To add a repo, edit `REPOS` in `claude/queue/queue.js` (setting `port`, `roadmap`, `admin`, `results`, `jobs`, and `check`). Per-repo worker limits live in `REPO_CAP` in `claude/queue/workers.js` (currently `party-games: 1`).
 
+## Morning summary
+
+While the timer is on, its first run after 7:00 sends one message: the last day's numbers, every issue approved since the last summary, and what is waiting for you, held, in review or blocked. Only repo, issue number and status. If it does not arrive, check the Mac.
+
+## Damaged state
+
+If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` and the queue comes back paused. Issues already started are not run again (their labels stop them). Taken and held issues are forgotten, so check those before `queue resume` and `queue start`.
+
 ## Commands
 
 - `queue status` — print which approved issues would run, in what order, and why the others would not; starts nothing.
 - `queue status --comment` — same as above, and update the `<!-- queue-status -->` comment on each active release issue.
 - `queue start` — close finished workers, then fill free worker slots once from the plan (respecting pause state, caps, and Claude usage).
 - `queue start <repo>#<number>` — start or continue one specific issue, clearing `taken` and reusing its saved approval if busy.
+- `queue logs [<repo>[#<n>]]`: the last 50 log lines, for everything, one repo or one issue. Lines older than 90 days are dropped.
+- `queue stats [days]`: started, finished, held and merged per repo, over 7 days unless you say.
+- `queue undo <repo>#<pr>`: GitHub opens a PR reverting that merged PR. Its issue is reopened and held. You review and merge the revert.
 - `queue stop` — stop all running worker terminals and their marked process groups, and stop the timer starting more.
 - `queue stop <repo>#<number>` — stop that issue's worker terminal and its marked process groups.
 - `queue handoff [<repo>#<number>]` — ask running workers to save their work and close.

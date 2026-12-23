@@ -169,6 +169,7 @@ function makeDeps(world, dir, overrides = {}) {
     signedIn: () => true,
     wait: async () => {},
     patience: 0,
+    summarize: () => {}, // by the real clock it would add a message after 7 only
     usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used: 0, resets_at: 1 }, fresh: true }),
     ...overrides,
   };
@@ -1185,6 +1186,52 @@ async function main() {
     assert.deepStrictEqual([m.launched.length, readState(dir).workers['ValorantApp#101'].failed], [1, true]);
     await w.stop(undefined, { ...m.deps, live: () => { throw new Error('hc is down'); } });
     assert.strictEqual(readState(dir).on, false);
+  });
+
+  // Morning summary: once a day from 7, numbers and repo#number with its status, never a title.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101, { title: 'secret title' }), { listInRelease: 100 }));
+    const sent = [], state = { held: {}, taken: [], handoff: {}, workers: {} }, run = fakeGh(world);
+    const at = h => () => new Date(2026, 11, 3, h).getTime();
+    const go = h => w.summarize({ now: at(h), dir }, run, state, () => {}, text => sent.push(text));
+    go(6);
+    assert.strictEqual(sent.length, 0);
+    state.summaryAt = '2026-12-01T00:00:00Z';
+    go(8);
+    go(9);
+    assert.strictEqual(sent.length, 1);
+    assert.match(sent[0], /new approvals: ValorantApp#101/);
+    assert.ok(!sent[0].includes('secret title'));
+  });
+
+  // A damaged state file is set aside; the queue comes back paused and does not restart the live worker.
+  await withDir(async dir => {
+    fs.writeFileSync(path.join(dir, 'state.json'), '{ half');
+    const m = makeDeps(makeWorld(), dir, { auto: true, running: new Set(['q-party-games-143']) });
+    await w.start(undefined, m.deps);
+    const state = readState(dir);
+    assert.deepStrictEqual([state.paused, state.workers['party-games#143'].stopped, m.launched.length], [true, true, 0]);
+    assert.strictEqual(m.pings.filter(p => /damaged/.test(p)).length, 1);
+    assert.ok(fs.readdirSync(dir).some(f => f.startsWith('state.json.damaged-')));
+  });
+
+  // Undo asks GitHub for the revert PR, reopens the issue and holds it. It refuses a PR that did not merge.
+  await withDir(async dir => {
+    const calls = [];
+    let merged = true;
+    const login = () => (...args) => {
+      calls.push(args.join(' '));
+      if (args[3]?.startsWith('query=mutation')) return JSON.stringify({ data: { revertPullRequest: { revertPullRequest: { number: 9 } } } });
+      return JSON.stringify({ data: { repository: { pullRequest: { id: 'PR_x', merged, closingIssuesReferences: { nodes: [{ number: 5, repository: { name: 'ValorantApp' } }] } } } } });
+    };
+    const m = makeDeps(makeWorld(), dir, { login });
+    assert.strictEqual((await w.undo('ValorantApp#8', m.deps)).ok, true);
+    assert.strictEqual(readState(dir).held['ValorantApp#5'], 'undone by #9');
+    assert.ok(calls.at(-1).includes('issues/5 -X PATCH -f state=open'));
+    merged = false;
+    const before = calls.length;
+    assert.strictEqual((await w.undo('ValorantApp#8', m.deps)).ok, false);
+    assert.strictEqual(calls.length, before + 1);
   });
 
   // A worker's shell cannot plant what Claude or git would run outside the sandbox.
