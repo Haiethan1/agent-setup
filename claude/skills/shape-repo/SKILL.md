@@ -26,6 +26,19 @@ Look in `AGENTS.md` (or `GEMINI.md`/`CLAUDE.md`), `REVIEW.md`, CI and the repo's
    it is not a fixable gap. A `404 Not Found` from the classic check (not `Branch not protected`) means you lack admin:
    report it as unknown.
 
+## For the unattended queue
+
+Only for a repo the owner wants in the queue (`queue add`). Also check:
+
+- A `develop` branch with `AGENTS.md`, `REVIEW.md` and CI workflows that run on it.
+- Labels `agent:ready`, `agent:developing`, `agent:reviewing`, `agent:waiting`, `needs-owner`, `bug`, `urgent`.
+- An open roadmap issue by the owner with a `## Releases` list.
+- Protected and high-impact paths, and the stacking and review rules, written in `AGENTS.md` or `REVIEW.md`.
+- In a fresh clone without any secrets, setup and the verify command pass.
+
+For an empty repo there is nothing to compare. Propose, in order: agree what v1.0 is and which tools; a minimal app
+or template; one real test and CI; `AGENTS.md` and `REVIEW.md`; `develop`; labels and the roadmap; then `queue add`.
+
 ## Steps
 
 1. Run the check: read the files, run nothing that changes state. List each missing or stale item with a one-line fix

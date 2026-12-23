@@ -1,5 +1,7 @@
 # Unattended Issue Queue
 
+The design it was built from is in [design.html](design.html) (dated; where they differ, this page and the code are right).
+
 A Node.js CLI (`claude/queue/queue.js`, linked into `~/.local/bin` by `install.sh`) that plans approved GitHub issues, launches sandboxed Claude workers, and performs the only allowed agent merge. Everything runs with a limited `gh` login. All results and reasons are appended as JSON lines to `~/.claude/queue/queue.log`.
 
 ## One-time setup
@@ -25,7 +27,7 @@ Workers run `claude/queue/preflight.sh` first. It checks that `~/.ssh` is unread
 If an issue's title or body changes after `agent:ready` was added, it is held until the owner removes and re-adds `agent:ready`.
 
 ### Roadmap issue format
-- Each repo has a hardcoded roadmap issue number in `REPOS` (`179` for `ValorantApp`, `1` for `party-games`).
+- Each repo has one roadmap issue number, in `REPOS` or `~/.claude/queue/repos.json` (`179` for `ValorantApp`, `1` for `party-games`).
 - The roadmap and active release issues must be written (and last edited, if edited) only by `Haiethan1`.
 - The roadmap must contain a `## Releases` heading with lines like `1. #123`. Any unreadable list-like line stops everything.
 - The first open issue listed is the active release; any earlier closed ones must have been closed by `Haiethan1`.
@@ -45,13 +47,22 @@ Every listed job must succeed in the newest `pull_request` run on the PR head:
 
 For `ship-issue` and `shape-repo`, repos are also expected to state commands, naming, merge policy, and hard stops in `AGENTS.md`, plus a `REVIEW.md` ending in `VERDICT: ok` or `VERDICT: changes needed`.
 
-## New repos
+## Adding a repo
 
-`queue add` does not exist yet. To add a repo, edit `REPOS` in `claude/queue/queue.js` (setting `port`, `roadmap`, `admin`, `results`, `jobs`, and `check`). Per-repo worker limits live in `REPO_CAP` in `claude/queue/workers.js` (currently `party-games: 1`).
+`queue add <path>` takes a checkout beside the other queue repos. It needs, on GitHub:
+
+- a `develop` branch with `AGENTS.md`, `REVIEW.md` and workflows
+- the labels `agent:ready`, `agent:developing`, `agent:reviewing`, `agent:waiting`, `needs-owner`, `bug` and `urgent`
+- your open roadmap issue with a `## Releases` list
+- access for the limited login: add the repo to its token first
+
+It says everything that is missing; the `shape-repo` skill proposes the fixes. An added repo runs one worker and `queue merge` refuses it, so you merge its PRs. To remove one, delete it from `~/.claude/queue/repos.json`. To give one agent merging, move it into `REPOS` in `claude/queue/queue.js` with `port`, `jobs` and `check`, and add both path files.
+
+An empty repo, in order: agree what v1.0 is and which tools; a minimal app with one real test and CI; `AGENTS.md` and `REVIEW.md`; `develop`; the labels and roadmap; then `queue add`.
 
 ## Broken develop
 
-develop is broken when a workflow's newest push run on it failed. The script reruns the failed jobs once first. While it is broken, that repo starts and merges nothing but fixes for bugs you labelled `bug` and `urgent`; a typed `queue start <repo>#<n>` still starts.
+develop is broken when a workflow's newest push run on it failed, timed out or was cancelled after a rerun. The script reruns the failed jobs once first. While it is broken, that repo starts and merges nothing but fixes for bugs you labelled `bug` and `urgent`; a typed `queue start <repo>#<n>` still starts.
 
 ## Morning summary
 
@@ -63,6 +74,7 @@ If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` a
 
 ## Commands
 
+- `queue add <path>` — add a repo, see above.
 - `queue status` — print which approved issues would run, in what order, and why the others would not; starts nothing.
 - `queue status --comment` — same as above, and update the `<!-- queue-status -->` comment on each active release issue.
 - `queue start` — close finished workers, then fill free worker slots once from the plan (respecting pause state, caps, and Claude usage).
@@ -91,7 +103,7 @@ If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` a
 The timer does nothing until you type `queue start` (with no issue), which arms it even if usage says to wait. From then until `queue stop` it closes finished workers, fills free slots, and watches the running ones:
 
 - **Network:** while GitHub can't be reached nothing starts. Once it answers three times 10 seconds apart, the queue carries on. A worker idle for two checks gets one message telling it to check what finished before repeating a push or PR; you hear about it if it stays idle for 30 minutes, or is waiting on a question.
-- **2 hours:** an issue's working time counts only while the timer sees its worker. At 2 hours the worker is asked to hand off and the issue is held. It is never killed for this.
+- **2 hours:** an issue's working time counts only while the timer sees its worker. At 2 hours the worker is asked to hand off, and the issue is held once it does. It is never killed for this.
 - **Sign-in:** if Claude is signed out, or GitHub refuses the worker token, nothing starts and you get one message.
 - **Restarts:** workers lost to a Mac restart or an outage are replaced without using up their two tries.
 - **Pause:** `queue pause` stops new workers; the timer keeps watching the running ones.
@@ -118,7 +130,7 @@ State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/set
 - **Worker folders:** a worker's shell cannot write its folder's `.claude`, replace the folder or its `.git` file, or redirect git's records, because Claude and git use those outside the sandbox. A folder that no longer matches is not reused. An issue that must change `.claude` ends as blocked.
 - **The sandbox is a list of denials:** anything not listed stays writable, including programs on your `PATH` such as Homebrew's.
 - **Sandboxing is best-effort:** Claude itself runs outside the sandbox so it can stay signed in via the keychain; only its shell commands and file tools are restricted. `worker-gate.js` blocks direct `queue`, review, label, and issue-edit `gh` calls in Bash, but a script file or `curl` can bypass it.
-- **Hardcoded config:** `OWNER`, `REPOS`, and `REPO_CAP` live in code; there is no `queue add`.
+- **Hardcoded config:** `OWNER` and the two merging repos live in code.
 - **No automatic merge:** neither `queue start` nor the timer runs `queue merge` when a PR opens.
 - **External disk:** the job reads the repos on the external volume through `node`'s macOS file access. A different `node` may need that access granted again; `tick.err` would show "Operation not permitted".
 - **Outages are not tested live:** the tests fake them. Turning Wi-Fi off for 1 and 15 minutes is part of the supervised trial (#13).

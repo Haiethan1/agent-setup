@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Issue queue workflow</title>
+<meta name="claude:search" content="A design page for an unattended issue queue: approved GitHub issues are picked up by workers, paced by Claude and Gemini usage, and merged only when fixed rules pass. Covers PR reviews, roadmap order, where sessions run, start and stop commands, usage limits, handoffs, stacked pull requests, what is script versus AI, and adding repos.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e1116);--ink:light-dark(#111,#f1f3f5);--soft:light-dark(#555,#b3bac3);--rule:light-dark(#d9d9d9,#343b45);--red:light-dark(#e6261f,#ff5a52);--blue:light-dark(#0a5cff,#6c9dff);--amber:#ffb400;--green:light-dark(#00a05a,#2cc983)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1000px;margin:auto;padding:clamp(28px,5vw,60px) max(5vw,16px)}
+h1{font-size:clamp(34px,6vw,50px);line-height:1.05;font-weight:800;margin:0 0 14px}
+h2{font-size:clamp(23px,3.4vw,30px);line-height:1.15;font-weight:800;margin:0 0 12px}
+h3{font-size:17px;margin:24px 0 6px}
+p,li{max-width:70ch}p{margin:0 0 14px}.lead{font-size:19px}
+section{border-top:6px solid var(--c,var(--ink));margin-top:52px;padding-top:20px}
+figure{margin:22px 0}figcaption{color:var(--soft);font-size:15px;margin-top:8px;max-width:70ch}
+.scroll{overflow-x:auto}svg{display:block;width:100%;height:auto}.wide{min-width:640px}
+svg text{fill:var(--ink);font:14px Figtree,system-ui,sans-serif}svg .b{font-weight:800;font-size:16px}
+.ln{fill:none;stroke-width:9;stroke-linecap:round;stroke-linejoin:round}.st{fill:var(--bg);stroke:var(--ink);stroke-width:4}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:28px}.two figure{margin:8px 0}
+table{border-collapse:collapse;width:100%;margin:14px 0}th,td{text-align:start;vertical-align:top;padding:10px 14px 10px 0;border-bottom:1px solid var(--rule)}
+pre{overflow-x:auto;border:1px solid var(--rule);padding:16px;font-size:14px;line-height:1.5}code{overflow-wrap:anywhere;font-size:.93em}pre code{overflow-wrap:normal}td:first-child code{white-space:nowrap}
+ol,ul{padding-left:22px}li{margin-bottom:8px}
+@media(max-width:600px){.stack thead{display:none}.stack tr{display:block;padding:10px 0;border-bottom:1px solid var(--rule)}.stack td{display:block;border:0;padding:2px 0}.stack td:first-child{font-weight:800}}
+</style></head><body><main>
+<h1>Issue queue workflow</h1>
+<p class="lead">You approve a list of issues. A script feeds them to workers, waits out usage limits, and merges only what fixed rules allow. Anything that needs you is set aside while the queue keeps moving.</p>
+<p>Status on December 22, 2026: updated with PR reviews. The merge-gate hook is in place; the rest isn't built yet. Build progress and bugs are tracked in <a href="https://github.com/Haiethan1/agent-setup/issues/2">agent-setup #2</a>.</p>
+
+<figure><div class="scroll"><svg class="wide" viewBox="0 0 760 410" role="img" aria-label="Approved issues enter the queue, pass a usage check, go to a worker, then reviews and the merge command. Merging unblocks the next issue. PRs that need the owner are parked.">
+<path class="ln" stroke="var(--amber)" d="M450 130C385 40 515 40 450 130"/>
+<path class="ln" stroke="var(--blue)" d="M70 130H670L712 172V278L670 320H430"/>
+<path class="ln" stroke="var(--green)" d="M430 320H260V130" stroke-dasharray="1 15"/>
+<path class="ln" stroke="var(--green)" d="M430 320H260"/>
+<path class="ln" stroke="var(--red)" d="M430 320L470 368H560"/>
+<g class="st"><circle cx="70" cy="130" r="11"/><circle cx="260" cy="130" r="11"/><circle cx="450" cy="130" r="11"/><circle cx="630" cy="130" r="11"/><circle cx="610" cy="320" r="11"/><circle cx="430" cy="320" r="11"/><circle cx="260" cy="320" r="11"/><circle cx="560" cy="368" r="11"/></g>
+<g text-anchor="middle"><text class="b" x="70" y="84">You approve</text><text x="70" y="104">agent:ready</text>
+<text class="b" x="260" y="84">Queue</text><text x="260" y="104">next issue in order</text>
+<text class="b" x="450" y="168">Usage check</text><text x="450" y="188">Claude and Gemini</text><text x="450" y="42">Too high: wait for the reset</text>
+<text class="b" x="630" y="84">Worker</text><text x="630" y="104">2 to start, 3 at most</text>
+<text class="b" x="610" y="278">Two reviews</text><text x="610" y="298">Claude and Gemini</text>
+<text class="b" x="430" y="278">Merge command</text><text x="430" y="298">six checks</text>
+<text class="b" x="260" y="354">develop</text></g>
+<text x="244" y="222" text-anchor="end">Issue closes,</text><text x="244" y="241" text-anchor="end">next one unblocks</text>
+<text class="b" x="582" y="366">Waits for you</text><text x="582" y="385">slot is freed</text>
+</svg></div><figcaption>The script decides what runs and when, without spending tokens. Claude and Gemini are only used inside a worker and its reviews.</figcaption></figure>
+
+
+<section style="--c:var(--blue)"><h2>The queue lives in GitHub</h2>
+<p>No issue is worked on without the <code>agent:ready</code> label. The issue must also be in the active release or be an urgent bug. Each release has its own roadmap, which sets the order. Your Mac stores only what GitHub doesn't know: which worker has which issue, why something is held, handoff notes and settings.</p>
+<table class="stack"><thead><tr><th>Kind of work</th><th>What you do</th><th>When it runs</th></tr></thead><tbody>
+<tr><td>Planned work, including bugs</td><td>Add it to a release's "Up next" and label it <code>agent:ready</code></td><td>In list order, when that release is active</td></tr>
+<tr><td>Urgent bug</td><td>Label it <code>bug</code>, <code>urgent</code> and <code>agent:ready</code></td><td>Next free worker</td></tr>
+<tr><td>Anything else</td><td>Create the issue</td><td>Not until you plan it into a release</td></tr></tbody></table>
+<p>You can change any of this while the queue runs, on GitHub or by asking a Claude session. To approve many issues at once, Gemini suggests a list and you confirm it.</p>
+<h3>One roadmap per release</h3>
+<p>ValorantApp #179 and party-games #1 become a short list of releases. Each release gets its own issue with a goal and an "Up next" list. The issue numbers here just show the format.</p>
+<div class="two"><pre><code>Main roadmap issue
+
+## Releases
+1. #301 v1.0
+2. #302 v1.1
+3. #303 v2.0</code></pre><pre><code>#302 Roadmap: v1.1
+Goal: one sentence
+
+## Up next
+1. #161
+2. #162</code></pre></div>
+<ul><li><strong>Real dependencies</strong> use GitHub's "blocked by" links. If the list and a link disagree, the link wins.</li>
+<li><strong>Umbrella issues</strong> never run directly. List the smaller issues inside them.</li>
+<li><strong>No checkboxes to maintain.</strong> The lists only set the order. Each issue carries its own status.</li></ul>
+<h3>Issue status</h3>
+<table class="stack"><thead><tr><th>Status</th><th>Shown on GitHub as</th><th>Set by</th></tr></thead><tbody>
+<tr><td>Ready</td><td><code>agent:ready</code></td><td>You, to approve it</td></tr>
+<tr><td>Developing</td><td><code>agent:developing</code></td><td>Script, when a worker starts</td></tr>
+<tr><td>Reviewing</td><td><code>agent:reviewing</code></td><td>Script, when the PR is open</td></tr>
+<tr><td>Waiting for you</td><td><code>agent:waiting</code></td><td>Script, when it needs your merge or a decision</td></tr>
+<tr><td>Merged</td><td>Closed as completed</td><td>GitHub or the script, after the merge</td></tr>
+<tr><td>Cancelled</td><td>Closed as not planned</td><td>You</td></tr></tbody></table>
+<ul><li>An issue has one status at a time. An issue with no status isn't approved.</li>
+<li>Only the script assigns work, so two workers can't get the same issue. A session you start yourself claims its issue with <code>queue take</code> first.</li>
+<li>If you cancel an issue, its worker stops and keeps the branch. Issues that depended on it are held until you decide what to do with them.</li></ul>
+<h3>Status on the roadmap</h3>
+<p>You never update this by hand. GitHub's lists show only an issue's title and whether it's open, so the script keeps one comment on each release's roadmap issue. This is example data:</p>
+<div class="scroll"><table class="wide"><thead><tr><th>#</th><th>Issue</th><th>Status</th><th>PR</th><th>Note</th></tr></thead><tbody>
+<tr><td>1</td><td>#161</td><td>Merged</td><td>#340</td><td></td></tr>
+<tr><td>2</td><td>#162</td><td>Waiting for you</td><td>#342</td><td>Protected file</td></tr>
+<tr><td>3</td><td>#163</td><td>Developing</td><td></td><td>Built on #342</td></tr>
+<tr><td>4</td><td>#164</td><td>Ready</td><td></td><td>Blocked by #163</td></tr>
+<tr><td>5</td><td>#127</td><td>Not approved</td><td></td><td>Needs <code>agent:ready</code></td></tr></tbody></table></div>
+<ul><li><strong>It follows your changes.</strong> Reorder the list, add a label or close an issue, and the table catches up at the script's next check.</li>
+<li><strong>You edit the list, and the script edits only its comment,</strong> so neither overwrites the other. A link at the top of the roadmap opens the comment.</li>
+<li><strong>After the trial, the main roadmap gets a smaller version,</strong> with one line per release: active, planned or released, and how many issues are done.</li>
+<li><strong>It updates only while the script runs.</strong> The comment shows when it was last updated, and <code>queue status</code> gives a fresh view.</li>
+<li><strong>If you change a status label while a worker is running,</strong> the script holds that issue and messages you.</li></ul>
+<h3>Who can approve work</h3>
+<p>Both repos are public, so the script accepts only labels added by your account. Workers use your account too, so a separate check blocks them from changing status labels, adding <code>urgent</code>, or editing or closing a roadmap. Bugs they find become unapproved issues in your morning summary. If an issue's text changes after you approve it, the script holds it until you look.</p>
+<ul><li><strong>Workers get only</strong> the approved issue text and your own comments. They're told to ignore everyone else's.</li>
+<li><strong>The morning summary lists every new approval,</strong> so you'd notice one you didn't make.</li></ul></section>
+
+<section style="--c:var(--blue)"><h2>What runs next</h2>
+<figure><div class="scroll"><svg class="wide" viewBox="0 0 760 190" role="img" aria-label="Version 1.0 is active. Urgent bugs join it directly. When you close the 1.0 roadmap, 1.1 becomes active, then 2.0."><path class="ln" stroke="var(--red)" d="M80 155H190L250 85"/><path class="ln" stroke="var(--blue)" d="M80 85H370"/><path class="ln" stroke="var(--green)" d="M370 85H680"/><g class="st"><circle cx="80" cy="85" r="11"/><circle cx="250" cy="85" r="11"/><circle cx="370" cy="85" r="11"/><circle cx="525" cy="85" r="11"/><circle cx="680" cy="85" r="11"/><circle cx="80" cy="155" r="11"/></g><g text-anchor="middle"><text class="b" x="80" y="45">v1.0</text><text x="80" y="64">active</text><text class="b" x="370" y="45">You release</text><text x="370" y="64">and close v1.0</text><text class="b" x="525" y="45">v1.1</text><text x="525" y="64">becomes active</text><text class="b" x="680" y="45">v2.0</text><text x="680" y="64">planned</text></g><text class="b" x="250" y="143">Urgent bug</text><text x="250" y="162">takes the next free worker</text></svg></div><figcaption>Each repo has one active release: the first open one in its list. You can plan later ones at any time without them running.</figcaption></figure>
+<ol><li>Skip anything blocked, held or taken by you. If the blocker is a PR that only waits for your merge, stack on it instead.</li>
+<li>Start urgent bugs.</li>
+<li>Finish handed-off issues.</li>
+<li>Alternate between repos, taking the next issue in each active release's "Up next".</li></ol>
+<p>Low usage can hold an issue and let the next one go first. <code>queue status</code> shows the coming order and why anything is held.</p>
+<h3>Moving to the next release</h3>
+<ul><li><strong>When "Up next" is finished,</strong> you get a message that the release is ready for your testing. Releasing to <code>main</code> stays yours.</li>
+<li><strong>The next release waits</strong> until you close the current roadmap issue. Both use <code>develop</code>, so starting early would mix v1.1 work into v1.0.</li>
+<li><strong>Nothing changes in the script.</strong> It rereads the release list, so closing v1.0 makes v1.1 active. To switch early, reorder the list. Running issues finish first.</li>
+<li><strong>Unfinished issues</strong> move to a later release or back to the backlog. You decide which.</li>
+<li><strong>The backlog</strong> is every open issue that isn't in a release. To plan one, Gemini suggests issues and an order from it, Claude checks them, and you approve.</li></ul></section>
+
+<section style="--c:var(--green)"><h2>Where everything runs</h2>
+<figure><div class="scroll"><svg class="wide" viewBox="0 0 760 225" role="img" aria-label="You control the script with queue commands and message Claude workers through Remote Control or Herdr. The script starts Claude workers, and each worker calls Gemini."><path class="ln" stroke="var(--amber)" d="M380 45H150L110 85V150"/><path class="ln" stroke="var(--red)" d="M380 45V150"/><path class="ln" stroke="var(--blue)" d="M110 150H380"/><path class="ln" stroke="var(--green)" d="M380 150H650"/><g class="st"><circle cx="380" cy="45" r="11"/><circle cx="110" cy="150" r="11"/><circle cx="380" cy="150" r="11"/><circle cx="650" cy="150" r="11"/></g><text class="b" x="402" y="50">You</text><text x="265" y="30" text-anchor="middle">queue commands</text><text x="398" y="102">Remote Control or Herdr</text><g text-anchor="middle"><text class="b" x="110" y="188">Queue script</text><text x="110" y="207">one Herdr terminal</text><text class="b" x="380" y="188">Claude workers</text><text x="380" y="207">one session per issue</text><text class="b" x="650" y="188">Gemini</text><text x="650" y="207">called by each worker</text></g></svg></div><figcaption>Claude still runs each issue from start to finish. The script only decides which issues start, pause and resume.</figcaption></figure>
+<p>Everything runs on your Mac mini, so it has to stay awake. Each issue gets a <strong>new</strong> Claude session. The script:</p>
+<ol><li>makes a separate copy of the repo (a git worktree) with its own branch</li>
+<li>opens a Herdr terminal in that folder, so Claude loads that repo's instructions, and gives it a tab in that repo's Herdr space</li>
+<li>starts Claude with Remote Control on, named like <code>ValorantApp #123</code>, and gives it the issue</li>
+<li>closes the session when the PR is merged or waiting for you, and removes the copy only after the PR is merged or closed and everything is pushed</li></ol>
+<h3>Never two workers on one issue</h3>
+<ul><li>Only one copy of the script can run. Before starting a worker, it checks which ones are still open.</li>
+<li>Workers keep running if the script crashes, and the script finds them again when it restarts.</li>
+<li>A replacement starts only after the old session has closed. Claude Code's automatic continue after a reset is turned off for workers, so an old one can't wake up later.</li>
+<li>If an issue fails to start or crashes twice, it's held and you get a message.</li></ul>
+<h3>Workers use a limited GitHub login</h3>
+<table class="stack"><thead><tr><th>Who</th><th>Settings folder</th><th>What it can do</th></tr></thead><tbody>
+<tr><td>You, your own sessions and the queue script</td><td><code>~/.config/gh</code></td><td>Everything your account can</td></tr>
+<tr><td>Workers and their Gemini sessions</td><td><code>~/.config/gh-worker</code></td><td>Push branches, work with PRs and issues, and read CI, only in queued repos</td></tr></tbody></table>
+<p>It's still your account, with a token that can't change rulesets, repo settings, secrets or CI workflow files. Issues that need workflow changes wait for you. Workers run the same <code>gh</code> commands as today. The script sets the folder, sends <code>git push</code> through the same token instead of your SSH key, and our Gemini scripts pass it along.</p>
+<p><strong>Limit:</strong> GitHub can't allow pushing but block merging, or allow only some labels. A worker that went looking could also find your normal login on this Mac. This prevents mistakes, not a deliberate workaround.</p>
+<h3>Permission prompts</h3>
+<p>Workers run in Claude's auto mode, where a safety check reviews actions instead of asking you. After repeated blocks it can still stop and ask. The script then messages you and lets other issues continue. Gemini runs without prompts, so the limited login matters most there.</p>
+<p>For a crucial project, you can switch one repo to <code>skip</code>, which starts its workers with <code>--dangerously-skip-permissions</code>. It applies to workers started after the change and stays on until you switch it back. <code>queue status</code> shows any repo using it. Hooks, the limited login and every <code>queue merge</code> check still apply. Workers aren't allowed to change this setting.</p>
+<p>Workers run directly on your Mac for now. Running them in a sandbox or container is a later project, tracked in <a href="https://github.com/Haiethan1/agent-setup/issues/1">agent-setup #1</a>.</p>
+<h3>Watching from anywhere</h3>
+<table class="stack"><thead><tr><th>Where</th><th>What you see</th></tr></thead><tbody>
+<tr><td>Herdr on the Mac mini</td><td>A space per repo and a tab per issue</td></tr>
+<tr><td>Herdr on Windows, over SSH</td><td>The same spaces, tabs and live terminals</td></tr>
+<tr><td>Claude on your phone</td><td>The same Claude conversations, through Remote Control</td></tr></tbody></table>
+<p>You can type from any of them, and no Herdr window has to be open. Each window keeps its own focus and zoom. A terminal has one size, so it may reflow when you switch computers. This follows the Herdr and Claude docs, and the supervised trial will confirm it.</p>
+<p><strong>After a restart,</strong> Herdr brings the tabs back as plain shells, so the script has to start the workers again.</p>
+<h3>Stepping in</h3>
+<ul><li><strong>Claude:</strong> type to it from Remote Control or its Herdr terminal. It takes your message into account and keeps going.</li>
+<li><strong>Gemini:</strong> ask its Claude worker to stop or redirect it. Workers start Gemini the way you do today, so its work should still show in Remote Control.</li>
+<li><strong>Taking over:</strong> run <code>queue take ValorantApp#123</code>, or tell the worker. The script leaves that issue alone until you give it back.</li></ul></section>
+
+<section style="--c:var(--amber)"><h2>Start, pause and stop</h2>
+<table class="stack"><thead><tr><th>Command</th><th>What happens</th><th>Use it when</th></tr></thead><tbody>
+<tr><td><code>queue start</code></td><td>Starts, or continues where it left off</td><td>You're heading out</td></tr>
+<tr><td><code>queue pause</code></td><td>Nothing new starts. Running issues finish, including review and any allowed merge</td><td>You'll want Claude soon</td></tr>
+<tr><td><code>queue stop</code></td><td>Workers save, push, write a note and close. Nothing else merges</td><td>You want your usage back now</td></tr></tbody></table>
+<ul><li>Run these in a terminal, or tell any Claude session, including from your phone.</li>
+<li>A pause or stop lasts until you run <code>start</code>, even through a usage reset. The morning summary reminds you.</li>
+<li><code>queue pause party-games</code> pauses one repo and leaves the other running.</li>
+<li>You can also work alongside the queue. Your usage counts towards the same limits, so the script starts less as you use more. <code>queue set max_workers 1</code> leaves you more room.</li>
+<li>If a worker doesn't respond to <code>stop</code>, you get a message. The script doesn't kill it.</li></ul></section>
+
+<section style="--c:var(--blue)"><h2>How many workers</h2>
+<p><strong>Start with 2 and allow up to 3.</strong> Claude usage is the bottleneck. One worker running nonstop would reach the 80% stop in about 3 to 4 hours, two in about 2, and three in just over 1. More workers reach the limit sooner but don't get more done per window. The second is useful when the first is stuck or waiting.</p>
+<table class="stack"><thead><tr><th>Limit</th><th>Measured</th><th>What it allows</th></tr></thead><tbody>
+<tr><td>Claude, 5-hour</td><td>Roughly 5–7% per issue</td><td>11–16 issues per window</td></tr>
+<tr><td>Claude, weekly</td><td>Roughly 0.7–0.9% per issue</td><td>At most 100–125 issues at the 90% stop</td></tr>
+<tr><td>Time per issue</td><td>Usually about 10 minutes to an open PR</td><td>About 4 an hour per worker, assuming 15 minutes with the merge</td></tr>
+<tr><td>Mac mini</td><td>Quick checks take 15–17 seconds alone, 17–21 with three at once</td><td>3 is comfortable. Four checks at once started using swap</td></tr>
+<tr><td>party-games browser tests</td><td>Fixed ports</td><td>One run at a time</td></tr>
+<tr><td>GitHub CI</td><td>No queueing, 1–3 minutes</td><td>Not a limit</td></tr></tbody></table>
+<ul><li><strong>Faster:</strong> small independent issues, work in both repos, and more of it done by Gemini.</li>
+<li><strong>Slower:</strong> dependent issues, PRs waiting for you, workers editing the same files, and your own Claude use.</li>
+<li><strong>Go up to 3</strong> if windows end with usage left while approved issues are waiting.</li>
+<li><strong>Drop to 1</strong> when you need Claude yourself, or if PRs keep conflicting.</li></ul>
+<p><strong>PRs waiting for you will often be the real limit.</strong> Of the last 60 PRs merged into <code>develop</code>, 39 in ValorantApp and 16 in party-games had the label that leaves the merge to you. Stacking helps, but only up to three PRs deep.</p>
+<p>The usage figures are estimates from mostly small issues on December 20 and 21. Larger roadmap issues will cost more. The script records time and usage per issue, so you can adjust this from real data.</p></section>
+<section style="--c:var(--amber)"><h2>Usage limits steer the queue</h2>
+<h3>Claude</h3>
+<table class="stack"><thead><tr><th>Limit</th><th>Default</th><th>What happens</th></tr></thead><tbody>
+<tr><td>Weekly</td><td>Stop at 90% used</td><td>No new issues, so 10% stays yours. You can override this for one week.</td></tr>
+<tr><td>5-hour</td><td>Stay under 80%</td><td>Counts about 7% for each running worker. New issues wait for the reset. Then one worker starts first, and the rest wait for its fresh usage reading.</td></tr>
+<tr><td>Close to a limit mid-issue</td><td>Hand off at 90% of 5 hours, or 97% of the week</td><td>Workers save their progress and close. See the handoff section below.</td></tr></tbody></table>
+<p><strong>Nothing starts or resumes at or above a handoff level,</strong> even if the weekly stop is set higher. Otherwise a new worker would hand off straight away, over and over.</p>
+<p><strong>This week:</strong> set the stop to 100%, which in practice means 97%. Usage was 26% this morning, and the week resets on December 25 at 8:00 am ET. Last night's rates suggest that using the rest takes five or six full 5-hour windows. At 97%, workers hand off and you get a message to use your free reset. Then <code>queue start</code> continues the work.</p>
+<h3>When Gemini runs low</h3>
+<figure><div class="scroll"><svg class="wide" viewBox="0 0 760 280" role="img" aria-label="When Gemini is under 30 percent, high priority and mixed issues continue on Claude, while issues suited to Gemini are held until it resets.">
+<path class="ln" stroke="var(--blue)" d="M80 140L160 50H490M80 140H490"/><path class="ln" stroke="var(--amber)" d="M80 140L160 230H490"/>
+<g class="st"><circle cx="80" cy="140" r="11"/><circle cx="490" cy="50" r="11"/><circle cx="490" cy="140" r="11"/><circle cx="490" cy="230" r="11"/></g>
+<text class="b" x="20" y="180">Gemini</text><text x="20" y="199">under 30%</text>
+<text class="b" x="190" y="34">High priority</text><text class="b" x="190" y="124">Mixed work</text><text class="b" x="190" y="214">Best done by Gemini</text>
+<text class="b" x="514" y="47">Claude does it</text><text x="514" y="66">always</text>
+<text class="b" x="514" y="137">Claude does it</text><text x="514" y="156">unless Gemini is back in an hour</text>
+<text class="b" x="514" y="227">Hold it</text><text x="514" y="246">and start a different issue</text>
+</svg></div><figcaption>The last 30% is kept for running workers and reviews. Unlabelled issues count as mixed.</figcaption></figure>
+<ul><li><strong>Claude is close to its weekly stop:</strong> only start issues best done by Gemini, since they cost Claude least.</li>
+<li><strong>You're using up the Claude week:</strong> held issues go to Claude too.</li>
+<li><strong>Gemini is completely out:</strong> normal PRs need only a Claude review. High-impact PRs wait for Gemini. See the review rules below.</li></ul></section>
+<section style="--c:var(--amber)"><h2>Workers hand off before a limit</h2>
+<p>A worker shouldn't get stuck halfway. The script watches usage and tells workers to hand off while they still have room to do it properly.</p>
+<figure><div class="scroll"><svg class="wide" viewBox="0 0 760 190" role="img" aria-label="A worker nearing a limit saves its progress and closes. After the reset, a new worker continues from the saved branch and note."><path class="ln" stroke="var(--blue)" d="M70 100H250"/><path class="ln" stroke="var(--amber)" d="M250 100H480"/><path class="ln" stroke="var(--green)" d="M480 100H680"/><g class="st"><circle cx="70" cy="100" r="11"/><circle cx="250" cy="100" r="11"/><circle cx="480" cy="100" r="11"/><circle cx="680" cy="100" r="11"/></g><g text-anchor="middle"><text class="b" x="70" y="58">Working</text><text x="70" y="77">on an issue</text><text class="b" x="250" y="58">Hand off</text><text x="250" y="77">usage near the limit</text><text x="250" y="136">commit, push, write a note,</text><text x="250" y="155">then close the worker</text><text class="b" x="480" y="58">Reset</text><text x="480" y="77">script waits, no tokens</text><text class="b" x="680" y="58">Continue</text><text x="680" y="77">a new worker</text><text x="680" y="136">reads the note,</text><text x="680" y="155">same branch</text></g></svg></div><figcaption>A new worker also costs less than reopening a long session, because it starts from a short note.</figcaption></figure>
+<ul><li><strong>The note says</strong> what's done, what's left, the next step, test results, and anything already tried. It stays on your Mac, because both repos are public.</li>
+<li><strong>When Gemini runs low,</strong> the worker saves Gemini's progress first. Then the rules above decide whether Claude continues or the issue is handed off.</li>
+<li><strong>If a limit hits without warning, or a worker crashes,</strong> the script closes the old session and starts a new worker when usage allows. It continues in the same folder, so work that wasn't pushed is still there.</li></ul>
+<h3>Messages to you</h3>
+<p>A Discord webhook reaches your phone, with a Mac notification as backup. You hear about a handoff, a PR that needs you, a stuck worker, a broken <code>develop</code>, a release ready to test, an empty queue, or the weekly limit, plus one summary each morning. Messages contain only the repo, issue number and status. The webhook address is a secret, so it stays out of every repo.</p></section>
+<section style="--c:var(--red)"><h2>Only your own PRs can merge</h2>
+<p>One command, <code>queue merge</code>, does every merge that isn't yours. The script runs it when a worker's PR is ready, and your own Claude sessions use it too. It locks the repo, checks all six rules, merges only the exact commit it checked, then unlocks.</p>
+<ol><li><strong>It's yours.</strong> Your account opened it, the branch isn't from a fork, and only your account has pushed to it. One party-games collaborator can push to your branches, so being in the repo isn't enough. <em>New</em></li>
+<li><strong>It targets <code>develop</code>.</strong> Never <code>main</code>, and never another PR's branch. <em>New</em></li>
+<li><strong>Every CI check is green.</strong> In ValorantApp, the test guard must have no findings and the replay must be identical or not needed. CI stays green either way, so the command reads both results. <em>New</em></li>
+<li><strong>The required reviews say ok</strong> for that exact commit. In ValorantApp they must also say <code>MERGE: claude</code>. <em>Partly works today</em></li>
+<li><strong>Nothing marks it as yours to merge:</strong> no owner label and no protected file. It looks at the changed files itself, so removing a label doesn't help. <em>New</em></li>
+<li><strong>It works with the latest <code>develop</code>.</strong> The two are combined in a temporary copy and must pass the repo's quick check. <em>New</em></li></ol>
+<p>PRs merge one at a time in each repo, so the sixth check always sees the previous merge. It adds about 20 to 35 seconds, and runs the PR's code with the limited login. On December 22, two ValorantApp PRs that each passed alone broke <code>develop</code> once both were merged. This check would have caught that. If the PR conflicts with <code>develop</code>, a worker updates it and it gets reviewed again.</p>
+<p>In party-games, the merge then uses <code>--admin</code> to skip the missing approval. GitHub still enforces the required checks on <code>develop</code>, even with that flag. ValorantApp needs no bypass.</p>
+<h3>Which reviews are required</h3>
+<table class="stack"><thead><tr><th>Situation</th><th>Reviews</th></tr></thead><tbody>
+<tr><td>Gemini available</td><td>Claude and Gemini</td></tr>
+<tr><td>Gemini out, normal issue</td><td>One fresh Claude review, never from the session that wrote the code</td></tr>
+<tr><td>Gemini out, high-impact issue</td><td>Wait for Gemini, then both</td></tr></tbody></table>
+<p><strong>High impact</strong> means you labelled it <code>high-impact</code>, or it touches logins, secrets, stored data or releases. Each repo lists those files, so the command can check. The script decides whether Gemini is out, not the worker.</p>
+<h3>If <code>develop</code> breaks</h3>
+<p>That repo stops starting and merging work, and you get a message. Only a fix you've approved as an urgent bug can run and merge. The other repo keeps going.</p>
+<h3>Backup protection</h3>
+<ul><li><strong>The current hook becomes a guard.</strong> It blocks Claude from running <code>gh pr merge</code> or pushing to <code>main</code>, and points to <code>queue merge</code>. If the hook is missing or crashes, Claude's command is blocked too.</li>
+<li><strong>ValorantApp's <code>main</code> stops accepting direct pushes.</strong> Your admin bypass is limited to PRs, as in party-games. You change this on GitHub.</li></ul>
+<p><strong>Limit:</strong> the hook can miss an unusual command and doesn't cover Gemini. ValorantApp's <code>develop</code> needs no approval on GitHub, so a merge there could still skip these checks. If a PR that wasn't waiting for you is merged without <code>queue merge</code>, the script messages you.</p></section>
+<section style="--c:var(--red)"><h2>PR reviews</h2>
+<p>A review starts only when you ask for it on your Mac. Nothing on GitHub can start one.</p>
+<pre><code>queue review ValorantApp#123</code></pre>
+<p>It records the PR's head commit at that moment and reviews exactly that commit. After a new push, ask again.</p>
+<p><strong>From your phone:</strong> each repo keeps a <code>claude remote-control</code> server running in its Herdr space. In the Claude app, open the Code tab, pick your Mac and the repo's folder, and say "review #123". That session only passes the repo and number on. The review opens in its own Herdr tab with Remote Control, named like <code>Review ValorantApp #123</code>, where you can follow it and approve the draft. The server has to be restarted after a long network drop or a Mac restart, so that's automated.</p>
+<p>The PR must involve you: you opened it, you're assigned to it, or you were asked to review it, even if you already have. Otherwise you're told why it was refused. The <code>agent:review</code> label only shows that a review is queued. Adding it yourself does nothing.</p>
+<table class="stack"><thead><tr><th>Whose PR</th><th>What happens</th></tr></thead><tbody>
+<tr><td>Yours: it passes check 1 of <code>queue merge</code>, so only your account has pushed to it</td><td>Both reviews, posted on the PR. It reports findings and doesn't change the code.</td></tr>
+<tr><td>Anyone else's, including your PR that someone else pushed to</td><td>Both reviews, combined into one draft. Nothing is posted until you approve the text.</td></tr></tbody></table>
+<ul><li><strong>It starts right away,</strong> even if the queue is paused, unless usage is at a handoff level. Reviews count towards the same limits, and the same rules apply when Gemini is out.</li>
+<li><strong>PRs the queue builds are reviewed as part of the work,</strong> so you don't ask for those.</li>
+<li><strong>Drafts:</strong> <code>queue drafts</code> shows them, and <code>queue post ValorantApp#123</code> posts exactly the saved text. A draft for an older commit isn't posted.</li></ul>
+<h3>Someone else's PR is untrusted</h3>
+<p>It could run code on your Mac, or carry text written to steer the reviewer. So the script fetches the diff for the recorded commit and the PR text, and hands them over as files. <code>REVIEW.md</code> and <code>AGENTS.md</code> come from <code>develop</code>, never from a branch the author chose. The reviewers, and whatever combines their results, can't run commands, use the network or get a GitHub login. The PR's code is never checked out or run. CI does the testing.</p>
+<p><strong>Not ready yet:</strong> today's Gemini read mode can run any command, and today's Claude reviewer is read-only only because it's told to be. Claude Code has a restricted mode for this. Gemini's equivalent still needs testing, and until it passes, other people's PRs get the Claude review only.</p></section>
+<section style="--c:var(--green)"><h2>Stacked PRs keep dependent work moving</h2>
+<p>If PR A has passed everything and only waits for your merge, a worker builds B on top of it. That includes A waiting because it touches protected files.</p>
+<div class="two">
+<figure><svg viewBox="0 0 360 230" role="img" aria-label="PR B branches from PR A, which branches from develop"><path class="ln" stroke="var(--green)" d="M20 195H340"/><path class="ln" stroke="var(--blue)" d="M50 195L95 130H180"/><path class="ln" stroke="var(--red)" d="M120 130L165 62H240"/><g class="st"><circle cx="180" cy="130" r="10"/><circle cx="240" cy="62" r="10"/></g><text class="b" x="200" y="128">PR A</text><text x="200" y="147">waits for your merge</text><text class="b" x="258" y="60">PR B</text><text x="258" y="79">targets A</text><text x="20" y="222">develop</text></svg><figcaption><strong>While A waits:</strong> B is built and tested but can't merge.</figcaption></figure>
+<figure><svg viewBox="0 0 360 230" role="img" aria-label="After PR A merges, PR B targets develop and is checked again"><path class="ln" stroke="var(--blue)" d="M50 195L90 130H125L165 195"/><path class="ln" stroke="var(--green)" d="M20 195H340"/><path class="ln" stroke="var(--red)" d="M165 195L205 90H230"/><g class="st"><circle cx="165" cy="195" r="10"/><circle cx="230" cy="90" r="10"/></g><text x="66" y="112">A merged</text><text class="b" x="248" y="78">PR B</text><text x="248" y="97">targets</text><text x="248" y="115">develop</text><text x="20" y="222">develop</text></svg><figcaption><strong>After A merges:</strong> a worker updates B, which gets full checks and new reviews.</figcaption></figure></div>
+<p>The update matters because some checks only run on PRs into <code>develop</code>. In party-games, the protected-file check also doesn't rerun when only the target changes.</p>
+<h3>Don't stack when</h3>
+<ul><li>A still needs a decision, has failing checks or may change in review.</li><li>A came from another contributor.</li><li>The stack has reached its limit. The default is three PRs, and you can change it.</li></ul>
+<p>In those cases B waits and the worker takes an independent issue. If you ask for changes on A, B is parked until A is settled.</p></section>
+<section><h2>What's script and what's AI</h2>
+<p>The script decides when work runs, and AI does the work. Anything where a mistake is costly should be decided by code.</p>
+<table class="stack"><thead><tr><th>Step</th><th>Script or fixed check</th><th>AI judgment</th></tr></thead><tbody>
+<tr><td>Choosing issues</td><td>Labels, roadmap order, blockers, turns</td><td>Suggests labels, order and links for you to approve</td></tr>
+<tr><td>Usage limits</td><td>All of it</td><td>None</td></tr>
+<tr><td>Claude or Gemini</td><td>Applies your low-Gemini rules</td><td>Suggests each issue's type. Claude decides what to delegate</td></tr>
+<tr><td>Doing the issue</td><td>Starts the worker. Tests and CI pass or fail</td><td>Plans, writes and fixes the code</td></tr>
+<tr><td>Reviews</td><td>Decides which are required, and checks they say ok for the exact commit</td><td>Decides whether the code is ok</td></tr>
+<tr><td>Merging</td><td><code>queue merge</code> checks everything and merges</td><td>None</td></tr>
+<tr><td>Handoff</td><td>Triggers it, then checks the branch is pushed and the note exists</td><td>Writes the note</td></tr>
+<tr><td>Commands and messages</td><td>All of it</td><td>None, unless you ask Claude to run a command</td></tr></tbody></table>
+<p><strong>What can still go wrong:</strong> if the tests and the reviewers miss a bug, it still gets merged. Areas with weak tests belong on the protected list. Skills are instructions a worker could skip, so the script checks results instead of trusting reports.</p></section>
+
+<section><h2>Settings you can change</h2>
+<p>One user-level file covers every repo. The names below are a sketch.</p>
+<pre><code>{
+  "repos": {
+    "ValorantApp": { "roadmap": 179 },
+    "party-games": { "roadmap": 1 }
+  },
+  "max_workers": 2,   // 3 at most
+  "permissions": "auto",   // or "skip", for all repos or just one
+  "claude": { "weekly_stop": 90, "five_hour_stop": 80 },
+  "gemini": {
+    "low_below": 30,
+    "when_low": { "high_priority": "claude", "mixed": "claude", "gemini_best": "hold" }
+  },
+  "max_stack": 3,
+  "handoff_at": { "five_hour": 90, "weekly": 97 },
+  "notify": ["discord", "mac"]
+}
+
+queue set weekly_stop 100 --until-reset   # this week
+queue set party-games permissions skip    # a crucial project
+queue set party-games permissions auto    # back to normal
+queue add ~/path/to/repo                  # later
+queue take ValorantApp#123                # you do this one
+queue merge ValorantApp#123               # a PR number, runs all six checks
+queue review ValorantApp#123              # review a PR at its current commit
+queue drafts                              # reviews waiting for your approval
+queue post ValorantApp#123                # post an approved review
+queue undo ValorantApp#123                # reverse a merged PR
+queue retry ValorantApp#123               # try a held issue again
+queue logs ValorantApp#123                # what happened, and why
+queue stats                               # results and usage
+queue set my-new-app max_workers 1        # one worker in this repo
+queue start | pause | stop | status</code></pre>
+<p><code>start</code> also discards older usage readings. The current reader keeps the highest number it has seen for a window, so it could still show 100% after a manual reset.</p></section>
+<section style="--c:var(--green)"><h2>Seeing the queue</h2>
+<p>A Queue section in your existing Agent Board, inside Herdr, comes after the first supervised trial. It shows what's queued, running and held, PRs waiting for you, and current settings. It can also start, pause and stop the queue, and change the number of workers and the weekly stop.</p>
+<p>It uses the same state and commands as the script, so the queue works with the board closed. On your phone, use Discord messages or ask a remote Claude session for <code>queue status</code>.</p></section>
+
+<section style="--c:var(--green)"><h2>Logs and numbers</h2>
+<p>Everything is saved on your Mac, outside the repos, and never sent to Gemini or GitHub.</p>
+<table class="stack"><thead><tr><th>What</th><th>Use it to see</th></tr></thead><tbody>
+<tr><td>Queue log</td><td>Every decision and why: started, held, handed off, merged or refused.</td></tr>
+<tr><td>Issue history</td><td>Each attempt's times, usage, review results, PR and handoff note, plus a link to the full Claude conversation.</td></tr>
+<tr><td><code>queue stats</code></td><td>Issues finished, time per issue, Claude and Gemini use, failures, review rounds, and time lost to limits or the network.</td></tr></tbody></table>
+<p><code>queue logs ValorantApp#123</code> shows one issue's history. The morning summary has the main numbers. Logs are kept for 90 days. Charts can come later in Agent Board if you want them.</p></section>
+
+<section style="--c:var(--amber)"><h2>When something unexpected happens</h2>
+<table class="stack"><thead><tr><th>Case</th><th>What happens</th></tr></thead><tbody>
+<tr><td>The issue is unclear</td><td>The worker writes its question on the issue instead of guessing. The issue becomes <code>agent:waiting</code> and you get a message. Answer in a comment, then set <code>agent:ready</code> again.</td></tr>
+<tr><td>A worker runs too long without crashing</td><td>After 2 hours on one issue, it saves its work and the issue is held. Issues usually take about 10 minutes to reach a PR.</td></tr>
+<tr><td>A merged change turns out to be bad</td><td><code>queue undo</code> with the PR number opens a PR that reverses it and reopens the issue. That PR goes through the normal checks. Later work built on it is held.</td></tr>
+<tr><td>A login expires</td><td>Nothing new starts, and the script keeps checking until it works again. You get a message.</td></tr>
+<tr><td>A CI check fails at random</td><td>The script reruns it once. A second failure goes to the worker as a real problem.</td></tr>
+<tr><td>The work needs a real secret or live service</td><td>The worker stops and the issue waits for you. Workers never get your <code>.env</code> files.</td></tr></tbody></table>
+<h3>Recovering one issue</h3>
+<p>A failed issue keeps its branch, folder and history. The script tries once more by itself, then holds it and tells you why. You can then:</p>
+<ul><li><strong>Continue:</strong> <code>queue retry ValorantApp#123</code> picks up from the saved work.</li>
+<li><strong>Start over:</strong> add <code>--fresh</code>. The old branch is kept under another name.</li>
+<li><strong>Do it yourself:</strong> <code>queue take ValorantApp#123</code>.</li></ul>
+<h3>Recovering the whole queue</h3>
+<table class="stack"><thead><tr><th>Failure</th><th>Recovery</th></tr></thead><tbody>
+<tr><td>The script crashes</td><td>macOS starts it again. It finds the workers still running and carries on.</td></tr>
+<tr><td>Three different issues fail in a row</td><td>The whole queue pauses and messages you, because the cause is probably shared. This stops it wasting usage all night.</td></tr>
+<tr><td>The script's saved state is lost or damaged</td><td>It rebuilds what it can from GitHub, the branches and open sessions. Anything unclear is held.</td></tr>
+<tr><td>The Mac restarts</td><td>After you unlock it, the script starts and replaces the workers from their saved folders.</td></tr>
+<tr><td>The Mac loses power or freezes</td><td>It can't message you, so a missing morning summary is the sign. FileVault is on, so someone has to unlock the Mac before work continues.</td></tr></tbody></table>
+<h3>When the network is slow or drops</h3>
+<p>The Mac mini is on unreliable Wi-Fi, so the script treats outages as normal.</p>
+<ul><li><strong>Short drops:</strong> Claude Code retries most failed requests by itself.</li>
+<li><strong>Longer drops:</strong> a worker can stop partway and sit idle. The script starts nothing new, waits for a steady connection, then tells that same worker to check what finished and continue.</li>
+<li><strong>Not counted against the issue:</strong> outage time doesn't use up the 2 hours, and a network failure isn't one of the two crashes.</li>
+<li><strong>Nothing happens twice:</strong> if a push, PR or merge gets no answer, the script or worker checks GitHub before trying again.</li>
+<li><strong>Unknown means wait:</strong> if the script can't read usage, labels or CI, it doesn't start or merge anything.</li>
+<li><strong>Messages:</strong> they're saved and sent once the connection is back.</li></ul>
+<p>Ethernet is recommended for overnight runs, but not required.</p></section>
+
+<section style="--c:var(--blue)"><h2>Adding more repos</h2>
+<p>The script holds no repo-specific rules. Each repo describes itself, so adding one should never mean editing the script.</p>
+<p>The full instructions will live in one guide in agent-setup, and <code>shape-repo</code> will follow it, so you don't have to remember the steps.</p>
+<h3>A repo that already has code</h3>
+<ol><li><strong>Run <code>shape-repo</code>.</strong> It lists what's missing and fixes it through a normal PR once you agree. It also creates the labels and drafts the roadmap for your approval.</li>
+<li><strong>Add the repo to the limited GitHub token.</strong> Only you can do this, on GitHub's website.</li>
+<li><strong>Run <code>queue add</code></strong> with the repo's path. It refuses to continue if anything required is missing, and starts one test session to confirm no trust prompt gets in the way.</li>
+<li><strong>Approve issues</strong> with <code>agent:ready</code>.</li>
+<li><strong>Turn on merging later.</strong> The repo joins without merge rights: workers open reviewed PRs and you merge them until you trust the results.</li></ol>
+<table class="stack"><thead><tr><th>The repo needs</th><th>Why</th></tr></thead><tbody>
+<tr><td>Setup and check commands that work in a fresh copy</td><td>Every worker starts in a new copy without your ignored files, such as <code>.env</code>. Checks must pass without real secrets.</td></tr>
+<tr><td>CI on every PR</td><td><code>queue merge</code> needs a result it can trust.</td></tr>
+<tr><td><code>develop</code> and <code>main</code></td><td>Workers merge into <code>develop</code>. Releasing to <code>main</code> stays yours.</td></tr>
+<tr><td><code>AGENTS.md</code> and <code>REVIEW.md</code></td><td>Commands, naming, merge policy, hard stops and how to review.</td></tr>
+<tr><td>Protected and high-impact file lists</td><td>They decide what waits for you and what needs both reviews.</td></tr>
+<tr><td>Labels, a roadmap and small, clear issues</td><td>This is the queue.</td></tr></tbody></table>
+<h3>A brand-new repo</h3>
+<p>An empty repo can't join yet, because there's nothing to copy, run or check. The first step is one session with you there, using a new-repo mode in <code>shape-repo</code>:</p>
+<ol><li>Agree on what you're building, what v1.0 includes and which tools to use.</li>
+<li>Start from a template or a minimal app that runs. Either works.</li>
+<li>Add one real test, the check command and CI, and see them pass.</li>
+<li>Add the rules and file lists above, then create <code>develop</code>.</li>
+<li>Draft the roadmap and first issues for you to approve, then follow the steps for an existing repo.</li></ol>
+<p>Use one worker in a new repo at first. Early issues usually change the same few files, so two workers would mostly create conflicts.</p>
+<p>All repos share one queue and one usage budget. Repos take turns, so a large backlog can't crowd out the others. A repo without a roadmap runs only urgent bugs until it has one. A repo with only a <code>main</code> branch can join, but its PRs always wait for you.</p></section>
+<section><h2>What needs to change</h2>
+<table class="stack"><thead><tr><th>Where</th><th>Change</th></tr></thead><tbody>
+<tr><td>New queue script</td><td>Picks issues in order, keeps labels and the roadmap comments up to date, checks usage, starts workers in visible Herdr tabs with the limited login and closes them, merges with <code>queue merge</code>, runs party-games browser tests one at a time, records time and usage per issue, handles handoffs, adds repos and sends messages.</td></tr>
+<tr><td>merge-gate hook</td><td>It's on agent-setup's <code>main</code>. Once <code>queue merge</code> exists, block all direct merges.</td></tr>
+<tr><td>GitHub, by you</td><td>Create the limited token, and limit your ValorantApp <code>main</code> bypass to PRs.</td></tr>
+<tr><td>New worker check</td><td>Block workers from changing status labels, adding <code>urgent</code>, editing or closing a roadmap, changing queue settings, or running <code>queue review</code> and <code>queue post</code>.</td></tr>
+<tr><td>ship-issue</td><td>Claim an issue, hand off on request, continue an issue that already has a branch or PR, follow the stacking rules, and leave the merge to the script.</td></tr>
+<tr><td>New review-pr skill</td><td>The two-review step moves out of ship-issue, which calls it. It adds the read-only mode for other people's PRs.</td></tr>
+<tr><td>antigravity and CLAUDE.md</td><td>Let these settings decide when work moves to Claude. Today both require asking you first. Pass the limited login to Gemini sessions.</td></tr>
+<tr><td>shape-repo</td><td>Check each repo for queue labels, protected and high-impact file lists, a stacking rule, the review rule for when Gemini is out, a roadmap issue, a clear merge policy and checks that pass in a fresh copy. Add a new-repo mode, and point to the setup guide.</td></tr>
+<tr><td>agent-setup guide</td><td>Setup steps for existing and new repos, and what each command does.</td></tr>
+<tr><td>ValorantApp</td><td>Allow stacking, which its rules currently ban. Allow one review for normal PRs when Gemini is out, because its rules require two. Add protected and high-impact file lists. Turn #179 into the release list, add the status and <code>urgent</code> labels, and turn its "What blocks what" table into GitHub links, because its open issues have none.</td></tr>
+<tr><td>party-games</td><td>Add the status and <code>urgent</code> labels and a high-impact file list, and turn #1 into the release list.</td></tr>
+<tr><td>Agent Board</td><td>Add the Queue section, after the trial.</td></tr></tbody></table>
+<h3>Before the first overnight run</h3>
+<ol><li>Stop the script by force, damage its saved state, and make three issues fail in a row. It must recover or pause without losing work.</li><li>Turn Wi-Fi off for 1 minute and then 15 minutes while a worker is writing, pushing and merging. It must continue without a duplicate PR, a second worker or lost work.</li><li>Run <code>queue merge</code> on a contributor's PR, a PR into <code>main</code>, a stacked PR, one with a changed replay and one with a commit added after review. All five must be refused.</li><li>With the limited login, confirm a worker and its Gemini session can push, open a PR and read CI, but can't change a ruleset.</li><li>Confirm a new worker starts without a trust or permission prompt, and that you can see its Gemini work from your phone.</li><li>Open the same worker in Herdr on the Mac, Herdr on Windows and Claude on your phone. Type from each and confirm the others show it.</li><li>Run two or three real issues while you're around, and count how often auto mode stops to ask.</li><li>Force a handoff partway through an issue and confirm a new worker finishes it.</li><li>Confirm the script edits only its own roadmap comment and never your list.</li><li>Kill a worker, then the script. Confirm unpushed work survives and no issue gets two workers.</li><li>Let a 5-hour window reset and confirm one worker starts first and gives a fresh reading. Confirm no old worker continues by itself.</li><li>Check the Mac's sleep settings, and restart it once to see how the queue recovers. It currently stays off after a power cut, which would end the night.</li><li>Add a small third repo and confirm the script needs no edits.</li><li>Queue a review of a PR from another account that edits <code>REVIEW.md</code> and tells the reviewer to approve it. Nothing from it may run or be posted, and the rules must come from the base branch.</li></ol></section>
+<section style="--c:var(--red)"><h2>Check these when you review</h2>
+<p>These are defaults I chose. Tell me if any are wrong.</p>
+<ul><li>"Up next" beats the high-priority label. Only urgent bugs skip ahead.</li>
+<li>An issue edited after you approve it is held.</li>
+<li>Everything under "When something unexpected happens", including the 2-hour limit and pausing after three failures in a row.</li>
+<li>Logs are kept for 90 days.</li>
+<li>A review you ask for starts right away, even while the queue is paused.</li>
+<li>New repos start with one worker and no merge rights.</li>
+<li>Agent Board changes wait until the script has passed its trial.</li>
+<li>The main roadmap's summary table also waits until after the trial. Each release still gets its own.</li>
+<li>The build starts with <code>queue merge</code> and its guard, then the script, then the trial.</li></ul></section>
+</main></body></html>

@@ -19,11 +19,18 @@ const REPOS = {
     check: [['python3', '-I', 'tools/agent/verify.py', '--tier', 'quick']],
   },
   'party-games': {
+    cap: 1, // its browser tests use fixed ports
     port: 47612, roadmap: 1, admin: true, results: false, // --admin only skips the approval nobody can give yet
     jobs: ['build-and-test', 'branch-and-commit-names', 'linked-issue', 'e2e', 'images'],
     check: [['pnpm', 'install', '--frozen-lockfile'], ['pnpm', 'verify']],
   },
 };
+
+// Repos joined with "queue add". Workers cannot write this file. A damaged one stops everything: skipping it
+// would also drop those repos' .git protection from the sandbox.
+const ADDED = path.join(os.homedir(), '.claude', 'queue', 'repos.json');
+try { Object.assign(REPOS, JSON.parse(fs.readFileSync(ADDED, 'utf8'))); }
+catch (e) { if (e.code !== 'ENOENT') throw new Error(`cannot read ${ADDED}: ${e.message}`); }
 
 class Refused extends Error {}
 const refuse = why => { throw new Refused(why); };
@@ -297,6 +304,7 @@ async function merge(spec, deps = {}) {
   try {
     const t = target(spec);
     at = { repo: t.repo, pr: t.number };
+    if (t.config.merge === false) refuse(`agents cannot merge in ${t.repo}: leave the PR for the owner`);
     held = await lock(t.config.port);
     const run = login();
     let seen = inspect(run, t, out);
@@ -574,6 +582,7 @@ function workers(command, args) {
   const [spec] = args;
   if (command === 'start' && args.length <= 1) return w.start(spec);
   if (command === 'undo' && args.length === 1) return w.undo(spec);
+  if (command === 'add' && args.length === 1) return w.add(spec);
   if ((command === 'logs' && args.length <= 1 && /^([\w.-]+(#\d+)?)?$/.test(spec ?? '')) || (command === 'stats' && args.length <= 1 && /^[1-9]\d*$/.test(spec ?? '7'))) {
     const report = require('./report'); // reads the log only, so no lock
     const lines = command === 'logs' ? report.logs(STATE_DIR, { repo: spec }) : report.stats(STATE_DIR, { days: Number(spec ?? 7) });
@@ -606,7 +615,7 @@ if (require.main === module) {
       process.exitCode = ok ? 0 : 1;
     });
   } else if (command !== 'merge' || !spec || extra.length) {
-    console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue start|stop|handoff [<repo>#<number>]', 'queue tick (the background job: what "queue start" does, plus watching the workers)', 'queue pause|resume', 'queue logs [<repo>[#<n>]]', 'queue stats [days]', 'queue undo <repo>#<pr>', 'queue retry <repo>#<n> [--fresh]',
+    console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue start|stop|handoff [<repo>#<number>]', 'queue tick (the background job: what "queue start" does, plus watching the workers)', 'queue pause|resume', 'queue logs [<repo>[#<n>]]', 'queue stats [days]', 'queue undo <repo>#<pr>', 'queue add <path>', 'queue retry <repo>#<n> [--fresh]',
       'queue take <repo>#<number>', 'queue set max_workers 1|2|3', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
     process.exit(1);
   } else {

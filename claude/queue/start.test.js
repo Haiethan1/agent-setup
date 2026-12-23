@@ -1258,6 +1258,29 @@ async function main() {
     assert.strictEqual(m.launched.length, 1);
   });
 
+  // "queue add" lists everything missing, and writes the repo only when nothing is.
+  await withDir(async dir => {
+    const repos = path.join(dir, 'code'), at = path.join(repos, 'toy');
+    fs.mkdirSync(path.join(at, '.git'), { recursive: true });
+    let labels = [], body = 'no heading';
+    const login = () => (...args) => {
+      const url = args[1];
+      if (url.includes('/contents/REVIEW.md')) { if (!labels.length) throw new Error('HTTP 404'); return '{}'; }
+      if (url.includes('/labels?')) return JSON.stringify([labels.map(name => ({ name }))]);
+      if (url.includes('/issues?')) return JSON.stringify([[{ number: 3, body }]]);
+      return '{"name":"toy"}';
+    };
+    const m = makeDeps(makeWorld(), dir, { login, repos });
+    const no = await w.add(at, m.deps);
+    assert.ok(!no.ok && /REVIEW.md/.test(no.text) && /agent:ready/.test(no.text) && /roadmap/.test(no.text));
+    assert.ok(!fs.existsSync(path.join(dir, 'repos.json')));
+    assert.strictEqual((await w.add(dir, m.deps)).ok, false);
+    labels = ['agent:ready', 'agent:developing', 'agent:reviewing', 'agent:waiting', 'needs-owner', 'bug', 'urgent'];
+    body = '## Releases\n1. #4\n';
+    assert.strictEqual((await w.add(at, m.deps)).ok, true);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'repos.json'), 'utf8')), { toy: { roadmap: 3, merge: false, cap: 1 } });
+  });
+
   // A worker's shell cannot plant what Claude or git would run outside the sandbox.
   await withDir(async dir => {
     const cp = require('child_process');
