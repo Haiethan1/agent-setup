@@ -108,7 +108,14 @@ function fakeGh(world) {
       }
       return JSON.stringify({ data: { repository: data } });
     }
+    if (cmd === 'api' && rest[0] === '-X' && rest[2].endsWith('/rerun-failed-jobs')) {
+      if (world.noRerun) throw new Error('HTTP 403');
+      return '';
+    }
     if (cmd === 'api' && typeof rest[0] === 'string') {
+      const runs = rest[0].match(/^repos\/Haiethan1\/([^/]+)\/actions\/runs\?branch=develop/);
+      if (runs) return JSON.stringify({ workflow_runs: world.runs?.[runs[1]] || [] });
+      if (/\/comments\?/.test(rest[0])) return '[[]]';
       const labelMatch = rest[0].match(/^repos\/Haiethan1\/([^/]+)\/issues\/(\d+)\/labels$/);
       if (labelMatch) {
         const [, repoName, numStr] = labelMatch;
@@ -142,6 +149,7 @@ function readJsonFile(file) {
 }
 
 function makeDeps(world, dir, overrides = {}) {
+  const pings = [];
   const launched = [];
   const killed = [];
   const logs = [];
@@ -154,9 +162,24 @@ function makeDeps(world, dir, overrides = {}) {
     launch: info => { launched.push(info); running.add(info.name); },
     worktree: (repo, number) => `/tmp/wt/${repo}-${number}`,
     kill: name => { killed.push(name); running.delete(name); },
+    busy: () => new Set(),
+    note: key => path.join(dir, `${key}.handoff.md`),
+    gemini: () => null,
+    ping: text => pings.push(text),
+    send: async texts => texts,
+    setAside: () => {},
+    status: () => new Map(),
+    claudes: () => new Set(running),
+    say: () => {},
+    boot: () => 0,
+    signedIn: () => true,
+    wait: async () => {},
+    patience: 0,
+    summarize: () => {}, // by the real clock it would add a message after 7 only
+    usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used: 0, resets_at: 1 }, fresh: true }),
     ...overrides,
   };
-  return { deps, launched, killed, logs, running };
+  return { deps, launched, killed, logs, running, pings };
 }
 
 function listFiles(dir) {
@@ -177,6 +200,130 @@ async function withDir(fn) {
 }
 
 async function main() {
+  // 0. A finished, idle worker is closed and frees its slot. Idle without the owner's comment, it stays.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    addIssue(world, 'party-games', makeIssue(12), { listInRelease: 10 });
+    const running = new Set();
+    let author = 'stranger';
+    const gh = fakeGh(world);
+    const { deps, launched, killed } = makeDeps(world, dir, {
+      running,
+      busy: () => new Set(),
+      login: () => (...args) => (/\/comments\?/.test(args[1])
+        ? JSON.stringify([[{ user: { login: author }, body: '<!-- queue-done -->\nready', created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' }]])
+        : gh(...args)),
+    });
+    await w.start(undefined, deps);
+    await w.start(undefined, deps);
+    assert.deepStrictEqual([launched.length, killed.length], [1, 0]);
+    author = OWNER;
+    const edited = { ...deps, login: () => (...args) => (/\/comments\?/.test(args[1])
+      ? JSON.stringify([[{ user: { login: OWNER }, body: '<!-- queue-done -->', created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-02T00:00:00Z' }]])
+      : gh(...args)) };
+    await w.start(undefined, edited);
+    assert.deepStrictEqual(killed, [], 'an edited marker closes nothing');
+    const out = await w.start(undefined, deps);
+    assert.deepStrictEqual(killed, ['q-party-games-11'], out.text);
+    assert.deepStrictEqual(launched.map(l => l.key), ['party-games#11', 'party-games#12'], out.text);
+    assert.doesNotMatch(out.text, /#11 was started and has no worker/);
+  });
+
+  assert.deepStrictEqual([...w.busyNames(JSON.stringify({ terminals: ['done', 'idle', 'working', 'blocked'].map(s => ({ state: 'live', status: s, name: s })) }))], ['working', 'blocked']);
+
+  // 0b. A forced handoff is closed and finished by a new worker. At the 5-hour stop nothing new starts.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    const gh = fakeGh(world);
+    let used = 0, said = false;
+    const { deps, launched, killed } = makeDeps(world, dir, {
+      usage: () => ({ five_hour: { used, resets_at: 1 }, seven_day: { used: 0, resets_at: 1 }, fresh: true }),
+      login: () => (...args) => (/\/comments\?/.test(args[1])
+        ? JSON.stringify([said ? [{ user: { login: OWNER }, body: '<!-- queue-handoff -->', created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' }] : []])
+        : gh(...args)),
+    });
+    await w.start(undefined, deps);
+    assert.match((await w.handoff(undefined, deps)).text, /asked party-games#11/);
+    assert.ok(fs.existsSync(w.handoffFlag(dir, 'q-party-games-11')));
+    said = true; used = 95;
+    let out = await w.start(undefined, deps);
+    assert.deepStrictEqual([launched.length, killed.length], [1, 1], out.text);
+    assert.doesNotMatch(out.text, /has no worker/);
+    said = false; used = 0;
+    world.repos['party-games'].issues[11].labels.nodes.push({ name: 'agent:developing' });
+    const status = await require('./queue').status({}, { login: () => gh, log: () => {}, dir });
+    assert.match(status.text, /party-games#11/);
+    assert.doesNotMatch(status.text, /Not running[\s\S]*#11[^\n]*agent:developing/);
+    out = await w.start(undefined, deps);
+    assert.deepStrictEqual(launched.map(l => l.key), ['party-games#11', 'party-games#11'], out.text);
+    assert.ok(!fs.existsSync(w.handoffFlag(dir, 'q-party-games-11')));
+  });
+
+  // Ready and handed off both posted: finished wins, and its note goes.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    const gh = fakeGh(world);
+    const said = m => ({ user: { login: OWNER }, body: m, created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' });
+    const { deps, launched } = makeDeps(world, dir, {
+      login: () => (...args) => (/\/comments\?/.test(args[1])
+        ? JSON.stringify([[said('<!-- queue-done -->'), said('<!-- queue-handoff -->')]]) : gh(...args)),
+    });
+    await w.start(undefined, deps);
+    fs.writeFileSync(deps.note('party-games#11'), 'old');
+    await w.start(undefined, deps);
+    assert.deepStrictEqual([launched.length, fs.existsSync(deps.note('party-games#11'))], [1, false]);
+  });
+
+  // Gemini under 30%: gemini-best waits, mixed waits only if Gemini is back soon, high priority always runs.
+  for (const [labels, hours, raise, starts] of [
+    [[], 20, false, true], [[], 0.5, false, false],
+    [['gemini-best'], 20, false, false], [['gemini-best'], 20, true, true],
+    [['priority: high', 'gemini-best'], 0.5, false, true],
+  ]) {
+    await withDir(async dir => {
+      const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11, { labels: ['agent:ready', ...labels] }), { listInRelease: 10 }));
+      if (raise) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ weekly_stop: { percent: 95, resets_at: 1 } }));
+      const { deps, launched } = makeDeps(world, dir, { gemini: () => [{ left: 20, resets: Date.now() + hours * 3600000 }] });
+      const out = await w.start(undefined, deps);
+      assert.strictEqual(launched.length, starts ? 1 : 0, `${labels} ${hours} ${raise}: ${out.text}`);
+      if (starts) assert.strictEqual(require('./queue').readState(dir).workers['party-games#11'].solo, true);
+    });
+  }
+  assert.match(w.prompt('party-games#11', { solo: true }), /do this work yourself/);
+
+  // From 80% of the week only gemini-best and urgent issues start, unless named or the stop was raised.
+  for (const [labels, used, raise, named, starts] of [
+    [[], 79, false, false, true], [[], 80, false, false, false], [['priority: high'], 80, false, false, false],
+    [['gemini-best'], 80, false, false, true], [['bug', 'urgent'], 80, false, false, true],
+    [[], 80, true, false, true], [[], 80, false, true, true],
+  ]) {
+    await withDir(async dir => {
+      const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11, { labels: ['agent:ready', ...labels] }), { listInRelease: 10 }));
+      if (raise) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ weekly_stop: { percent: 95, resets_at: 1 } }));
+      const { deps, launched } = makeDeps(world, dir, {
+        usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used, resets_at: 1 }, fresh: true }),
+      });
+      const out = await w.start(named ? 'party-games#11' : undefined, deps);
+      assert.strictEqual(launched.length, starts ? 1 : 0, `${labels} ${used} ${raise} ${named}: ${out.text}`);
+    });
+  }
+
+  // A raised weekly stop never starts a worker that would hand off at once.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ weekly_stop: { percent: 100, resets_at: 1 } }));
+    const { deps, launched } = makeDeps(world, dir, {
+      usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used: 97, resets_at: 1 }, fresh: true }),
+    });
+    const out = await w.start(undefined, deps);
+    assert.deepStrictEqual([out.ok, launched.length], [false, 0], out.text);
+    assert.match(out.text, /97%/);
+  });
+
+  const { due } = require('./worker-usage');
+  const at = (five, week) => ({ five_hour: { used: five }, seven_day: { used: week } });
+  assert.deepStrictEqual([due(at(89, 96)), due(at(90, 0)), due(at(0, 97)), due(null), due(null, true)].map(Boolean), [false, true, true, false, true]);
+
   // 1. Default max_workers is 2; set max_workers 3 allows 3.
   await withDir(async dir => {
     const world = makeWorld(w => {
@@ -220,7 +367,7 @@ async function main() {
     assert.match(out.text, /party-games#12 waits: party-games is at its limit/);
   });
 
-  // 3. A second start never launches an issue already recorded or live.
+  // 3. A second start never launches a live issue, and one that vanished is tried once more.
   await withDir(async dir => {
     const world = makeWorld(w => {
       addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
@@ -232,14 +379,17 @@ async function main() {
     assert.strictEqual(first.ok, true, first.text);
     assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
 
-    running.delete(w.workerName('ValorantApp#101')); // even if worker exits, record stays
+    running.delete(w.workerName('ValorantApp#101')); // it vanished with no last comment
     const second = await w.start(undefined, deps);
     assert.strictEqual(second.ok, true, second.text);
-    assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
-    assert.match(second.text, /ValorantApp#101 was started and has no worker/);
+    assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101', 'ValorantApp#101']);
+    running.delete(w.workerName('ValorantApp#101'));
+    const third = await w.start(undefined, deps);
+    assert.strictEqual(launched.length, 2, third.text);
+    assert.match(third.text, /ValorantApp#101 is held/);
   });
 
-  // 4. Launch throwing leaves the record so plain start does not restart it; start <repo>#<n> does.
+  // 4. Launch throwing leaves the record, and the next plain start tries once more.
   await withDir(async dir => {
     const world = makeWorld(w => {
       addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
@@ -260,19 +410,14 @@ async function main() {
     assert.ok(stateAfter.workers['ValorantApp#101'], 'record must remain after launch error');
 
     shouldThrow = false;
-    const plain = await w.start(undefined, deps);
-    assert.strictEqual(plain.ok, true, plain.text);
-    assert.strictEqual(launched.length, 0);
-    assert.match(plain.text, /ValorantApp#101 was started and has no worker/);
-
-    const retry = await w.start('ValorantApp#101', deps);
+    const retry = await w.start(undefined, deps);
     assert.strictEqual(retry.ok, true, retry.text);
     assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
     // A kept handoff would make `status` list the running issue as ready.
     assert.deepStrictEqual(readJsonFile(path.join(dir, 'state.json')).handoff, {});
   });
 
-  // 5. Label call throwing leaves the record so plain start does not restart it; start <repo>#<n> does.
+  // 5. Label call throwing leaves the record, and the next plain start tries once more.
   await withDir(async dir => {
     const world = makeWorld(w => {
       addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
@@ -286,12 +431,7 @@ async function main() {
     assert.ok(readJsonFile(path.join(dir, 'state.json')).workers['ValorantApp#101']);
 
     world.failLabel = null;
-    const plain = await w.start(undefined, deps);
-    assert.strictEqual(plain.ok, true, plain.text);
-    assert.strictEqual(launched.length, 0);
-    assert.match(plain.text, /ValorantApp#101 was started and has no worker/); // it has no status label
-
-    const retry = await w.start('ValorantApp#101', deps);
+    const retry = await w.start(undefined, deps);
     assert.strictEqual(retry.ok, true, retry.text);
     assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
   });
@@ -536,6 +676,8 @@ async function main() {
     assert.ok(sb.includes('"/opt/repos/ValorantApp/.git/hooks"'));
     assert.ok(sb.includes('"/opt/repos/party-games/.git/hooks"'));
     assert.ok(sb.includes('"/Users/testuser/.claude/settings.json"'));
+    assert.ok(sb.includes('(deny file-read* file-write* (literal "/Users/testuser/.claude/queue/discord-webhook")'));
+    assert.ok(sb.includes('(literal "/Users/testuser/.claude")'), 'a folder above a protected path cannot be renamed');
     assert.ok(sb.includes('(deny process-exec'));
     assert.ok(sb.includes('"/usr/bin/security"'));
     assert.ok(sb.includes('"/usr/local/bin/hc"'));
@@ -559,6 +701,14 @@ async function main() {
       'gh api repos/o/r/pulls/1/reviews -f event=APPROVE',
       'gh api repos/o/r/issues/1/labels -f labels[]=urgent',
       'gh api repos/o/r/issues/1 -X PATCH -f title=x',
+      'gh api repos/o/r/issues/1/ -X PATCH -f title=x',
+      'gh api repos/o/r/issues/1// -X PATCH -f title=x',
+      'gh api repos/o/r/issues/1/./ -X PATCH -f title=x',
+      'gh api repos/o/r/issues --input=body.json',
+      'gh api repos/o/r/issues -f title=x -f labels[0]=urgent',
+      'gh api graphql -f query=mutation{deleteLabel(input:{id:1}){clientMutationId}}',
+      'gh issue unpin 1',
+      'gh issue unlock 1',
     ];
     for (const cmd of blocked) {
       assert.ok(problem(cmd), `expected blocked: ${cmd}`);
@@ -569,6 +719,7 @@ async function main() {
       'gh pr comment 1 --body hi',
       'gh issue comment 1 --body hi',
       'gh api repos/o/r/issues/1/comments -f body=x',
+      'gh api repos/o/r/issues/1/comments -f body="set labels: urgent"',
       'gh api repos/o/r/issues/1',
       'git push origin feature/x',
       'gh pr view 1',
@@ -627,6 +778,7 @@ async function main() {
     for (const p of ['.zshenv', '.gitconfig']) assert.ok(s.permissions.deny.includes(`Edit(/${home}/${p})`), p);
     for (const p of ['.ssh', '.config/gh', '.config/gh-worker', '.local/bin']) assert.ok(s.permissions.deny.includes(`Edit(/${home}/${p}/**)`), p);
     assert.ok(s.permissions.deny.includes(`Read(/${home}/.ssh/**)`));
+    assert.ok(s.permissions.deny.includes(`Read(/${home}/.claude/queue/discord-webhook)`));
     assert.ok(s.permissions.deny.some(rule => rule.endsWith('/ValorantApp/.git/config)')));
     assert.strictEqual(s.env.CLAUDE_CODE_RETRY_WATCHDOG, '1');
     assert.strictEqual(s.env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS, '1000');
@@ -681,6 +833,650 @@ async function main() {
     const allowedRes = runGate(JSON.stringify({ tool_input: { command: 'gh pr view 1' } }));
     assert.strictEqual(allowedRes.status, 0, allowedRes.stderr);
   }
+
+  // 20. claudeUsage(base, now) reads claude-limits/*.json and state/claude-api-limits.json.
+  {
+    const now = Date.UTC(2026, 11, 23, 12, 0, 0);
+    const sec = Math.floor(now / 1000);
+    const write = (base, rel, data) => {
+      const file = path.join(base, rel);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(data));
+    };
+    const both = (five, seven = { used_percentage: 10, resets_at: sec + 86400 }) => ({ five_hour: five, seven_day: seven });
+
+    // No files -> null.
+    await withDir(base => assert.strictEqual(w.claudeUsage(base, now), null));
+
+    // Newest window wins, then highest used in that window (across status line and api files).
+    await withDir(base => {
+      const newer = Math.round((sec + 7200) / 60) * 60;
+      write(base, 'claude-limits/old.json', { written_at: now - 1000, rate_limits: both({ used_percentage: 90, resets_at: sec + 3600 }) });
+      write(base, 'claude-limits/new.json', { written_at: now - 1000, rate_limits: both({ used_percentage: 12, resets_at: newer }) });
+      write(base, 'state/claude-api-limits.json', { fetched_at: now - 1000, windows: both({ used_percentage: 25, resets_at: newer + 10 }) });
+      const u = w.claudeUsage(base, now);
+      assert.deepStrictEqual(u.five_hour, { used: 25, resets_at: newer + 10 });
+      assert.strictEqual(u.seven_day.used, 10);
+      assert.strictEqual(u.fresh, true);
+    });
+
+    // Expired window -> used 0 and fresh false.
+    await withDir(base => {
+      write(base, 'claude-limits/a.json', {
+        written_at: now,
+        rate_limits: both({ used_percentage: 55, resets_at: sec - 60 }, { used_percentage: 40, resets_at: sec - 60 }),
+      });
+      assert.deepStrictEqual(w.claudeUsage(base, now), {
+        five_hour: { used: 0, resets_at: 0 },
+        seven_day: { used: 0, resets_at: 0 },
+        fresh: false,
+      });
+    });
+
+    // Reading older than 30 min -> fresh false, but used kept.
+    await withDir(base => {
+      const reset = Math.round((sec + 3600) / 60) * 60;
+      write(base, 'claude-limits/a.json', { written_at: now - 31 * 60e3, rate_limits: both({ used_percentage: 42, resets_at: reset }) });
+      const u = w.claudeUsage(base, now);
+      assert.deepStrictEqual(u.five_hour, { used: 42, resets_at: reset });
+      assert.strictEqual(u.fresh, false);
+    });
+
+    // Reading older than 8 days is ignored.
+    await withDir(base => {
+      write(base, 'claude-limits/old.json', { written_at: now - 8 * 86400e3 - 1, rate_limits: both({ used_percentage: 99, resets_at: sec + 3600 }) });
+      assert.strictEqual(w.claudeUsage(base, now), null);
+    });
+
+    // A window never seen -> null.
+    await withDir(base => {
+      write(base, 'claude-limits/a.json', { written_at: now, rate_limits: { five_hour: { used_percentage: 10, resets_at: sec + 3600 } } });
+      assert.strictEqual(w.claudeUsage(base, now), null);
+    });
+  }
+
+  // A weekly reset alone is not fresh, and reset times a few seconds apart are one window.
+  await withDir(base => {
+    const now = Date.UTC(2026, 11, 23), sec = now / 1000;
+    fs.mkdirSync(path.join(base, 'claude-limits'));
+    const save = (file, used, five, seven) => fs.writeFileSync(path.join(base, 'claude-limits', file), JSON.stringify({
+      written_at: now,
+      rate_limits: { five_hour: { used_percentage: used, resets_at: five }, seven_day: { used_percentage: 5, resets_at: seven } },
+    }));
+    save('a.json', 70, sec + 3629, sec - 1);
+    save('b.json', 10, sec + 3631, sec - 1);
+    const u = w.claudeUsage(base, now);
+    assert.strictEqual(u.five_hour.used, 70);
+    assert.strictEqual(u.fresh, false);
+  });
+
+  // 21. start() obeys Claude usage limits.
+  const usageOf = (five, seven, fresh = true) => () => ({
+    five_hour: { used: five, resets_at: 1000 },
+    seven_day: { used: seven, resets_at: 2000 },
+    fresh,
+  });
+
+  // null usage starts nothing.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const { deps, launched } = makeDeps(world, dir, { usage: () => null });
+    const out = await w.start(undefined, deps);
+    assert.strictEqual(out.ok, false);
+    assert.match(out.text, /Claude usage is unknown/);
+    assert.strictEqual(launched.length, 0);
+  });
+
+  // Weekly 90 refuses; set weekly_stop 100 --until-reset allows it only for the same resets_at.
+  await withDir(async dir => {
+    const world = makeWorld(x => {
+      addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+      addIssue(x, 'ValorantApp', makeIssue(102), { listInRelease: 100 });
+    });
+    const m = makeDeps(world, dir, { usage: usageOf(0, 90) });
+    const refused = await w.start(undefined, m.deps);
+    assert.strictEqual(refused.ok, false);
+    assert.match(refused.text, /weekly usage is 90%.*at 90%/);
+    assert.strictEqual(m.launched.length, 0);
+
+    const setOut = await w.set(['weekly_stop', '100', '--until-reset'], m.deps);
+    assert.strictEqual(setOut.ok, true, setOut.text);
+    const allowed = await w.start(undefined, m.deps);
+    assert.strictEqual(allowed.ok, true, allowed.text);
+    assert.strictEqual(m.launched.length, 2);
+
+    // New week (different resets_at) falls back to 90.
+    const world2 = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(103), { listInRelease: 100 }));
+    const m2 = makeDeps(world2, dir, {
+      usage: () => ({ five_hour: { used: 0, resets_at: 1000 }, seven_day: { used: 90, resets_at: 3000 }, fresh: true }),
+    });
+    const nextWeek = await w.start(undefined, m2.deps);
+    assert.strictEqual(nextWeek.ok, false);
+    assert.match(nextWeek.text, /weekly usage is 90%.*at 90%/);
+    assert.strictEqual(m2.launched.length, 0);
+  });
+
+  // 5-hour 73 starts exactly one of two; 80 starts none.
+  await withDir(async dir => {
+    const world = makeWorld(x => {
+      addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+      addIssue(x, 'ValorantApp', makeIssue(102), { listInRelease: 100 });
+    });
+    const { deps, launched } = makeDeps(world, dir, { usage: usageOf(73, 0) });
+    const out = await w.start(undefined, deps);
+    assert.strictEqual(out.ok, true, out.text);
+    assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
+    assert.match(out.text, /5-hour usage is 73%.*80% of 80%/);
+  });
+
+  await withDir(async dir => {
+    const world = makeWorld(x => {
+      addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+      addIssue(x, 'ValorantApp', makeIssue(102), { listInRelease: 100 });
+    });
+    const { deps, launched } = makeDeps(world, dir, { usage: usageOf(80, 0) });
+    const out = await w.start(undefined, deps);
+    assert.strictEqual(out.ok, true, out.text);
+    assert.strictEqual(launched.length, 0);
+    assert.match(out.text, /5-hour usage is 80%/);
+  });
+
+  // fresh: false starts exactly one, and none if one is already running.
+  await withDir(async dir => {
+    const world = makeWorld(x => {
+      addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+      addIssue(x, 'ValorantApp', makeIssue(102), { listInRelease: 100 });
+    });
+    const { deps, launched } = makeDeps(world, dir, { usage: usageOf(0, 0, false) });
+    const first = await w.start(undefined, deps);
+    assert.strictEqual(first.ok, true, first.text);
+    assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
+    assert.match(first.text, /no fresh usage reading/);
+
+    const second = await w.start(undefined, deps);
+    assert.strictEqual(second.ok, true, second.text);
+    assert.strictEqual(launched.length, 1);
+    assert.match(second.text, /no fresh usage reading/);
+  });
+
+  // A named start obeys the limits.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const mWeekly = makeDeps(world, dir, { usage: usageOf(0, 90) });
+    assert.strictEqual((await w.start('ValorantApp#101', mWeekly.deps)).ok, false);
+    assert.strictEqual(mWeekly.launched.length, 0);
+
+    const mFive = makeDeps(world, dir, { usage: usageOf(80, 0) });
+    assert.strictEqual((await w.start('ValorantApp#101', mFive.deps)).ok, true);
+    assert.strictEqual(mFive.launched.length, 0);
+
+    const mStale = makeDeps(world, dir, { usage: usageOf(0, 0, false), running: new Set([w.workerName('ValorantApp#999')]) });
+    const staleOut = await w.start('ValorantApp#101', mStale.deps);
+    assert.strictEqual(staleOut.ok, true, staleOut.text);
+    assert.strictEqual(mStale.launched.length, 0);
+    assert.match(staleOut.text, /no fresh usage reading/);
+  });
+
+  const readState = dir => readJsonFile(path.join(dir, 'state.json'));
+
+  // A worker that vanishes gets one more try, then the issue is held. Three held in a row pause the queue.
+  await withDir(async dir => {
+    const world = makeWorld(x => { for (const n of [101, 102, 103]) addIssue(x, 'ValorantApp', makeIssue(n), { listInRelease: 100 }); });
+    const m = makeDeps(world, dir);
+    await w.set(['max_workers', '3'], m.deps);
+    const vanish = () => m.running.clear();
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 3);
+    vanish();
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 6, 'each gets one more try');
+    assert.strictEqual(readState(dir).workers['ValorantApp#101'].tries, 2);
+    vanish();
+    const held = await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 6);
+    assert.strictEqual(readState(dir).paused, true, held.text);
+    assert.strictEqual(m.pings.filter(p => /held/.test(p)).length, 3);
+    assert.strictEqual(m.pings.filter(p => /paused/.test(p)).length, 1);
+    assert.strictEqual(readState(dir).outbox.length, 4, 'unsent messages are kept');
+    await w.pause(false, m.deps);
+    assert.deepStrictEqual(readState(dir).streak, [], 'resume starts the count again');
+    assert.match((await w.start(undefined, m.deps)).text, /nothing to start/);
+    assert.strictEqual(m.launched.length, 6, 'held issues stay held');
+    // queue retry (and naming it) starts a held issue again, with a fresh count.
+    const aside = [];
+    const again = await w.start('ValorantApp#101', { ...m.deps, setAside: (...a) => aside.push(a) }, { fresh: true });
+    assert.strictEqual(m.launched.length, 7, again.text);
+    assert.deepStrictEqual(aside, [['ValorantApp', 101]]);
+    const record = readState(dir).workers['ValorantApp#101'];
+    assert.deepStrictEqual([record.tries, record.failed, record.fresh], [1, undefined, true]);
+  });
+
+  // Stopped, taken, and records from before tries were counted are never restarted.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const m = makeDeps(world, dir);
+    await w.start(undefined, m.deps);
+    await w.stop('ValorantApp#101', m.deps);
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 1, 'stopped');
+    await w.start('ValorantApp#101', m.deps);
+    m.running.clear(); // died, then the owner stops everything
+    await w.stop(undefined, m.deps);
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 2, 'stopped after it died');
+    const state = readState(dir);
+    delete state.workers['ValorantApp#101'].stopped;
+    delete state.workers['ValorantApp#101'].tries;
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 2, 'old record');
+  });
+
+  // A failed "--fresh" is still owed, a stopped handoff stays stopped, and a refusal saves only the messages.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const m = makeDeps(world, dir);
+    await w.start(undefined, m.deps);
+    m.running.clear();
+    let calls = 0;
+    const deps = { ...m.deps, setAside: () => { if (++calls === 1) throw new Error('move failed'); } };
+    await w.start('ValorantApp#101', deps, { fresh: true });
+    assert.strictEqual(m.launched.length, 1);
+    await w.start(undefined, deps);
+    assert.deepStrictEqual([calls, m.launched.length], [2, 2], 'set aside before the next launch');
+    assert.strictEqual(readState(dir).workers['ValorantApp#101'].aside, undefined);
+
+    const state = readState(dir);
+    Object.assign(state.workers['ValorantApp#101'], { handedOff: true, stopped: true });
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+    m.running.clear();
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 2, 'stopped after handing off');
+
+    state.taken = ['ValorantApp#101'];
+    state.outbox = ['x'];
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+    world.me = 'someone-else';
+    assert.strictEqual((await w.start('ValorantApp#101', m.deps)).ok, false);
+    assert.deepStrictEqual(readState(dir).taken, ['ValorantApp#101']);
+  });
+
+  // The timer: it does nothing until armed, and offline failures and reboots are not the issue's fault.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    let online = true, boot = 0, broken = false;
+    const m = makeDeps(world, dir, { auto: true, boot: () => boot });
+    const gh = m.deps.login;
+    m.deps.login = () => { const run = gh(); return (...args) => { if (!online) throw new Error('could not resolve host'); return run(...args); }; };
+    const launch = m.deps.launch;
+    m.deps.launch = info => { if (broken) { online = false; throw new Error('no network'); } launch(info); };
+    const record = () => readState(dir).workers['ValorantApp#101'];
+
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 0, 'installed but never started');
+    await w.start(undefined, { ...m.deps, auto: false, signedIn: () => false });
+    assert.strictEqual(m.launched.length, 0, 'Claude signed out');
+    await w.start(undefined, m.deps);
+    await w.start(undefined, { ...m.deps, signedIn: () => false });
+    await w.start(undefined, { ...m.deps, signedIn: () => false });
+    assert.strictEqual(m.pings.filter(p => /signed out/.test(p)).length, 2, 'told once each time it happens');
+    assert.strictEqual(m.launched.length, 1);
+
+    // Two failed starts while the network drops, then recovery.
+    m.running.clear();
+    for (let i = 0; i < 2; i++) { broken = true; await w.start(undefined, m.deps); broken = false; online = true; }
+    assert.deepStrictEqual([record().tries, record().failed], [2, undefined]);
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 2, 'not held');
+    // Found dead during an outage, and after a reboot.
+    for (const lose of [async () => { online = false; await w.start(undefined, m.deps); online = true; }, async () => { boot = Date.now() + 1; }]) {
+      await w.start(undefined, m.deps); // seen running
+      m.running.clear();
+      await lose();
+      await w.start(undefined, m.deps);
+    }
+    assert.deepStrictEqual([m.launched.length, record().tries, record().failed], [4, 2, undefined]);
+    boot = 0;
+    m.running.clear();
+    await w.start(undefined, m.deps);
+    assert.strictEqual(record().failed, true, 'a plain crash still counts');
+
+    // Stop lasts; a typed handoff stays down until "queue start".
+    await w.start('ValorantApp#101', { ...m.deps, auto: false });
+    await w.handoff(undefined, m.deps);
+    const state = readState(dir);
+    state.workers['ValorantApp#101'].handedOff = true;
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+    m.running.clear();
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 5, 'owner handoff stays down');
+    await w.stop(undefined, m.deps);
+    addIssue(world, 'ValorantApp', makeIssue(102), { listInRelease: 100 });
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 5, 'stopped');
+    await w.start(undefined, { ...m.deps, auto: false });
+    assert.strictEqual(m.launched.length, 7, 'both again');
+  });
+
+  // Quiet workers are spoken to once, and two hours of work ends in a handoff that stays held.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const said = [];
+    let clock = Date.now(), is = 'working', handedOff = false, online = true;
+    const m = makeDeps(world, dir, { auto: true, now: () => clock, say: (name, text) => said.push(text), status: () => new Map([['q-valorantapp-101', is]]) });
+    const gh = m.deps.login;
+    m.deps.login = () => { const run = gh(); return (...args) => {
+      if (!online) throw new Error('timeout');
+      if (handedOff && /\/comments\?/.test(args[1])) return JSON.stringify([[{ user: { login: OWNER }, body: '<!-- queue-handoff -->', created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' }]]);
+      return run(...args);
+    }; };
+    m.deps.busy = () => new Set(['working', 'blocked'].includes(is) ? ['q-valorantapp-101'] : []);
+    const tick = async (n = 1) => { for (let i = 0; i < n; i++) { clock += w.TICK; await w.start(undefined, m.deps); } };
+    const record = () => readState(dir).workers['ValorantApp#101'];
+    await w.start(undefined, { ...m.deps, auto: false });
+
+    is = 'done';
+    await tick(4);
+    assert.strictEqual(said.length, 1, 'one nudge');
+    assert.match(said[0], /network/);
+    await tick(3);
+    assert.strictEqual(m.pings.filter(p => /idle/.test(p)).length, 1);
+    online = false; await tick(); online = true;
+    await tick(2);
+    assert.strictEqual(said.length, 2, 'once more after an outage');
+    is = 'blocked';
+    await tick(2);
+    assert.strictEqual(m.pings.filter(p => /question/.test(p)).length, 1);
+    assert.strictEqual(said.length, 2, 'never typed into');
+
+    is = 'working';
+    const worked = record().worked;
+    clock += 10 * 3600e3; // the Mac slept
+    await tick();
+    assert.ok(record().worked - worked <= 2 * w.TICK, 'sleep is not work');
+    await tick(24);
+    assert.strictEqual(record().overtime, true);
+    assert.ok(fs.existsSync(w.handoffFlag(dir, 'q-valorantapp-101')));
+    handedOff = true; is = 'done';
+    await tick(2);
+    assert.strictEqual(record().failed, true);
+    assert.strictEqual(m.launched.length, 1, 'held, not continued');
+    assert.ok(m.pings.includes('ValorantApp#101: held after 2 hours'));
+  });
+
+  // Stop disarms without Herdr; a turn that ended on an error is quiet; a death after 2 hours holds.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const said = [];
+    let is = 'error';
+    const m = makeDeps(world, dir, { auto: true, say: (name, text) => said.push(text), status: () => new Map([['q-valorantapp-101', is]]) });
+    await w.start(undefined, { ...m.deps, auto: false });
+    await w.start(undefined, m.deps);
+    await w.start(undefined, m.deps);
+    assert.strictEqual(said.length, 1);
+    assert.deepStrictEqual([...w.busyNames(JSON.stringify({ terminals: [{ state: 'live', status: 'error', name: 'e' }] }))], []);
+    const state = readState(dir);
+    state.workers['ValorantApp#101'].overtime = true;
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+    m.running.clear();
+    await w.start(undefined, m.deps);
+    assert.deepStrictEqual([m.launched.length, readState(dir).workers['ValorantApp#101'].failed], [1, true]);
+    await w.stop(undefined, { ...m.deps, live: () => { throw new Error('hc is down'); } });
+    assert.strictEqual(readState(dir).on, false);
+  });
+
+  // Morning summary: once a day from 7, numbers and repo#number with its status, never a title.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101, { title: 'secret title' }), { listInRelease: 100 }));
+    const sent = [], state = { held: {}, taken: [], handoff: {}, workers: {} }, run = fakeGh(world);
+    const at = h => () => new Date(2026, 11, 3, h).getTime();
+    const go = h => w.summarize({ now: at(h), dir }, run, state, () => {}, text => sent.push(text));
+    go(6);
+    assert.strictEqual(sent.length, 0);
+    state.summaryAt = '2026-12-01T00:00:00Z';
+    go(8);
+    go(9);
+    assert.strictEqual(sent.length, 1);
+    assert.match(sent[0], /new approvals: ValorantApp#101/);
+    assert.ok(!sent[0].includes('secret title'));
+  });
+
+  // A damaged state file is set aside; the queue comes back paused and does not restart the live worker.
+  await withDir(async dir => {
+    fs.writeFileSync(path.join(dir, 'state.json'), '{ half');
+    const m = makeDeps(makeWorld(), dir, { auto: true, running: new Set(['q-party-games-143']) });
+    await w.start(undefined, m.deps);
+    const state = readState(dir);
+    assert.deepStrictEqual([state.paused, state.workers['party-games#143'].stopped, m.launched.length], [true, true, 0]);
+    assert.strictEqual(m.pings.filter(p => /damaged/.test(p)).length, 1);
+    assert.ok(fs.readdirSync(dir).some(f => f.startsWith('state.json.damaged-')));
+  });
+
+  // Undo asks GitHub for the revert PR, reopens the issue and holds it. It refuses a PR that did not merge.
+  await withDir(async dir => {
+    const calls = [];
+    let merged = true;
+    const login = () => (...args) => {
+      calls.push(args.join(' '));
+      if (args[3]?.startsWith('query=mutation')) return JSON.stringify({ data: { revertPullRequest: { revertPullRequest: { number: 9 } } } });
+      return JSON.stringify({ data: { repository: { pullRequest: { id: 'PR_x', merged, closingIssuesReferences: { nodes: [{ number: 5, repository: { name: 'ValorantApp', owner: { login: OWNER } } }, { number: 42, repository: { name: 'ValorantApp', owner: { login: 'other' } } }] } } } } });
+    };
+    const m = makeDeps(makeWorld(), dir, { login });
+    assert.strictEqual((await w.undo('ValorantApp#8', m.deps)).ok, true);
+    assert.strictEqual(readState(dir).held['ValorantApp#5'], 'undone by #9');
+    assert.ok(calls.at(-1).includes('issues/5 -X PATCH -f state=open'));
+    merged = false;
+    const before = calls.length;
+    assert.strictEqual((await w.undo('ValorantApp#8', m.deps)).ok, false);
+    assert.strictEqual(calls.length, before + 1);
+  });
+
+  // A broken develop holds its repo. The failed run is tried once more before the owner hears of it.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const failed = { id: 7, workflow_id: 1, status: 'completed', conclusion: 'failure', run_attempt: 1 };
+    world.runs = { ValorantApp: [failed, { ...failed, id: 6, conclusion: 'success' }] };
+    const m = makeDeps(world, dir);
+    await w.start(undefined, m.deps);
+    assert.ok(world.calls.some(c => c.join(' ').endsWith('actions/runs/7/rerun-failed-jobs')));
+    assert.deepStrictEqual([m.launched.length, m.pings.length], [0, 0]);
+    failed.run_attempt = 2;
+    await w.start(undefined, m.deps);
+    await w.start(undefined, m.deps);
+    assert.deepStrictEqual([m.launched.length, m.pings.filter(p => /develop is broken/.test(p)).length], [0, 1]);
+    failed.conclusion = 'success';
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 1);
+    // A newer run cancelled by hand leaves the failure standing, with nothing to rerun: still say so.
+    const before = m.pings.length;
+    world.runs = { ValorantApp: [{ ...failed, id: 9, run_attempt: 1, conclusion: 'cancelled' }, { ...failed, id: 8, conclusion: 'failure', run_attempt: 1 }] };
+    await w.start(undefined, m.deps);
+    assert.ok(m.pings.slice(before).some(p => /develop is broken/.test(p)));
+    // While a newer run is still going, it may yet pass: hold the repo, say nothing.
+    fs.rmSync(path.join(dir, 'state.json'));
+    const calm = m.pings.length;
+    world.runs = { ValorantApp: [{ ...failed, id: 10, run_attempt: 1, status: 'in_progress', conclusion: null }, { ...failed, id: 8, conclusion: 'failure', run_attempt: 1 }] };
+    await w.start(undefined, m.deps);
+    assert.ok(!m.pings.slice(calm).some(p => /develop is broken/.test(p)));
+  });
+
+  // "queue add" lists everything missing, and writes the repo only when nothing is.
+  await withDir(async dir => {
+    const repos = path.join(dir, 'code'), at = path.join(repos, 'toy');
+    const cp = require('child_process');
+    cp.execFileSync('git', ['init', '-q', at]);
+    cp.execFileSync('git', ['-C', at, 'remote', 'add', 'origin', 'https://github.com/someone/toy.git']);
+    let labels = [], body = 'no heading';
+    const login = () => (...args) => {
+      const url = args[1];
+      if (url.includes('/git/ref/') && !labels.length) throw new Error('HTTP 409: Git Repository is empty');
+      if (url.includes('/contents/REVIEW.md')) { if (!labels.length) throw new Error('HTTP 404'); return '{}'; }
+      if (url.includes('/labels?')) return JSON.stringify([labels.map(name => ({ name }))]);
+      if (url.includes('/issues?')) return JSON.stringify([[{ number: 3, body }]]);
+      if (url.includes('/actions/runs')) return '{"workflow_runs":[]}';
+      return '{"name":"toy"}';
+    };
+    const m = makeDeps(makeWorld(), dir, { login, repos });
+    assert.ok(/origin/.test((await w.add(at, m.deps)).text));
+    cp.execFileSync('git', ['-C', at, 'remote', 'set-url', 'origin', 'git@github.com:Haiethan1/toy.git']);
+    const no = await w.add(at, m.deps);
+    assert.ok(!no.ok && /REVIEW.md/.test(no.text) && /agent:ready/.test(no.text) && /roadmap/.test(no.text) && /develop branch/.test(no.text) && /shape-repo/.test(no.text));
+    assert.ok(!fs.existsSync(path.join(dir, 'repos.json')));
+    assert.strictEqual((await w.add(dir, m.deps)).ok, false);
+    fs.symlinkSync(at, path.join(repos, 'link'));
+    assert.ok(/not a checkout/.test((await w.add(path.join(repos, 'link'), m.deps)).text));
+    assert.ok(/23 letters/.test((await w.add(path.join(repos, 'a.b'), m.deps)).text));
+    m.running.add('q-valorantapp-1');
+    assert.ok(/running/.test((await w.add(at, m.deps)).text));
+    m.running.clear();
+    fs.writeFileSync(path.join(at, '.git', 'commondir'), '/tmp\n');
+    assert.ok(/commondir/.test((await w.add(at, m.deps)).text));
+    fs.rmSync(path.join(at, '.git', 'commondir'));
+    cp.execFileSync('git', ['-C', at, 'remote', 'set-url', 'origin', 'https://example.com/?u=github.com/Haiethan1/toy']);
+    assert.ok(/origin/.test((await w.add(at, m.deps)).text));
+    cp.execFileSync('git', ['-C', at, 'remote', 'set-url', 'origin', 'git@github.com:Haiethan1/toy.git']);
+    cp.execFileSync('git', ['-C', at, 'config', 'url.https://example.com/.insteadOf', 'git@github.com:']);
+    assert.ok(/origin/.test((await w.add(at, m.deps)).text), 'rewritten');
+    cp.execFileSync('git', ['-C', at, 'config', '--unset', 'url.https://example.com/.insteadOf']);
+    fs.writeFileSync(path.join(at, '.git', 'config.worktree'), '[core]\n\tsshCommand = planted\n');
+    labels = ['agent:ready', 'agent:developing', 'agent:reviewing', 'agent:waiting', 'needs-owner', 'bug', 'urgent'];
+    body = '## Releases\n1. #4\n';
+    const queue = require('./queue'), readRepo = queue.readRepo;
+    queue.readRepo = () => queue.refuse('unreadable list line');
+    assert.ok(/unreadable/.test((await w.add(at, m.deps)).text) && !fs.existsSync(path.join(dir, 'repos.json')));
+    queue.readRepo = () => ({});
+    cp.execFileSync('git', ['-C', at, 'config', 'core.fsmonitor', 'planted']);
+    try {
+      const added = await w.add(at, m.deps);
+      assert.ok(added.ok && /core\.fsmonitor/.test(added.text) && /core\.sshcommand/i.test(added.text));
+    }
+    finally { queue.readRepo = readRepo; }
+    assert.ok(!queue.REPOS.toy);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'repos.json'), 'utf8')), { toy: { roadmap: 3, merge: false, cap: 1 } });
+  });
+
+  // A worker's shell cannot plant what Claude or git would run outside the sandbox.
+  await withDir(async dir => {
+    const cp = require('child_process');
+    const repo = path.join(dir, 'party-games'), wt = path.join(`${repo}-wt`, 'queue-7');
+    const sh = (cwd, ...a) => cp.execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' }).trim();
+    fs.mkdirSync(repo);
+    sh(repo, 'init', '-q');
+    sh(repo, 'commit', '-qm', 'x', '--allow-empty');
+    sh(repo, 'update-ref', 'refs/remotes/origin/develop', 'HEAD');
+    const opts = { repos: dir, env: () => process.env };
+    sh(repo, 'worktree', 'add', '-q', '--detach', wt);
+    const sb = w.profile({ home: path.join(dir, 'home'), repos: dir });
+    const run = script => cp.spawnSync('/usr/bin/sandbox-exec', ['-p', sb, '/bin/sh', '-c', script], { cwd: wt, encoding: 'utf8' });
+    for (const ok of ['git -c user.name=t -c user.email=t@t commit -qm y --allow-empty', 'echo a > file', 'echo a > ../queue-7.handoff.md', 'git worktree add -q --detach ../other'])
+      assert.strictEqual(run(ok).status, 0, `${ok}: ${run(ok).stderr}`);
+    for (const bad of ['mkdir .claude', 'mkdir .CLAUDE', 'mkdir ../../party-games/.claude', 'mkdir ../.claude', 'mkdir ../../.claude', 'echo x > .git', 'mv ../queue-7 ../q', `mv "${wt}-wt" x`, 'mv ../../party-games-wt ../../x',
+      'mkdir ../queue-8', 'mkdir ../p && mv ../p ../Queue-9', 'echo x > ../../party-games/.git/commondir', 'echo x > ../../party-games/.git/COMMONDIR',
+      'echo x > ../../party-games/.git/worktrees/queue-7/commondir', 'mv ../../party-games/.git/worktrees/queue-7 ../../r'])
+      assert.notStrictEqual(run(bad).status, 0, bad);
+
+    // An old folder is reused only if it is still as git made it.
+    assert.strictEqual(w.worktree('party-games', 7, opts), wt);
+    fs.mkdirSync(path.join(wt, '.claude'));
+    fs.writeFileSync(path.join(wt, '.claude', 'settings.local.json'), '{}');
+    assert.throws(() => w.worktree('party-games', 7, opts), /\.claude was changed/);
+    fs.rmSync(path.join(wt, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(wt, '.git'), 'gitdir: /tmp/elsewhere\n');
+    assert.throws(() => w.worktree('party-games', 7, opts), /not as git made them/);
+    const deny = w.workerSettings(undefined, dir).permissions.deny;
+    assert.ok(deny.includes(`Edit(/${dir}/party-games-wt/*/.claude/**)`) && deny.includes(`Edit(/${dir}/party-games/.git/**)`));
+  });
+
+  // Discord: unsent messages are returned, and only a Discord webhook is ever called.
+  await withDir(async dir => {
+    const { discord } = require('./notify');
+    const file = path.join(dir, 'discord-webhook'), sent = [];
+    const post = async (url, o) => { sent.push(JSON.parse(o.body).content); return { ok: sent.length < 2 }; };
+    assert.deepStrictEqual(await discord(['a'], { file, post }), [], 'not set up');
+    fs.writeFileSync(file, 'https://example.com/hook\n');
+    assert.deepStrictEqual(await discord(['a'], { file, post }), ['a']);
+    assert.strictEqual(sent.length, 0);
+    fs.writeFileSync(file, 'https://discord.com/api/webhooks/1/x\n');
+    assert.deepStrictEqual(await discord(['a', 'b', 'c'], { file, post }), ['b', 'c']);
+  });
+
+  // "retry --fresh" keeps the earlier work under other names.
+  await withDir(async dir => {
+    const sh = (cwd, ...a) => require('child_process').execFileSync('git', ['-C', cwd, ...a], { encoding: 'utf8' }).trim();
+    const repo = path.join(dir, 'party-games'), wt = path.join(`${repo}-wt`, 'queue-7'), note = `${wt}.handoff.md`;
+    fs.mkdirSync(repo);
+    sh(repo, 'init', '-q');
+    sh(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x', '--allow-empty');
+    sh(repo, 'worktree', 'add', '-qb', 'agent/7', wt);
+    fs.writeFileSync(path.join(wt, 'unsaved'), 'work');
+    fs.writeFileSync(note, 'note');
+    w.setAside('party-games', 7, { repos: dir, env: () => process.env, note, stamp: 1 });
+    assert.strictEqual(fs.existsSync(wt) || fs.existsSync(note), false);
+    assert.strictEqual(fs.readFileSync(`${wt}-old-1/unsaved`, 'utf8'), 'work');
+    assert.strictEqual(sh(`${wt}-old-1`, 'branch', '--show-current'), 'agent/7-old-1');
+
+    // A locked worktree left on a shared branch is still set aside, and the branch keeps its name.
+    sh(repo, 'worktree', 'add', '-qb', 'develop', wt);
+    sh(repo, 'worktree', 'lock', wt);
+    w.setAside('party-games', 7, { repos: dir, env: () => process.env, note, stamp: 2 });
+    assert.strictEqual(fs.existsSync(wt), false);
+    assert.strictEqual(sh(repo, 'branch', '--list', 'develop'), '+ develop', 'still checked out in the kept folder');
+    assert.strictEqual(sh(`${wt}-old-2`, 'branch', '--show-current'), 'develop');
+    sh(repo, 'worktree', 'add', '-q', '--detach', wt);
+
+    // Nor redirect the owner's own worktrees, or plant settings beside the checkouts.
+    const mine = path.join(`${repo}-wt`, 'mine');
+    sh(repo, 'worktree', 'add', '-q', '--detach', mine);
+    const away = path.join(dir, 'elsewhere');
+    sh(repo, 'worktree', 'add', '-q', '--detach', away);
+    assert.ok(w.profile({ home: path.join(dir, 'home'), repos: dir }).includes(JSON.stringify(fs.realpathSync(path.join(away, '.git')))));
+    const closed = w.profile({ home: path.join(dir, 'home'), repos: dir });
+    for (const p of [path.join(mine, '.git'), path.join(repo, '.git', 'worktrees', 'mine', 'commondir'), path.join(repo, '.git', 'config.worktree')])
+      assert.ok(closed.includes(JSON.stringify(p)), p);
+    assert.ok(w.workerSettings(undefined, dir).permissions.deny.includes(`Edit(/${path.join(`${repo}-wt`, '.claude')}/**)`));
+
+    // The worker's sandbox: git works, and no folder above a protected path can be renamed.
+    const home = path.join(dir, 'home');
+    fs.mkdirSync(path.join(home, '.claude', 'queue'), { recursive: true });
+    const sandboxed = (...a) => require('child_process').spawnSync('/usr/bin/sandbox-exec', ['-p', w.profile({ home, repos: dir }), ...a], { encoding: 'utf8' });
+    const commit = sandboxed('git', '-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'y', '--allow-empty');
+    assert.strictEqual(commit.status, 0, commit.stderr);
+    assert.strictEqual(sandboxed('touch', path.join(home, 'new')).status, 0);
+    for (const p of [path.join(home, '.claude'), path.join(repo, '.git')]) assert.notStrictEqual(sandboxed('mv', p, `${p}2`).status, 0, p);
+  });
+
+  // At a usage limit a quiet worker is neither timed nor spoken to; after a reboot a finished one is closed, not restarted.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const said = [];
+    let used = 100, boot = 0, done = false, plain = false;
+    const m = makeDeps(world, dir, { auto: true, boot: () => boot, say: (n, text) => said.push(text), status: () => new Map([['q-valorantapp-101', 'idle']]),
+      usage: () => ({ five_hour: { used, resets_at: 1 }, seven_day: { used: 0, resets_at: 1 }, fresh: true }),
+      busy: () => new Set(plain ? ['q-valorantapp-101'] : []), claudes: () => new Set(plain ? [] : ['q-valorantapp-101']) });
+    const gh = m.deps.login;
+    m.deps.login = () => { const run = gh(); return (...args) => (done && /\/comments\?/.test(args[1])
+      ? JSON.stringify([[{ user: { login: OWNER }, body: '<!-- queue-done -->', created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' }]]) : run(...args)); };
+    await w.start(undefined, { ...m.deps, auto: false, usage: makeDeps(world, dir).deps.usage });
+    for (let i = 0; i < 4; i++) await w.start(undefined, m.deps);
+    assert.deepStrictEqual([said.length, readState(dir).workers['ValorantApp#101'].worked ?? 0], [0, 0]);
+    used = 0;
+    for (let i = 0; i < 2; i++) await w.start(undefined, m.deps);
+    assert.strictEqual(said.length, 1, 'nudged after the reset');
+
+    boot = Date.now() + 1; plain = true; done = true;
+    await w.start(undefined, m.deps);
+    assert.deepStrictEqual([readState(dir).workers['ValorantApp#101'].finished, m.launched.length], [true, 1]);
+  });
+
+  // "queue retry" releases a hold that "queue undo" set.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const m = makeDeps(world, dir);
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ held: { 'ValorantApp#101': 'undone by #9' } }));
+    assert.strictEqual((await w.start('ValorantApp#101', m.deps)).ok, false);
+    const released = await w.start('ValorantApp#101', m.deps, { retry: true });
+    assert.strictEqual(m.launched.length, 1, released.text);
+  });
 
   console.log('ok');
 }

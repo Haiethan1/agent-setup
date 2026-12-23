@@ -19,11 +19,21 @@ const REPOS = {
     check: [['python3', '-I', 'tools/agent/verify.py', '--tier', 'quick']],
   },
   'party-games': {
+    cap: 1, // its browser tests use fixed ports
     port: 47612, roadmap: 1, admin: true, results: false, // --admin only skips the approval nobody can give yet
     jobs: ['build-and-test', 'branch-and-commit-names', 'linked-issue', 'e2e', 'images'],
     check: [['pnpm', 'install', '--frozen-lockfile'], ['pnpm', 'verify']],
   },
 };
+
+// Repos joined with "queue add". Workers cannot write this file. A damaged one stops everything: skipping it
+// would also drop those repos' .git protection from the sandbox.
+const ADDED = path.join(os.homedir(), '.claude', 'queue', 'repos.json');
+try {
+  // Only the roadmap number is read from the file: it cannot grant merging or change a repo listed above.
+  for (const [name, c] of Object.entries(JSON.parse(fs.readFileSync(ADDED, 'utf8'))))
+    if (!Object.hasOwn(REPOS, name)) REPOS[name] = { roadmap: c.roadmap, merge: false, cap: 1 };
+} catch (e) { if (e.code !== 'ENOENT') throw new Error(`cannot read ${ADDED}: ${e.message}`); }
 
 class Refused extends Error {}
 const refuse = why => { throw new Refused(why); };
@@ -74,28 +84,74 @@ function pathList(run, repo, file, ref) {
   return list;
 }
 
-function checkFiles(run, repo, pr, develop) {
-  const shielded = pathList(run, repo, '.github/protected-paths.txt', develop);
-  pathList(run, repo, '.github/high-impact-paths.txt', develop); // its one-review path comes with #10
-  const files = pages(run, `repos/${repo}/pulls/${pr.number}/files?per_page=100`).flat();
-  if (files.length !== pr.changed_files) refuse(`GitHub listed ${files.length} of ${pr.changed_files} changed files`);
-  const hit = files.flatMap(f => [f.filename, f.previous_filename]).filter(f => f && shielded.some(g => g.test(f)));
-  if (hit.length) refuse(`protected files, the owner merges: ${hit.slice(0, 5).join(', ')}`);
+// Gemini's two quota windows as [{ left, resets }], or null if unreadable. Costs no tokens.
+function geminiQuota(exec = execFileSync) {
+  try {
+    const rows = exec('agy', ['-p', '/quota', '--print-timeout', '60s'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 90000 })
+      .split('\n').map(l => l.match(/^Gemini.*?\t(\d+)%\t(\S+)/)).filter(Boolean);
+    return rows.length ? rows.map(([, left, resets]) => ({ left: Number(left), resets: Date.parse(resets) })) : null;
+  } catch { return null; }
 }
 
-function checkReviews(run, repo, number, head, config) {
+// Too little left for another review (agy-run.sh refuses below this too). Unreadable counts as available.
+const geminiOut = () => Boolean(geminiQuota()?.some(w => w.left < 3));
+
+// The owner's label on the PR or on anything it names or closes, or a listed file. A PR naming no issue cannot be told apart.
+function highImpact(run, repo, pr, listed, linked) {
+  // Others with write access can remove what requires Gemini: a label, a review comment, the issue a PR names.
+  const [owner, name] = repo.split('/');
+  const events = n => pages(run, `repos/${repo}/issues/${n}/events?per_page=100`).flat();
+  const unlabelled = e => e.event === 'unlabeled' && e.label?.name === 'high-impact' && e.actor?.login !== OWNER;
+  // shortcut: GitHub records no event when you delete your own comment, and one for deleting another's is untested.
+  // A renamed label is not seen either. If someone else with write access cannot be trusted, never accept Claude alone.
+  const touched = e => e.event === 'comment_deleted' || (['renamed', 'disconnected'].includes(e.event) && e.actor?.login !== OWNER) || unlabelled(e);
+  if (events(pr.number).some(touched)) return true;
+  const edits = query(run, name, `pullRequest(number:${pr.number}){userContentEdits(first:100){totalCount nodes{editor{login}}}}`).pullRequest.userContentEdits;
+  if (edits.totalCount > edits.nodes.length || edits.nodes.some(n => n.editor?.login !== OWNER)) return true;
+  // Only issue numbers of this repo can be read for their label.
+  const named_elsewhere = [...`${pr.title}\n${pr.body || ''}`.matchAll(/(?:github\.com\/)?\b([\w.-]+\/[\w.-]+)(?:#|\/issues\/)\d+/g)]
+    .some(m => m[1].toLowerCase() !== `${owner}/${name}`.toLowerCase());
+  if (named_elsewhere) return true;
+  const tagged = x => x.labels.some(l => l.name === 'high-impact');
+  if (listed || tagged(pr)) return true;
+  const named = [...`${pr.title}\n${pr.body || ''}`.matchAll(/(?:#|\/issues\/)(\d+)/g)].map(m => Number(m[1]));
+  const numbers = [...new Set([...named, ...linked])];
+  const found = numbers.map(n => api(run, `repos/${repo}/issues/${n}`));
+  if (numbers.some(n => events(n).some(unlabelled))) return true;
+  return found.some(tagged) || !found.some(x => !x.pull_request);
+}
+
+// Refuses protected files. Returns whether a high-impact one changed.
+function checkFiles(run, repo, pr, develop) {
+  const shielded = pathList(run, repo, '.github/protected-paths.txt', develop);
+  const heavy = pathList(run, repo, '.github/high-impact-paths.txt', develop);
+  const files = pages(run, `repos/${repo}/pulls/${pr.number}/files?per_page=100`).flat();
+  if (files.length !== pr.changed_files) refuse(`GitHub listed ${files.length} of ${pr.changed_files} changed files`);
+  const names = files.flatMap(f => [f.filename, f.previous_filename]).filter(Boolean);
+  const hit = names.filter(f => shielded.some(g => g.test(f)));
+  if (hit.length) refuse(`protected files, the owner merges: ${hit.slice(0, 5).join(', ')}`);
+  return names.some(f => heavy.some(g => g.test(f)));
+}
+
+function checkReviews(run, repo, number, head, config, claudeAlone) {
   // --admin would merge over a person's "Request changes".
   const state = new Map();
   for (const r of pages(run, `repos/${repo}/pulls/${number}/reviews?per_page=100`).flat())
     if (r.state !== 'COMMENTED' && r.state !== 'PENDING') state.set(r.user?.login, r.state);
   const against = [...state].filter(([, s]) => s === 'CHANGES_REQUESTED').map(([who]) => who);
   if (against.length) refuse(`changes requested by ${against.join(', ')}`);
-  const { comments, headRefOid } = JSON.parse(run('pr', 'view', String(number), '-R', repo, '--json', 'headRefOid,comments'));
+  const { comments, headRefOid, closingIssuesReferences: closes = [] } = JSON.parse(run('pr', 'view', String(number), '-R', repo, '--json', 'headRefOid,comments,closingIssuesReferences'));
   if (headRefOid !== head) refuse('the PR got a new commit while being checked');
-  const why = problem(comments, head);
+  // Gemini's review may be missing only while it cannot run one, and only if it has not objected: nothing it
+  // posted covers this commit, and its newest review, if any, is ok.
+  const gemini = comments.filter(c => c.viewerDidAuthor && c.body.startsWith('## Automated review (Gemini'));
+  const said = gemini.at(-1)?.body.match(/^(VERDICT|MERGE):.*$/gm);
+  const silent = !gemini.some(c => c.body.includes(head.slice(0, 7))) && (!gemini.length || Boolean(said?.includes('VERDICT: ok') && said.every(l => ['VERDICT: ok', 'MERGE: claude'].includes(l.trim()))));
+  const required = silent && closes.every(i => `${i.repository?.owner.login}/${i.repository?.name}` === repo) && claudeAlone(closes.map(i => i.number)) ? ['Claude'] : ['Claude', 'Gemini'];
+  const why = problem(comments, head, required);
   if (why) refuse(why);
   if (!config.results) return;
-  for (const who of ['Claude', 'Gemini']) {
+  for (const who of required) {
     const lines = latestReview(comments, who).body.match(/^MERGE:.*$/gm) || [];
     if (!lines.length || lines.some(l => l.trim() !== 'MERGE: claude')) refuse(`the ${who} review does not say "MERGE: claude"`);
   }
@@ -147,7 +203,7 @@ function checkCi(run, repo, { number, created_at }, head, config) {
 const readPr = (run, repo, number) => api(run, `repos/${repo}/pulls/${number}`);
 
 // Checks 1 to 5. Returns the commits they hold for, or { merged } if there is nothing left to do.
-function inspect(run, { repo, number, config }) {
+function inspect(run, { repo, number, config }, out) {
   const me = api(run, 'user').login;
   if (me !== OWNER) refuse(`the limited login belongs to ${me}, not ${OWNER}`);
   const pr = readPr(run, repo, number);
@@ -161,8 +217,8 @@ function inspect(run, { repo, number, config }) {
   if (labels.length) refuse(`labelled ${labels.join(', ')}: it waits for the owner`);
   if (!onlyOwnerPushed(run, repo, pr.head.ref, head, me)) refuse(`cannot show that only ${OWNER} pushed to ${pr.head.ref}`);
   const develop = api(run, `repos/${repo}/git/ref/heads/develop`).object.sha;
-  checkReviews(run, repo, number, head, config);
-  checkFiles(run, repo, pr, develop);
+  const listed = checkFiles(run, repo, pr, develop);
+  checkReviews(run, repo, number, head, config, linked => out() && !highImpact(run, repo, pr, listed, linked));
   checkCi(run, repo, pr, head, config);
   return { head, develop };
 }
@@ -193,6 +249,31 @@ function quickCheck({ url, head, develop, commands, env }) {
 // Only these say GitHub refused, so it did not merge. Anything else (timeout, "Something went wrong", dropped
 // connection, 408, 5xx) may still merge.
 const REJECTED = /not mergeable|(Head|Base) branch was modified|rule violations|protected branch|required status check|approving review|Resource not accessible|HTTP (401|403|404|405|409|422)\b/i;
+
+// The runs that make develop broken, one per workflow: the newest with an answer failed, or is being run again.
+// A first run still going or cancelled (by a newer push) answers nothing, so it hides no earlier failure.
+// latest: no newer run of that workflow exists, so running it again cancels nothing.
+function developFailures(run, repo) {
+  const newest = new Map(), judged = new Set(), failed = []; // newest: whether each workflow's newest run is over
+  for (const r of api(run, `repos/${repo}/actions/runs?branch=develop&event=push&per_page=100`).workflow_runs) { // newest first
+    const done = r.status === 'completed';
+    const latest = !newest.has(r.workflow_id);
+    if (latest) newest.set(r.workflow_id, done);
+    if (judged.has(r.workflow_id) || (r.run_attempt === 1 && (!done || ['cancelled', 'skipped'].includes(r.conclusion)))) continue;
+    judged.add(r.workflow_id);
+    if (!done || ['failure', 'timed_out', 'startup_failure', 'cancelled'].includes(r.conclusion)) failed.push({ ...r, latest, settled: newest.get(r.workflow_id) });
+  }
+  return failed;
+}
+
+// Whether the PR closes a bug you labelled urgent: the one kind that merges while develop is broken.
+function fixesUrgent(run, { repo, number }) {
+  const [owner, name] = repo.split('/');
+  const pr = query(run, name, `pullRequest(number:${number}){closingIssuesReferences(first:10){nodes{state repository{name owner{login}}
+    labels(first:50){nodes{name}} timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name updatedAt}}}}}}}`).pullRequest;
+  return pr.closingIssuesReferences.nodes.some(i => i.state === 'OPEN' && i.repository.name === name && i.repository.owner.login === owner
+    && ownerLabelled(i, 'bug') && ownerLabelled(i, 'urgent'));
+}
 
 // One merge request at most. What GitHub says afterwards is the result, not what the request returned.
 async function mergeOnce(run, { repo, number, config }, head, wait) {
@@ -232,22 +313,24 @@ const DEPS = {
   check: options => quickCheck({ ...options, env: limitedLogin() }),
   wait: ms => new Promise(r => setTimeout(r, ms)),
   log: writeLog,
+  geminiOut,
 };
 
 // { result: 'merged' | 'refused' | 'unknown', reason }, also written to the log.
 async function merge(spec, deps = {}) {
-  const { login, check, wait, log } = { ...DEPS, ...deps };
+  const { login, check, wait, log, geminiOut: out } = { ...DEPS, ...deps };
   let at = { spec }, held, outcome, unchecked;
   try {
     const t = target(spec);
     at = { repo: t.repo, pr: t.number };
+    if (t.config.merge === false) refuse(`agents cannot merge in ${t.repo}: leave the PR for the owner`);
     held = await lock(t.config.port);
     const run = login();
-    let seen = inspect(run, t);
+    let seen = inspect(run, t, out);
     if (!seen.merged) {
       check({ url: `https://github.com/${t.repo}.git`, head: seen.head, develop: seen.develop, commands: t.config.check });
       const tested = seen;
-      seen = inspect(run, t); // labels, reviews, CI and develop can all change while the check runs
+      seen = inspect(run, t, out); // labels, reviews, CI and develop can all change while the check runs
       if (!seen.merged && (seen.head !== tested.head || seen.develop !== tested.develop))
         refuse('the PR or develop moved while being checked; run it again');
       if (seen.head !== tested.head) unchecked = tested.head;
@@ -256,6 +339,7 @@ async function merge(spec, deps = {}) {
     if (unchecked) outcome = { result: 'unknown', reason: `merged by someone else at ${seen.head}, not the checked ${unchecked}` };
     else if (seen.merged) outcome = { result: 'merged', reason: 'it was already merged; nothing was sent' };
     else {
+      if (developFailures(run, t.repo).length && !fixesUrgent(run, t)) refuse('develop is broken: only the fix for an urgent bug merges until it is green');
       log({ ...at, result: 'merging', reason: `all checks passed on develop ${seen.develop}` });
       outcome = await mergeOnce(run, t, seen.head, wait);
     }
@@ -289,7 +373,7 @@ function readJson(file, defaults) {
 }
 
 // Keys are like "party-games#143". held: why. handoff: the approval time the issue was taken with.
-const readState = dir => readJson(path.join(dir, 'state.json'), { held: {}, taken: [], handoff: {}, lastRepo: '', workers: {}, paused: false });
+const readState = dir => readJson(path.join(dir, 'state.json'), { held: {}, taken: [], handoff: {}, lastRepo: '', workers: {}, paused: false, streak: [], outbox: [] });
 const readSettings = dir => readJson(path.join(dir, 'settings.json'), { max_workers: 2, permissions: {} });
 
 // The numbers of the list under "## <heading>". A list line that cannot be read stops everything, not just that line.
@@ -380,6 +464,7 @@ function judge(issue, key, inRelease, state) {
   if (issue.subIssues.totalCount || labels.includes('umbrella')) return no('Umbrella', 'umbrella issue: its sub-issues run, not this');
   if (state.taken.includes(key)) return no('Taken', 'taken by you');
   if (Object.hasOwn(state.held, key)) return no('Held', `held: ${state.held[key]}`);
+  if (state.workers?.[key]?.failed) return no('Held', `held: ${state.workers[key].overtime ? 'it ran over 2 hours' : 'its worker failed twice'} (queue retry ${key})`);
   const busy = labels.find(l => BUSY_LABELS.includes(l));
   const waiting = labels.find(l => HOLD_LABELS.includes(l));
   // state.handoff holds the owner's approval time the issue was taken with. It only counts while a worker's
@@ -406,7 +491,7 @@ function judge(issue, key, inRelease, state) {
   if (open.length) return no('Blocked', `blocked by ${open.map(named).join(', ')}`);
   const other = issue.assignees.nodes.find(a => a.login !== OWNER);
   if (other) return no('Taken', `assigned to ${other.login}`);
-  return { status: 'Ready', urgent, handoff: handed, approved };
+  return { status: 'Ready', urgent, high: urgent || Boolean(ownerLabelled(issue, 'priority: high')), geminiBest: labels.includes('gemini-best'), handoff: handed, approved };
 }
 
 // One from each list in turn.
@@ -474,6 +559,14 @@ function writeComment(run, name, number, body) {
   else run('api', `repos/${repo}/issues/${number}/comments`, '-f', `body=${body}`);
 }
 
+// A handed-off issue runs again although it is labelled as being developed. Sets that up, and returns the keys.
+function resume(state) {
+  const keys = Object.keys(state.workers).filter(k => state.workers[k].handedOff && !state.workers[k].stopped && !state.workers[k].parked
+    && !state.workers[k].failed && !state.taken.includes(k));
+  for (const k of keys) state.handoff[k] = state.workers[k].approved;
+  return keys;
+}
+
 // { ok, text }. Any failed read means nothing would run: never a partial plan.
 async function status({ comment = false } = {}, deps = {}) {
   const { login, log, dir } = { ...DEPS, dir: STATE_DIR, ...deps };
@@ -484,6 +577,7 @@ async function status({ comment = false } = {}, deps = {}) {
     const run = login();
     const me = api(run, 'user').login;
     if (me !== OWNER) refuse(`the limited login belongs to ${me}, not ${OWNER}`);
+    resume(state); // in memory only: status saves no state
     const repos = Object.keys(REPOS).map(name => readRepo(run, name, state));
     const result = plan(repos, state);
     const time = new Date().toISOString();
@@ -499,14 +593,24 @@ async function status({ comment = false } = {}, deps = {}) {
   }
 }
 
-module.exports = { OWNER, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRepo, status, plan, listed, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
+module.exports = { developFailures, ownerLabelled, OWNER, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRepo, status, plan, resume, geminiQuota, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
 
 // The worker commands, or null if this is not one.
 function workers(command, args) {
   const w = require('./workers'); // needs this module's exports, so loaded here
   const [spec] = args;
   if (command === 'start' && args.length <= 1) return w.start(spec);
+  if (command === 'undo' && args.length === 1) return w.undo(spec);
+  if (command === 'add' && args.length === 1) return w.add(spec);
+  if ((command === 'logs' && args.length <= 1 && /^([\w.-]+(#\d+)?)?$/.test(spec ?? '')) || (command === 'stats' && args.length <= 1 && /^[1-9]\d*$/.test(spec ?? '7'))) {
+    const report = require('./report'); // reads the log only, so no lock
+    const lines = command === 'logs' ? report.logs(STATE_DIR, { repo: spec }) : report.stats(STATE_DIR, { days: Number(spec ?? 7) });
+    return Promise.resolve({ ok: true, text: lines.join('\n') });
+  }
+  if (command === 'tick' && !args.length) return w.start(undefined, { auto: true });
+  if (command === 'retry' && spec && (args.length === 1 || (args.length === 2 && args[1] === '--fresh'))) return w.start(spec, {}, { retry: true, fresh: args.length === 2 });
   if (command === 'stop' && args.length <= 1) return w.stop(spec);
+  if (command === 'handoff' && args.length <= 1) return w.handoff(spec);
   if ((command === 'pause' || command === 'resume') && !args.length) return w.pause(command === 'pause');
   if (command === 'take' && args.length === 1) return w.take(spec);
   if (command === 'set') return w.set(args);
@@ -530,8 +634,8 @@ if (require.main === module) {
       process.exitCode = ok ? 0 : 1;
     });
   } else if (command !== 'merge' || !spec || extra.length) {
-    console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue start|stop [<repo>#<number>]', 'queue pause|resume',
-      'queue take <repo>#<number>', 'queue set max_workers 1|2|3', 'queue set <repo> permissions auto|skip'].join('\n       '));
+    console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue start|stop|handoff [<repo>#<number>]', 'queue tick (the background job: what "queue start" does, plus watching the workers)', 'queue pause|resume', 'queue logs [<repo>[#<n>]]', 'queue stats [days]', 'queue undo <repo>#<pr>', 'queue add <path>', 'queue retry <repo>#<n> [--fresh]',
+      'queue take <repo>#<number>', 'queue set max_workers 1|2|3', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
     process.exit(1);
   } else {
     merge(spec).then(({ result, reason }) => {

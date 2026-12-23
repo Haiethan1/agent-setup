@@ -10,6 +10,9 @@ const rev = (who, sha, verdict, mine = true) =>
 const c = rev('Claude sonnet', 'abc1234', 'ok'), g = rev('Gemini', 'abc1234', 'ok');
 
 assert.strictEqual(problem([c, g], head), null);
+assert.match(problem([c, { ...g, includesCreatedEdit: true }], head), /edited/);
+assert.match(problem([c, g, { viewerDidAuthor: true, includesCreatedEdit: true, body: 'heading removed' }], head), /edited/);
+assert.strictEqual(problem([c, g, { viewerDidAuthor: false, includesCreatedEdit: true, body: 'x' }], head), null);
 assert.match(problem([c], head), /Gemini/);                                        // one review only
 assert.match(problem([c, rev('Gemini', '999999f', 'ok')], head), /Gemini/);        // reviewed an older commit
 assert.match(problem([c, g, rev('Gemini', 'abc1234', 'changes needed')], head), /Gemini/); // latest wins

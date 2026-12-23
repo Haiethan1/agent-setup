@@ -17,7 +17,7 @@ function ghProblem(args, stdin) {
   });
   const writing = /^(create|new|edit)$/.test(action);
   if (group === 'label' && /^(create|edit|delete|clone)$/.test(action)) return 'changing labels';
-  if (group === 'issue' && /^(edit|close|reopen|delete|transfer|lock|pin|develop)$/.test(action)) return `gh issue ${action}`;
+  if (group === 'issue' && /^(edit|close|reopen|delete|transfer|lock|unlock|pin|unpin|develop)$/.test(action)) return `gh issue ${action}`;
   if (group === 'pr' && action === 'review') return 'posting a review';
   if (group === 'pr' && writing && values('--add-reviewer|--reviewer|-r').length) return 'requesting a review';
   if (writing && values('--remove-label').length) return 'removing a label';
@@ -29,12 +29,13 @@ function ghProblem(args, stdin) {
   // For REST only the endpoint says what is written; a comment body may quote any URL.
   const url = endpoint(a.slice(1));
   const rest = url && !/graphql|\$/.test(url);
-  const where = rest ? url.split('?')[0] : text;
+  const where = rest ? url.split('?')[0].replace(/(\/\.?)+(?=\/|$)/g, '') : text;
   if (/requested_reviewers|requestReviews|pulls\/\d+\/reviews|PullRequestReview/i.test(where)) return 'posting or requesting a review';
-  if (/\/labels\b|LabelsToLabelable|LabelsFromLabelable|updateLabel|(update|close|delete|reopen|transfer)Issue\b/i.test(where)) return 'changing labels or issues';
-  if (/\/issues\/\d+(?![\/\d])/.test(where)) return 'editing an issue';
-  if (/(^| |\{|,)"?labels(\[\])?"?\s*[=:]\s*(\[[^\]]*?)?["']?(agent:|urgent)/i.test(text) || /createIssue\b.*labelIds/is.test(text)) return 'setting a status label';
-  if (rest && /\/issues\/?$/.test(where) && a.includes('--input')) return 'creating an issue from a file, which could set labels';
+  if (/\/labels\b|LabelsToLabelable|LabelsFromLabelable|(create|update|delete)Label\b|(update|close|delete|reopen|transfer)Issue\b/i.test(where)) return 'changing labels or issues';
+  if (/\/issues\/\d+(?!\d|\/(?![\s"']|$))/.test(where)) return 'editing an issue';
+  const comment = rest && /\/comments(\/\d+)?\/?$/.test(where); // its body may talk about labels
+  if (!comment && /(^| |\{|,)"?labels(\[\d*\])?"?\s*[=:]\s*(\[[^\]]*?)?["']?(agent:|urgent)/i.test(text) || /createIssue\b.*labelIds/is.test(text)) return 'setting a status label';
+  if (rest && /\/issues\/?$/.test(where) && a.some(x => /^--input(=|$)/.test(x))) return 'creating an issue from a file, which could set labels';
   return null;
 }
 

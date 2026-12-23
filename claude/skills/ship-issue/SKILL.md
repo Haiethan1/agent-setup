@@ -38,7 +38,8 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
 3. **Develop and test** with the `antigravity` skill, in that worktree. The brief is self-contained: the
    done-when list, the files to start from, a failing test first, run the repo's verify command, never weaken
    a test, don't open secret files, don't commit or push, stop after 3 failed attempts.
-   Claude writes the code itself only for auth, secrets, hidden information, money or points, CI and protected paths.
+   Claude writes the code itself only for auth, secrets, hidden information, money or points, CI and protected paths. A small change is not a reason to write it
+   yourself; this overrides the "tiny tasks" exception in the user instructions.
 4. **Verify.** Claude runs every check `AGENTS.md` asks for, plus end-to-end tests for UI or server changes.
    Confirm a new test fails without the fix. Read the diff against the done-when list and send fixes back to agy.
    Stuck after 3 rounds: stop and report.
@@ -88,10 +89,28 @@ Only when the task starts with "Queue run". Running this skill by hand works as 
   issues, or request or submit GitHub reviews. The `review-pr` comments are expected.
 - For agy, use the `agy-hc.sh` named in the task, or `agy-run.sh` (no `hc`, no Herdr tabs). `git` and `gh` use the limited login over HTTPS; if something is
   refused, say what and stop. Don't work around it.
-- Blocked on the owner: comment on the issue or PR with exactly what is needed, and stop.
+- Blocked on the owner: comment on the issue or PR with exactly what is needed, then do the last step below and stop.
+  An unclear issue, or one needing a real secret, is this: ask on the issue; don't guess or use a stand-in as if it were real.
+- A CI run that failed at random: rerun its failed jobs once. If that is refused or it fails again, treat it as real.
+- Your last step, ready or blocked (but not after a failed preflight): comment on the issue (not the PR). Start it with the line `<!-- queue-done -->`,
+  then the report lines and the Claude footer. The next `queue start` closes this session after it, to free the slot.
+
+### Handoff
+
+Only when the hook says "Hand off now", or the `antigravity` skill says to for a `gemini-best` issue. Then do
+just this:
+
+1. Stop Gemini if it is running. Commit and push your branch (create it first if you have none), marked "wip"
+   if it does not pass.
+2. Write the note file the message names: branch, PR if any, done, left, the next step, test results, what you
+   already tried.
+3. Comment on the issue: the line `<!-- queue-handoff -->`, one sentence, the Claude footer. No note text: the
+   repos are public. Then stop. This replaces the `queue-done` step. If you already posted `queue-done`, ignore
+   the message and stop.
 
 ## Report
 
 Three lines or fewer: issue, PR, ready or blocked (and on what).
 
-If agy runs out of quota (exit 4), stop and report. Don't move the work to Claude without asking.
+If agy runs out of quota (exit 4), stop and report. Don't move the work to Claude without asking. In a queue
+run, don't ask: follow "When the Gemini quota runs out" in the `antigravity` skill.

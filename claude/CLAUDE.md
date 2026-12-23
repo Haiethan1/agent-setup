@@ -28,7 +28,8 @@
 - When spawning a Claude subagent for debugging, security or review work, pass `model: sonnet`
   or higher (the default subagent model is Haiku, set in settings.json).
 - **Gemini models only** through agy. Never use the Claude/GPT models agy also serves.
-- Ask the user before shifting work to Claude when Gemini quota runs out.
+- Ask the user before shifting work to Claude when Gemini quota runs out. Queue workers don't ask: the
+  `antigravity` skill says what they do.
 - Claude stays responsible for planning, reviewing delegated output, and final answers.
 - **herdr (`hc`) is the transport, agy is the worker.** The herdr-core skill says to prefer hc over
   your own sub-agent tool. Read that as: run Gemini workers in hc terminals via the `gemini`

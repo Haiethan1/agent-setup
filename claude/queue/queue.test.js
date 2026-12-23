@@ -85,6 +85,7 @@ function fakeGh(state) {
         if (state.prError) throw state.prError;
         return JSON.stringify(state.pr);
       }
+      if (url === `repos/${state.repo}/actions/runs?branch=develop&event=push&per_page=100`) return JSON.stringify({ workflow_runs: state.developRuns || [] });
       if (url === `repos/${state.repo}/git/ref/heads/develop`) return JSON.stringify({ object: { sha: state.develop } });
       if (url.startsWith(`repos/${state.repo}/activity?`)) {
         assert.deepStrictEqual(rest.slice(1), ['--paginate', '--slurp']);
@@ -108,6 +109,9 @@ function fakeGh(state) {
       }
       if (url === `repos/${state.repo}/pulls/${state.pr.number}/reviews?per_page=100`) return JSON.stringify([state.reviews]);
       if (url === `repos/${state.repo}/issues/${state.pr.number}/events?per_page=100`) return JSON.stringify([state.events]);
+      const linked = url.match(/\/issues\/(\d+)\/events\?per_page=100$/);
+      if (linked) return JSON.stringify([state.issueEvents?.[linked[1]] || []]);
+      if (url === 'graphql' && rest[2]?.includes('userContentEdits')) { const nodes = (state.editors || []).map(login => ({ editor: { login } })); return JSON.stringify({ data: { repository: { pullRequest: { userContentEdits: { totalCount: nodes.length, nodes } } } } }); }
       if (url === `repos/${state.repo}/commits/${state.pr.head.sha}/pulls?per_page=100`) return JSON.stringify([[state.pr, ...state.siblings]]);
       const jobsMatch = url.match(new RegExp(`^repos/${state.repo}/actions/runs/(\\d+)/jobs\\?per_page=100$`));
       if (jobsMatch) {
@@ -123,7 +127,7 @@ function fakeGh(state) {
       }
     }
     if (cmd === 'pr' && rest[0] === 'view') {
-      assert.deepStrictEqual(rest, ['view', String(state.pr.number), '-R', state.repo, '--json', 'headRefOid,comments']);
+      assert.deepStrictEqual(rest, ['view', String(state.pr.number), '-R', state.repo, '--json', 'headRefOid,comments,closingIssuesReferences']);
       return JSON.stringify({ headRefOid: state.prViewHead ?? state.pr.head.sha, comments: state.comments });
     }
     if (cmd === 'pr' && rest[0] === 'merge') {
@@ -140,6 +144,7 @@ const depsFor = (state, extra = {}) => ({
   check: () => {},
   wait: async () => {},
   log: () => {},
+  geminiOut: () => false,
   ...extra,
 });
 
@@ -149,7 +154,7 @@ async function main() {
     const state = makeState(name);
     const entries = [];
     const out = await merge(`${name}#12`, depsFor(state, { log: e => entries.push(e) }));
-    assert.deepStrictEqual(entries.map(e => e.result), ['merging', 'merged'], `${name}: log`);
+    assert.deepStrictEqual(entries.map(e => e.result), ['merging', 'merged'], `${name}: log ${out.reason}`);
     assert.ok(entries.every(e => e.reason && e.pr === 12), `${name}: log reasons`);
     assert.strictEqual(out.result, 'merged', `${name}: ${out.reason}`);
     assert.strictEqual(state.merges.length, 1, `${name}: merge call count`);
@@ -233,6 +238,52 @@ async function main() {
     assert.strictEqual(state.merges.length, 0);
   }
 
+  // Gemini out: one Claude review is enough, unless the work is high-impact or Gemini did post on this commit.
+  {
+    const alone = (label, mutate, { out = true, tagged = false } = {}) => {
+      const state = makeState('ValorantApp', s => { s.comments = [rev('Claude sonnet')]; s.pr.body = 'Closes #5'; mutate(s); });
+      const gh = fakeGh(state);
+      const issue = n => JSON.stringify({ labels: tagged && n === '5' ? [{ name: 'high-impact' }] : [], ...(state.prRefs && { pull_request: {} }) });
+      const login = () => (...args) => {
+        const n = args[1].match(/\/issues\/(\d+)$/)?.[1];
+        if (n) return issue(n);
+        const out = gh(...args);
+        return args[0] === 'pr' && args[1] === 'view' ? JSON.stringify({ ...JSON.parse(out), closingIssuesReferences: state.closes || [] }) : out;
+      };
+      return merge('ValorantApp#12', depsFor(state, { login, geminiOut: () => out })).then(r => [label, r]);
+    };
+    const [, merged] = await alone('normal', () => {});
+    assert.strictEqual(merged.result, 'merged', merged.reason);
+    for (const run of [
+      () => alone('gemini available', () => {}, { out: false }),
+      () => alone('issue labelled', () => {}, { tagged: true }),
+      () => alone('PR labelled', s => { s.pr.labels = [{ name: 'high-impact' }]; }),
+      () => alone('listed file', s => { s.files = [{ filename: 'src/core/a.txt' }]; }),
+      () => alone('no issue named', s => { s.pr.body = 'a change'; }),
+      () => alone('second closed issue', s => { s.pr.body = 'Closes #3, #5'; }, { tagged: true }),
+      () => alone('issue by URL', s => { s.pr.body = 'Part of #3\nCloses https://github.com/x/y/issues/5'; }, { tagged: true }),
+      () => alone('issue linked by GitHub only', s => { s.pr.body = 'Part of #3'; s.closes = [{ number: 5, repository: { name: 'ValorantApp', owner: { login: OWNER } } }]; }, { tagged: true }),
+      () => alone('only a PR named', s => { s.pr.body = 'Part of #3'; s.prRefs = true; }),
+      () => alone('gemini objected to an earlier commit', s => { s.comments = [rev('Gemini', '9999999', 'changes needed'), rev('Claude sonnet')]; }),
+      () => alone('gemini left the merge to the owner', s => { s.comments = [rev('Gemini', '9999999', 'ok', 'MERGE: owner'), rev('Claude sonnet')]; }),
+      () => alone('gemini reviewed this commit earlier', s => { s.comments = [rev('Gemini', HEAD.slice(0, 7), 'changes needed'), rev('Gemini', '9999999'), rev('Claude sonnet')]; }),
+      () => alone('a comment was deleted', s => { s.events = [{ event: 'comment_deleted', actor: { login: OWNER } }]; }),
+      () => alone('someone else unlabelled the issue', s => { s.issueEvents = { 5: [{ event: 'unlabeled', label: { name: 'high-impact' }, actor: { login: 'other' } }] }; }),
+      () => alone('someone else edited the text', s => { s.editors = [OWNER, 'other']; }),
+      () => alone('someone else renamed it', s => { s.events = [{ event: 'renamed', actor: { login: 'other' } }]; }),
+      () => alone('another repo named', s => { s.pr.body = 'Closes #3\nPart of x/y#4'; }),
+      () => alone('closes an issue elsewhere', s => { s.closes = [{ number: 5, repository: { name: 'other', owner: { login: OWNER } } }]; }),
+      () => alone('gemini said no', s => { s.comments = [rev('Claude sonnet'), rev('Gemini', HEAD.slice(0, 7), 'changes needed')]; }),
+    ]) {
+      const [label, r] = await run();
+      assert.strictEqual(r.result, 'refused', label);
+      assert.match(r.reason, /Gemini/, label);
+    }
+    const { geminiQuota } = require('./queue');
+    assert.deepStrictEqual(geminiQuota(() => 'Gemini Models\tFive Hour Limit Remaining\t2%\t2026-12-23T16:00:00Z\n'), [{ left: 2, resets: Date.parse('2026-12-23T16:00:00Z') }]);
+    assert.strictEqual(geminiQuota(() => 'sign in first'), null);
+  }
+
   // 4. Dropped connections and GraphQL errors on merge.
   {
     const state = makeState('ValorantApp', s => {
@@ -281,6 +332,31 @@ async function main() {
   // Merged at another commit: by this request, or by someone else during the check.
   const other = 'eee1234deadbeef0000000000000000000000005';
   const moveAndMerge = s => { s.pr.head.sha = other; s.pr.merged = true; };
+  // A failed develop run stops every merge except the fix for a bug the owner labelled urgent.
+  {
+    const red = s => { s.developRuns = [{ id: 1, workflow_id: 1, status: 'completed', conclusion: 'failure', run_attempt: 2 }]; };
+    const state = makeState('ValorantApp', red);
+    const gh = fakeGh(state);
+    const bug = (names, actor) => ({ state: 'OPEN', repository: { name: 'ValorantApp', owner: { login: 'Haiethan1' } }, labels: { nodes: names.map(name => ({ name })) },
+      timelineItems: { nodes: names.map(name => ({ createdAt: '2026-12-02T00:00:00Z', actor: { login: actor }, label: { name, updatedAt: '2026-12-01T00:00:00Z' } })) } });
+    let issue = bug(['bug'], 'Haiethan1');
+    const login = () => (...args) => args[1] === 'graphql' && args[3].includes('closingIssuesReferences')
+      ? JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: [issue] } } } } }) : gh(...args);
+    const held = await merge('ValorantApp#12', depsFor(state, { login }));
+    assert.deepStrictEqual([held.result, /develop is broken/.test(held.reason), state.merges.length], ['refused', true, 0]);
+    issue = bug(['bug', 'urgent'], 'Haiethan1');
+    issue.state = 'CLOSED';
+    assert.strictEqual((await merge('ValorantApp#12', depsFor(state, { login }))).result, 'refused');
+    issue.state = 'OPEN';
+    // A newer push still running or cancelled does not hide the failure.
+    state.developRuns.unshift({ id: 3, workflow_id: 1, status: 'in_progress', conclusion: null, run_attempt: 1 },
+      { id: 2, workflow_id: 1, status: 'completed', conclusion: 'cancelled', run_attempt: 1 });
+    issue = bug(['bug'], 'Haiethan1');
+    assert.strictEqual((await merge('ValorantApp#12', depsFor(state, { login }))).result, 'refused');
+    issue = bug(['bug', 'urgent'], 'Haiethan1');
+    assert.strictEqual((await merge('ValorantApp#12', depsFor(state, { login }))).result, 'merged');
+  }
+
   for (const [state, extra] of [[makeState('ValorantApp', s => { s.onMerge = moveAndMerge; }), {}], (s => [s, { check: () => moveAndMerge(s) }])(makeState())]) {
     const out = await merge('ValorantApp#12', depsFor(state, extra));
     assert.strictEqual(out.result, 'unknown', out.reason);
@@ -383,3 +459,16 @@ main().catch(e => {
   console.error(e);
   process.exit(1);
 });
+
+// repos.json adds repos, never merge rights, and cannot change a listed one.
+{
+  const fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-home-'));
+  fs.mkdirSync(path.join(home, '.claude', 'queue'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude', 'queue', 'repos.json'), JSON.stringify({ ValorantApp: { roadmap: 9 }, toy: { roadmap: 3, merge: true, admin: true } }));
+  const out = require('child_process').execFileSync(process.execPath, ['-p', `JSON.stringify(require(${JSON.stringify(require.resolve('./queue'))}).REPOS)`], { env: { ...process.env, HOME: home }, encoding: 'utf8' });
+  const repos = JSON.parse(out);
+  assert.strictEqual(repos.ValorantApp.roadmap, 179);
+  assert.deepStrictEqual(repos.toy, { roadmap: 3, merge: false, cap: 1 });
+  fs.rmSync(home, { recursive: true, force: true });
+}

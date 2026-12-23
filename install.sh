@@ -48,5 +48,29 @@ agy="$HOME/.gemini/config/AGENTS.md"
 [ -e "$agy" ] || printf '# This machine\n\n- %s\n' "$machine" > "$agy"
 grep -qsF "$repo_md/agy/AGENTS.md" "$agy" || printf '\n@[Worker rules](%s/agy/AGENTS.md)\n' "$repo_md" >> "$agy"
 
+# The queue's timer, every 5 minutes. It starts nothing until you run "queue start"; it does watch running workers.
+if [ "$(uname -s)" = Darwin ]; then
+  plist="$HOME/Library/LaunchAgents/com.agent-setup.queue.plist"
+  node="$(command -v node || true)"
+  xml() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+  if [ -n "$node" ]; then
+    mkdir -p "$HOME/Library/LaunchAgents" "$HOME/.claude/queue"
+    cat > "$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.agent-setup.queue</string>
+  <key>ProgramArguments</key><array><string>$(xml "$node")</string><string>$(xml "$HOME/.local/bin/queue")</string><string>tick</string></array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>$(xml "$PATH")</string><key>LANG</key><string>en_US.UTF-8</string></dict>
+  <key>StartInterval</key><integer>300</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>/dev/null</string>
+  <key>StandardErrorPath</key><string>$(xml "$HOME/.claude/queue/tick.err")</string>
+</dict></plist>
+EOF
+    echo "Queue timer: it loads at your next login, or now with: launchctl bootstrap gui/$(id -u) \"$plist\""
+  fi
+fi
+
 echo "OK"
 if [ -d "$backup" ]; then echo "Replaced files are in $backup"; fi

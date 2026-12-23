@@ -125,7 +125,7 @@ function compose(model, head, review, partial, footer = APPROVED) {
 
 // A reviewer with no tools, MCP servers, skills or user settings, in an empty folder, with no GitHub token.
 const REVIEWER_ARGS = model => ['-p', '--safe-mode', '--restricted', '--tools', '', '--strict-mcp-config',
-  '--disable-slash-commands', '--no-session-persistence', '--model', model, '--output-format', 'stream-json', '--verbose'];
+  '--disable-slash-commands', '--no-session-persistence', '--model', model, '--effort', 'high', '--output-format', 'stream-json', '--verbose'];
 const KEEP_ENV = /^(HOME|PATH|USER|LOGNAME|LANG|LC_\w+|TMPDIR|TEMP|TMP|USERPROFILE|APPDATA|LOCALAPPDATA|SystemRoot)$/i;
 
 // Claude Code puts the account's email in the context, where a hostile diff could ask for it. This stand-in is

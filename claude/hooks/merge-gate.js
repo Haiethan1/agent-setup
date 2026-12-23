@@ -262,8 +262,10 @@ function pushesMain({ args, opts, dir, switched }, cwd) {
 const latestReview = (comments, who) => comments.filter(c => c.viewerDidAuthor && c.body.startsWith(`## Automated review (${who}`)).pop();
 
 // Why this head has not passed review, or null. The latest review per reviewer wins, and all its verdict lines must be ok. Used by queue merge.
-function problem(comments, head) {
-  const bad = ['Claude', 'Gemini'].filter(who => {
+function problem(comments, head, required = ['Claude', 'Gemini']) {
+  // Others with write access can edit the owner's comments, even a review's heading away, so any edit counts.
+  if (comments.some(c => c.viewerDidAuthor && c.includesCreatedEdit)) return 'a comment of yours on this PR was edited: read it, delete it, and review again';
+  const bad = required.filter(who => {
     const last = latestReview(comments, who);
     const verdicts = last ? last.body.match(/^VERDICT: .*$/gm) : null;
     return !(last && last.body.includes(head.slice(0, 7)) && verdicts && verdicts.every(v => v.trim() === 'VERDICT: ok'));
