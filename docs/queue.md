@@ -1,0 +1,87 @@
+# Unattended Issue Queue
+
+A Node.js CLI (`claude/queue/queue.js`, linked into `~/.local/bin` by `install.sh`) that plans approved GitHub issues, launches sandboxed Claude workers, and performs the only allowed agent merge. Everything runs with a limited `gh` login. All results and reasons are appended as JSON lines to `~/.claude/queue/queue.log`.
+
+## One-time setup
+
+1. Run `bash install.sh` to link `queue` into `~/.local/bin` (macOS only).
+2. Create a fine-grained GitHub personal access token (`github_pat_...`) and log in under `~/.config/gh-worker`:
+   Copy the token, then run `pbpaste | GH_CONFIG_DIR=~/.config/gh-worker gh auth login --with-token --insecure-storage`. Give it only the queue repos, with rights to push branches, work with PRs and issues, and read CI.
+   Never print, commit, or share the token. `queue` pins `GH_TOKEN` from that directory and refuses anything that does not start with `github_pat_`.
+3. Keep `hc`, `claude`, and each repo's quick-check tools on `PATH` (`python3` for `ValorantApp`, `pnpm` for `party-games`).
+4. Use any normal Claude session once so its status line writes usage data under `~/.ai-dashboard` (or `$AI_DASH_DATA`). Without it, `queue start` refuses.
+
+Workers run `claude/queue/preflight.sh` first. It checks that `~/.ssh` is unreadable, the owner's default `gh` login is unreachable, `/usr/bin/security` and `hc` cannot run, and `gh` uses a `github_pat_` token without printing it.
+
+## Preparing an existing repo
+
+### Labels
+- **Approval:** `agent:ready`, added by the owner (`Haiethan1`). The label itself must not have been updated or renamed after it was added.
+- **Urgent bug:** both `bug` and `urgent`, owner-added and unchanged. These run even if not in the active release.
+- **Busy:** `agent:developing` (added by `queue start`) and `agent:reviewing`.
+- **Hold:** `needs-owner`, `needs-human`, `agent:waiting`, `blocked`, `decision`. The first three also block `queue merge`.
+- **Umbrella:** `umbrella` (or GitHub sub-issues). Umbrella issues are skipped; their sub-issues run instead.
+
+If an issue's title or body changes after `agent:ready` was added, it is held until the owner removes and re-adds `agent:ready`.
+
+### Roadmap issue format
+- Each repo has a hardcoded roadmap issue number in `REPOS` (`179` for `ValorantApp`, `1` for `party-games`).
+- The roadmap and active release issues must be written (and last edited, if edited) only by `Haiethan1`.
+- The roadmap must contain a `## Releases` heading with lines like `1. #123`. Any unreadable list-like line stops everything.
+- The first open issue listed is the active release; any earlier closed ones must have been closed by `Haiethan1`.
+- The active release must contain a `## Up next` heading with `1. #123` lines.
+
+### Protected and high-impact path files
+Both files are read from `develop`, never from the PR, and both must exist and list at least one glob:
+- `.github/protected-paths.txt` — any matching changed or renamed file refuses `queue merge`.
+- `.github/high-impact-paths.txt` — required to exist and be non-empty; its one-review path is not implemented yet.
+
+### CI job names
+Every listed job must succeed in the newest `pull_request` run on the PR head:
+- `ValorantApp`: `build-and-test`, `linked-issue`, `docker`, `digest-tools`, `test-guard`, `replay`. Its logs for `test-guard` and `replay` are also parsed (`--base "origin/develop"`, zero guard findings, one `IDENTICAL:` replay verdict).
+- `party-games`: `build-and-test`, `branch-and-commit-names`, `linked-issue`, `e2e`, `images`.
+
+`queue merge` also checks that the PR is open, non-draft, not from a fork, opened by `Haiethan1`, targets `develop`, has only owner pushes, has no `CHANGES_REQUESTED` review, and passes `merge-gate` review checks (for `ValorantApp`, both Claude and Gemini reviews must say `MERGE: claude`). It then merges the PR into `develop` in a temp clone and runs the repo's quick check before merging that exact commit.
+
+For `ship-issue` and `shape-repo`, repos are also expected to state commands, naming, merge policy, and hard stops in `AGENTS.md`, plus a `REVIEW.md` ending in `VERDICT: ok` or `VERDICT: changes needed`.
+
+## New repos
+
+`queue add` does not exist yet. To add a repo, edit `REPOS` in `claude/queue/queue.js` (setting `port`, `roadmap`, `admin`, `results`, `jobs`, and `check`). Per-repo worker limits live in `REPO_CAP` in `claude/queue/workers.js` (currently `party-games: 1`).
+
+## Commands
+
+- `queue status` — print which approved issues would run, in what order, and why the others would not; starts nothing.
+- `queue status --comment` — same as above, and update the `<!-- queue-status -->` comment on each active release issue.
+- `queue start` — fill free worker slots once from the plan (respecting pause state, caps, and Claude usage).
+- `queue start <repo>#<number>` — start or continue one specific issue, clearing `taken` and reusing its saved approval if busy.
+- `queue stop` — stop all running worker terminals and their marked process groups.
+- `queue stop <repo>#<number>` — stop that issue's worker terminal and its marked process groups.
+- `queue pause` — set `paused` in `~/.claude/queue/state.json` so no new workers start (running ones continue).
+- `queue resume` — clear `paused` in `~/.claude/queue/state.json`.
+- `queue take <repo>#<number>` — mark the issue as taken and stop its worker so the queue leaves it alone until named in `queue start`.
+- `queue set max_workers 1|2|3` — set max concurrent workers in `~/.claude/queue/settings.json` (default `2`).
+- `queue set <repo> permissions auto|skip` — set `--permission-mode auto` or `--dangerously-skip-permissions` for new workers.
+- `queue set weekly_stop 90..100 --until-reset` — raise the weekly Claude usage stop limit until the current week resets.
+- `queue worker <repo>#<number>` — internal entrypoint run inside the worker's `hc` terminal.
+- `queue merge <repo>#<number>` — run all checks and the quick check, then merge that exact commit (`0` merged, `1` refused, `2` unknown).
+
+## Stopping and watching workers
+
+- **Watch:** run `hc ls` (worker terminals are named `q-<repo>-<number>`), open the repo's Herdr space if open, attach via Claude Remote Control (`<repo> #<number>`), or inspect `~/.claude/queue/queue.log`.
+- **Stop:** run `queue stop` or `queue stop <repo>#<number>`. It calls `hc kill`, waits 3 seconds, `SIGKILL`s any remaining process groups marked with that worker's `.json` or `.sb` file, and refuses if it is still live. Worker records stay in `state.json`, so stopped issues are not restarted unless named.
+- **Pause or take over:** use `queue pause` to stop new launches, or `queue take <repo>#<number>` to stop one worker and claim its issue.
+
+State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/settings.json`. Only one `queue status --comment` or worker command runs at a time (port `47610`), and one `queue merge` per repo (`47611`, `47612`).
+
+## Current limitations
+
+- **macOS only:** sandboxing uses `/usr/bin/sandbox-exec` and hides macOS keychain tools; Windows is not set up or tested.
+- **Sandboxing is best-effort:** Claude itself runs outside the sandbox so it can stay signed in via the keychain; only its shell commands and file tools are restricted. `worker-gate.js` blocks direct `queue`, review, label, and issue-edit `gh` calls in Bash, but a script file or `curl` can bypass it.
+- **Hardcoded config:** `OWNER`, `REPOS`, and `REPO_CAP` live in code; there is no `queue add`.
+- **One-shot:** `queue start` fills slots once (no daemon loop) and does not automatically run `queue merge` when a PR opens.
+- **Unfinished high-impact path:** `.github/high-impact-paths.txt` must exist and be non-empty, but its one-review flow is not implemented.
+- **Admin flag on `party-games`:** `queue merge` passes `--admin` only to skip the approval nobody can give yet.
+- **Usage gating:** `queue start` refuses when Claude usage is unknown, runs at most 1 worker if the 5-hour reading is not fresh (older than 30 minutes or after a reset), stops at 80% 5-hour (reserving 7% per running worker), and stops at 90% weekly unless raised with `weekly_stop`.
+- **Merge scope:** `queue merge` only merges owner PRs targeting `develop` and refuses forks, drafts, and owner-wait labels. On exit `2` (unknown), inspect the PR before retrying.
+- **GitHub API caps:** fails if a repo has more than 100 `agent:ready` issues or if `labels`, `assignees`, `blockedBy`, or `closedByPullRequestsReferences` paginate.
