@@ -528,7 +528,7 @@ const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = repo
   if (!new RegExp(`github\\.com[:/]${q.OWNER}/${name}(\\.git)?/?$`, 'i').test(origin)) q.refuse(`${at}: its origin is not github.com/${q.OWNER}/${name}`);
   const run = login(), slug = `repos/${q.OWNER}/${name}`;
   const missing = [];
-  const need = (what, read) => { try { if (read() !== false) return; } catch (e) { if (!/HTTP 404/.test(`${e.message} ${e.stderr || ''}`)) throw e; } missing.push(what); };
+  const need = (what, read) => { try { if (read() !== false) return; } catch (e) { if (!/HTTP (404|409)/.test(`${e.message} ${e.stderr || ''}`)) throw e; } missing.push(what); };
   need(`the repo ${q.OWNER}/${name}, spelled like that and readable by the limited login`, () => q.api(run, slug).name === name);
   if (missing.length) q.refuse(`${name} is missing: ${missing[0]}`);
   need('a develop branch', () => { q.api(run, `${slug}/git/ref/heads/develop`); });
@@ -539,7 +539,7 @@ const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = repo
   const roadmap = q.pages(run, `${slug}/issues?state=open&creator=${q.OWNER}&per_page=100`).flat()
     .find(i => !i.pull_request && /^## Releases\s*$/m.test(i.body || ''));
   if (!roadmap) missing.push('an open roadmap issue of yours with a "## Releases" heading');
-  if (missing.length) q.refuse(`${name} is missing:\n- ${missing.join('\n- ')}`);
+  if (missing.length) q.refuse(`${name} is missing:\n- ${missing.join('\n- ')}\nThe shape-repo skill proposes the fixes; see "Adding a repo" in docs/queue.md.`);
   const entry = { roadmap: roadmap.number, merge: false, cap: 1 };
   // One repo the queue cannot read stops every repo, so read it the way "queue start" will before adding it.
   q.REPOS[name] = entry;

@@ -33,7 +33,9 @@ Only for a repo the owner wants in the queue (`queue add`). Also check:
 - A `develop` branch with `AGENTS.md`, `REVIEW.md` and CI workflows that run on it.
 - Labels `agent:ready`, `agent:developing`, `agent:reviewing`, `agent:waiting`, `needs-owner`, `bug`, `urgent`.
 - An open roadmap issue by the owner with a `## Releases` list.
-- Protected and high-impact paths, and the stacking and review rules, written in `AGENTS.md` or `REVIEW.md`.
+- Stacking and review rules in `AGENTS.md` or `REVIEW.md`.
+- Before it can get agent merging: `.github/protected-paths.txt` and `.github/high-impact-paths.txt` on `develop`, each listing
+  at least one glob. `queue add` does not need them.
 - In a fresh clone without any secrets, setup and the verify command pass.
 
 For an empty repo there is nothing to compare. Propose, in order: agree what v1.0 is and which tools; a minimal app

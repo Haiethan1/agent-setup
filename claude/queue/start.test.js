@@ -1258,13 +1258,13 @@ async function main() {
     assert.strictEqual(m.launched.length, 1);
     // A newer run cancelled by hand leaves the failure standing, with nothing to rerun: still say so.
     const before = m.pings.length;
-    world.runs = { ValorantApp: [{ ...failed, id: 9, conclusion: 'cancelled' }, { ...failed, id: 8, conclusion: 'failure', run_attempt: 1 }] };
+    world.runs = { ValorantApp: [{ ...failed, id: 9, run_attempt: 1, conclusion: 'cancelled' }, { ...failed, id: 8, conclusion: 'failure', run_attempt: 1 }] };
     await w.start(undefined, m.deps);
     assert.ok(m.pings.slice(before).some(p => /develop is broken/.test(p)));
     // While a newer run is still going, it may yet pass: hold the repo, say nothing.
     fs.rmSync(path.join(dir, 'state.json'));
     const calm = m.pings.length;
-    world.runs = { ValorantApp: [{ ...failed, id: 10, status: 'in_progress', conclusion: null }, { ...failed, id: 8, conclusion: 'failure', run_attempt: 1 }] };
+    world.runs = { ValorantApp: [{ ...failed, id: 10, run_attempt: 1, status: 'in_progress', conclusion: null }, { ...failed, id: 8, conclusion: 'failure', run_attempt: 1 }] };
     await w.start(undefined, m.deps);
     assert.ok(!m.pings.slice(calm).some(p => /develop is broken/.test(p)));
   });
@@ -1278,6 +1278,7 @@ async function main() {
     let labels = [], body = 'no heading';
     const login = () => (...args) => {
       const url = args[1];
+      if (url.includes('/git/ref/') && !labels.length) throw new Error('HTTP 409: Git Repository is empty');
       if (url.includes('/contents/REVIEW.md')) { if (!labels.length) throw new Error('HTTP 404'); return '{}'; }
       if (url.includes('/labels?')) return JSON.stringify([labels.map(name => ({ name }))]);
       if (url.includes('/issues?')) return JSON.stringify([[{ number: 3, body }]]);
@@ -1288,7 +1289,7 @@ async function main() {
     assert.ok(/origin/.test((await w.add(at, m.deps)).text));
     cp.execFileSync('git', ['-C', at, 'remote', 'set-url', 'origin', 'git@github.com:Haiethan1/toy.git']);
     const no = await w.add(at, m.deps);
-    assert.ok(!no.ok && /REVIEW.md/.test(no.text) && /agent:ready/.test(no.text) && /roadmap/.test(no.text));
+    assert.ok(!no.ok && /REVIEW.md/.test(no.text) && /agent:ready/.test(no.text) && /roadmap/.test(no.text) && /develop branch/.test(no.text) && /shape-repo/.test(no.text));
     assert.ok(!fs.existsSync(path.join(dir, 'repos.json')));
     assert.strictEqual((await w.add(dir, m.deps)).ok, false);
     fs.symlinkSync(at, path.join(repos, 'link'));

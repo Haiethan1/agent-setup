@@ -90,6 +90,8 @@ Only when the task starts with "Queue run". Running this skill by hand works as 
 - For agy, use the `agy-hc.sh` named in the task, or `agy-run.sh` (no `hc`, no Herdr tabs). `git` and `gh` use the limited login over HTTPS; if something is
   refused, say what and stop. Don't work around it.
 - Blocked on the owner: comment on the issue or PR with exactly what is needed, then do the last step below and stop.
+  An unclear issue, or one needing a real secret, is this: ask on the issue; don't guess or use a stand-in as if it were real.
+- A CI run that failed at random: rerun its failed jobs once. If that is refused or it fails again, treat it as real.
 - Your last step, ready or blocked (but not after a failed preflight): comment on the issue (not the PR). Start it with the line `<!-- queue-done -->`,
   then the report lines and the Claude footer. The next `queue start` closes this session after it, to free the slot.
 
