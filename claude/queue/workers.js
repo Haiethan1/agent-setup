@@ -101,7 +101,7 @@ function prompt(key, note = notePath(key)) {
   return [
     `Queue run: work on ${q.OWNER}/${key} with the ship-issue skill, to an open reviewed PR. Never merge.`,
     'Nobody is watching this terminal: if you are blocked, comment and stop as "Queue runs" says, instead of asking here.',
-    `If ${note} exists, read it first: an earlier worker handed this issue off.`,
+    `If ${note} exists, read it first: an earlier worker handed this issue off. Newer commits and issue comments win over it.`,
     `First run: bash ${path.join(__dirname, 'preflight.sh')} . If it does not print PREFLIGHT OK, say what it printed and do nothing else, not even a comment.`,
     `Then read ${path.join(ROOT, 'claude/skills/ship-issue/SKILL.md')} and follow that copy, including "Queue runs". For agy use ${path.join(ROOT, 'claude/skills/antigravity/scripts/agy-hc.sh')}.`,
   ].join(' ');
@@ -331,7 +331,7 @@ const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log
   }
   // A record with no worker would otherwise sit unnoticed, with or without its status label.
   for (const [key, w] of Object.entries(state.workers))
-    if (!tried.has(key) && !w.finished && !running.has(w.name) && (next.some(i => i.key === key) || skipped.some(i => i.key === key && /agent:/.test(i.why))))
+    if (!tried.has(key) && !w.finished && !w.handedOff && !running.has(w.name) && (next.some(i => i.key === key) || skipped.some(i => i.key === key && /agent:/.test(i.why))))
       lines.push(`${key} was started and has no worker: "queue start ${key}" continues it`);
   return lines.length > closed.length ? lines : [...closed, 'nothing to start'];
 });

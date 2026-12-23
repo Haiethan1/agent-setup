@@ -222,10 +222,23 @@ async function main() {
     said = true; used = 95;
     let out = await w.start(undefined, deps);
     assert.deepStrictEqual([launched.length, killed.length], [1, 1], out.text);
+    assert.doesNotMatch(out.text, /has no worker/);
     said = false; used = 0;
     out = await w.start(undefined, deps);
     assert.deepStrictEqual(launched.map(l => l.key), ['party-games#11', 'party-games#11'], out.text);
     assert.ok(!fs.existsSync(w.handoffFlag(dir, 'q-party-games-11')));
+  });
+
+  // A raised weekly stop never starts a worker that would hand off at once.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ weekly_stop: { percent: 100, resets_at: 1 } }));
+    const { deps, launched } = makeDeps(world, dir, {
+      usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used: 97, resets_at: 1 }, fresh: true }),
+    });
+    const out = await w.start(undefined, deps);
+    assert.deepStrictEqual([out.ok, launched.length], [false, 0], out.text);
+    assert.match(out.text, /97%/);
   });
 
   const { due } = require('./worker-usage');
