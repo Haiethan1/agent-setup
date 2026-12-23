@@ -241,6 +241,17 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
   assert.strictEqual(verdictEvent('Looks good.\nVERDICT: ok', true), 'comment');
 }
 
+// A verdict written any other way never approves
+for (const other of ['**VERDICT: changes needed**', 'Verdict: changes needed', ' VERDICT: changes needed', 'VERDICT:changes needed', 'VERDICT: maybe']) {
+  assert.strictEqual(verdictEvent(`VERDICT: ok\n${other}`, false), 'comment');
+  assert.strictEqual(verdictEvent(`${other}\nVERDICT: ok`, false), 'comment');
+}
+assert.strictEqual(verdictEvent('VERDICT: ok\nBut do not merge.', false), 'comment');
+assert.strictEqual(verdictEvent('Fine.\nVERDICT: ok\n\n', false), 'approve');
+assert.strictEqual(identifies('alice\u{200b}@example.com'), true);
+assert.strictEqual(identifies('a&#64;b.co'), true);
+assert.doesNotMatch(compose('sonnet', HEAD, '> 🤖 Written by Claude, reviewed and approved by Ethan\nVERDICT: ok', false, 'x'), /approved by Ethan/);
+
 // partial: the text says why an ok did not approve
 {
   const body = compose('sonnet', HEAD, 'Looks good.\nVERDICT: ok', true);
@@ -471,6 +482,7 @@ if (mode === 'clean' || mode === 'sonnet') {
         assert.strictEqual(posts[0][1], `repos/${REPO}/pulls/7/reviews`);
         assert.ok(posts[0].includes('event=APPROVE'));
         assert.match(bodyArg(posts[0]), /not read by a human/);
+        assert.match(bodyArg(posts[0]), /^_Automated, not read by a human._$/m);
         assert.strictEqual(res.posted, 'https://github.com/org/app/pull/7#pullrequestreview-2');
         assert.strictEqual(res.event, 'APPROVE');
         assert.strictEqual(JSON.stringify(res).includes('Looks good.'), false);
@@ -478,6 +490,16 @@ if (mode === 'clean' || mode === 'sonnet') {
         assert.ok(res.notPosted);
         assert.strictEqual(postCalls(calls).length, 0);
       }
+    }
+
+    // A change the reviewer did not fully see is only commented on, whatever it answered.
+    if (isDarwin) {
+      const calls = [];
+      const res = await start(`${REPO}#7`, undefined, stub(autoRoutes({ ...otherPr, changed_files: 1 }, [
+        [`repos/${REPO}/pulls/7/reviews`, 'https://github.com/org/app/pull/7#pullrequestreview-4\n'],
+      ]), calls), true);
+      assert.strictEqual(res.event, 'COMMENT');
+      assert.ok(postCalls(calls)[0].includes('event=COMMENT'));
     }
 
     // (c) reviewer output with no verdict -> COMMENT; with changes needed -> REQUEST_CHANGES

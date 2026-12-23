@@ -93,25 +93,29 @@ function buildPrompt(run, repo, { pr, head, me }) {
     data('pr-text', `${pr.title}\n\n${pr.body || ''}`),
     data('diff', diff.slice(0, MAX_DIFF)),
     cut ? `The diff was cut at ${MAX_DIFF} characters. Do not answer ok unless you can read the rest.` : '',
-    'Follow the output format in the review rules. Always include one line "VERDICT: ok" or "VERDICT: changes needed".',
+    'Follow the output format in the review rules. End with one line "VERDICT: ok" or "VERDICT: changes needed".',
   ].filter(Boolean).join('\n\n') };
 }
 
 const linesOf = review => review.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').split(/[\n\u2028\u2029]/);
-// Every verdict line must say ok, so a quoted or planted "ok" cannot override "changes needed".
+// Approving needs the last line to be "VERDICT: ok" and no other mention of a verdict in any spelling, so a quoted
+// or planted "ok" cannot override a "changes needed" written some other way.
 function verdictEvent(review, partial) {
-  const verdicts = linesOf(review).filter(l => /^VERDICT: /.test(l));
-  if (partial || !verdicts.length) return 'comment';
-  return verdicts.every(l => l.trim() === 'VERDICT: ok') ? 'approve' : 'request-changes';
+  const lines = linesOf(review).map(l => l.trimEnd()).filter(Boolean);
+  if (partial) return 'comment';
+  if (lines.includes('VERDICT: changes needed')) return 'request-changes';
+  return lines.at(-1) === 'VERDICT: ok' && lines.every(l => l === 'VERDICT: ok' || !/verdict/i.test(l)) ? 'approve' : 'comment';
 }
 
 // The text that would be posted. The heading, short sha and VERDICT line are what merge-gate.js reads.
 function compose(model, head, review, partial, footer = APPROVED) {
-  const lines = linesOf(review).filter(l => !/^\s*🤖 Written by /.test(l)); // the footer is ours to write
+  const lines = linesOf(review).filter(l => !/🤖 Written by|Written by (Claude|Gemini)/i.test(l)); // the footer is ours to write
   const ok = verdictEvent(review, partial) === 'approve';
   return [
     `## Automated review (Claude ${model})`,
     `Commit ${head.slice(0, 7)}`,
+    // Also above the text, which could otherwise hide the footer (an unclosed HTML comment).
+    footer === UNREAD ? '_Automated, not read by a human._' : '',
     lines.filter(l => !/^VERDICT: /.test(l)).join('\n').trim(),
     partial ? 'Part of the change could not be reviewed (binary, omitted or too long).' : '',
     `VERDICT: ${ok ? 'ok' : 'changes needed'}`,
@@ -193,7 +197,9 @@ const hash = text => crypto.createHash('sha256').update(text).digest('hex').slic
 function identifies(text) {
   const own = [os.homedir(), os.userInfo().username, os.hostname().split('.')[0]];
   const word = s => new RegExp(`(?<![a-z0-9])${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`, 'i');
-  return /[\w.+-]+@[\w-]+\.[a-z]{2,}/i.test(text) || own.some(s => s && word(s).test(text));
+  const seen = text.replace(/\p{Cf}/gu, ''); // invisible characters do not show once rendered
+  // "&#64;" and "%40" are ways to write "@" that this cannot read.
+  return /[\w.+-]+@[\w-]+\.[a-z]{2,}|&#x?\d|&commat;|%40/i.test(seen) || own.some(s => s && word(s).test(seen));
 }
 
 // Posts exactly the approved text, and only while the PR is still at the reviewed commit.
@@ -204,8 +210,8 @@ function post(run, dir, approved, as = 'comment') {
   if (hash(body) !== approved) throw new Error('not posted: the draft is not the text that was approved');
   if (api(run, `repos/${repo}/pulls/${number}`).head.sha !== head) throw new Error('not posted: the PR has a new commit, review it again');
   // GitHub does not let you approve your own PR, and merge-gate.js looks for its reviews among the comments.
-  if (opened && as !== 'comment') throw new Error('not posted: your own PR can only get a comment');
-  const to = opened ? [`repos/${repo}/issues/${number}/comments`]
+  if (opened !== false && as !== 'comment') throw new Error('not posted: your own PR can only get a comment');
+  const to = opened !== false ? [`repos/${repo}/issues/${number}/comments`]
     : [`repos/${repo}/pulls/${number}/reviews`, '-f', `event=${EVENTS[as]}`, '-f', `commit_id=${head}`];
   return run('api', ...to, '-f', `body=${body}`, '-q', '.html_url').trim();
 }
