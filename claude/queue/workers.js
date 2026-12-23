@@ -1,0 +1,251 @@
+// queue start | stop | pause | resume | take | set, and the worker process itself (#9).
+// The worker's shell commands (and Gemini's) run in a macOS sandbox without the owner's SSH key, gh login,
+// keychain or Herdr. Claude itself stays outside it: it needs the keychain to stay signed in.
+// shortcut: this stops slips and obedient misuse, not an attacker; use a separate macOS user if that matters.
+const { execFileSync, spawnSync } = require('child_process');
+const fs = require('fs'), os = require('os'), path = require('path');
+const q = require('./queue');
+
+const ROOT = path.resolve(__dirname, '..', '..'); // this copy of agent-setup
+const MAX_WORKERS = 3;
+const REPO_CAP = { 'party-games': 1 }; // its browser tests use fixed ports
+
+const workerName = key => `q-${key.replace('#', '-').toLowerCase()}`;
+const real = p => { try { return fs.realpathSync(p); } catch { return p; } };
+const out = (command, args, options) => execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, ...options });
+
+// The folder that holds the repo checkouts: the parent of agent-setup's main checkout.
+const reposDir = () => path.dirname(path.dirname(out('git', ['-C', ROOT, 'rev-parse', '--path-format=absolute', '--git-common-dir']).trim()));
+
+// The limited login plus what a terminal program needs. git can only reach GitHub over HTTPS with that login.
+function workerEnv(env = process.env, login = q.limitedLogin) {
+  const terminal = Object.fromEntries(Object.entries(env).filter(([k]) => /^(TERM|COLORTERM|TERM_PROGRAM|SHELL)$/.test(k)));
+  const git = [
+    ['url.https://github.com/.insteadOf', 'git@github.com:'],
+    ['url.https://github.com/.insteadOf', 'ssh://git@github.com/'],
+    ['credential.helper', ''], // drops the keychain helper
+    ['credential.helper', '!gh auth git-credential'],
+  ];
+  return Object.assign({ ...terminal, ...login(env) }, { GIT_SSH_COMMAND: 'false', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: String(git.length) },
+    ...git.map(([key, value], i) => ({ [`GIT_CONFIG_KEY_${i}`]: key, [`GIT_CONFIG_VALUE_${i}`]: value })));
+}
+
+// Programs that would leave the sandbox or hand out the owner's login.
+function hidden(env = process.env) {
+  const found = ['/usr/bin/security', '/usr/bin/open', '/usr/bin/osascript', '/bin/launchctl'];
+  for (const dir of (env.PATH || '').split(path.delimiter))
+    for (const name of ['hc', 'herdr-core', 'herdr-app', 'herdr']) if (dir && fs.existsSync(path.join(dir, name))) found.push(path.join(dir, name));
+  try { found.push(path.join(out('git', ['--exec-path']).trim(), 'git-credential-osxkeychain')); } catch { /* no git, nothing to hide */ }
+  return found;
+}
+
+// The sandbox for a worker's shell commands. Later rules win, so everything else is allowed first.
+function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root = ROOT, repos = reposDir(), programs = hidden() } = {}) {
+  const both = list => [...new Set(list.flatMap(p => [p, real(p)]))];
+  const rule = (op, kind, list) => `(deny ${op} ${both(list).map(p => `(${kind} ${JSON.stringify(p)})`).join(' ')})`;
+  const at = (...names) => names.map(n => path.join(home, n));
+  const herdr = at('.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app');
+  return [
+    '(version 1)', '(allow default)',
+    rule('file-read* file-write*', 'subpath', at('.ssh', '.config/gh')),
+    rule('file-write*', 'subpath', [...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.local/bin', 'Library/LaunchAgents'),
+      ...herdr, root, path.join(repos, 'agent-setup'), ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))]),
+    rule('file-write*', 'literal', at('.claude/settings.json', '.claude/settings.local.json',
+      '.zshrc', '.zshenv', '.zprofile', '.zlogin', '.bashrc', '.bash_profile', '.profile', '.gitconfig')),
+    rule('process-exec', 'literal', programs),
+    ...(sock ? [rule('network-outbound', 'literal', [sock])] : []),
+    rule('network-outbound', 'subpath', herdr),
+  ].join('\n') + '\n';
+}
+
+// Passed with --settings, so only workers get it.
+function workerSettings() {
+  return {
+    env: {
+      CLAUDE_CODE_SHELL_PREFIX: path.join(__dirname, 'worker-shell'),
+      CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '0', // the shell prefix is documented for the Bash tool
+      CLAUDE_CODE_RETRY_WATCHDOG: '1',
+      CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS: '1000', // an old worker must not wake beside its replacement
+    },
+    autoContinueAtUsageLimit: false,
+    // The sandbox covers shell commands only; these cover Claude's file tools.
+    permissions: { deny: ['Read(~/.ssh/**)', 'Read(~/.config/gh/**)', 'Edit(~/.claude/settings.json)', 'Edit(~/.claude/queue/**)',
+      'Edit(~/.claude/hooks/**)', `Edit(/${ROOT}/**)`] },
+    hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node ${JSON.stringify(path.join(__dirname, 'worker-gate.js'))}`, onFailure: 'block' }] }] },
+  };
+}
+
+function prompt(key) {
+  return [
+    `Queue run: work on ${q.OWNER}/${key} with the ship-issue skill, to an open reviewed PR. Never merge.`,
+    `First run: bash ${path.join(__dirname, 'preflight.sh')} . If it does not print PREFLIGHT OK, stop and say what it printed.`,
+    `Then read ${path.join(ROOT, 'claude/skills/ship-issue/SKILL.md')} and follow that copy, including "Queue runs". For agy use ${path.join(ROOT, 'claude/skills/antigravity/scripts/agy-hc.sh')}.`,
+  ].join(' ');
+}
+
+// What runs inside the worker's terminal. The token goes in the environment only, never in argv or a file.
+function worker(spec, deps = {}) {
+  const { dir = q.STATE_DIR, spawn = spawnSync, env = workerEnv, sandbox = profile } = deps;
+  const { repo, number, key } = issueOf(spec);
+  const record = q.readState(dir).workers[key];
+  if (!record) q.refuse(`${key} was not started by queue start`);
+  const files = path.join(dir, 'workers');
+  fs.mkdirSync(files, { recursive: true, mode: 0o700 });
+  const settings = path.join(files, `${record.name}.json`), sb = path.join(files, `${record.name}.sb`);
+  fs.writeFileSync(settings, JSON.stringify(workerSettings()));
+  fs.writeFileSync(sb, sandbox());
+  const skip = q.readSettings(dir).permissions[repo] === 'skip';
+  const title = `${repo} #${number}`;
+  process.on('SIGINT', () => {}); // Claude handles ctrl+c itself
+  return spawn('claude', [
+    ...(skip ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'auto']),
+    '--settings', settings, '--strict-mcp-config', '--remote-control', title, '--name', title, prompt(key),
+  ], { stdio: 'inherit', env: { ...env(), QUEUE_WORKER: key, QUEUE_SB: sb } }).status ?? 1;
+}
+
+function issueOf(spec) {
+  const { repo, number } = q.target(spec);
+  const name = repo.split('/')[1];
+  return { repo: name, number, key: `${name}#${number}` };
+}
+
+// Live terminal names, from hc. If hc cannot say, nothing starts.
+function hcLive() {
+  const { terminals } = JSON.parse(out('hc', ['ls']));
+  return new Set(terminals.filter(t => t.state === 'live' && t.name).map(t => t.name));
+}
+
+// The issue's own folder, a sibling of the main checkout. An existing one is reused, with its work.
+function worktree(repo, number) {
+  const checkout = path.join(reposDir(), repo), dir = path.join(`${checkout}-wt`, `queue-${number}`);
+  if (fs.existsSync(dir)) return dir;
+  // Workers can write in the checkout, so none of its hooks run here.
+  const env = workerEnv();
+  const git = (...args) => out('git', ['-C', checkout, '-c', `core.hooksPath=${os.devNull}`, '-c', 'core.fsmonitor=false', ...args], { env });
+  git('fetch', '--quiet', 'origin', 'develop');
+  git('worktree', 'add', '--quiet', '--detach', dir, 'origin/develop');
+  return dir;
+}
+
+// A tab in the repo's Herdr space if the window has one; otherwise the terminal is only in hc.
+function launch({ name, cwd, key, repo }) {
+  let space;
+  try { space = JSON.parse(out('herdr-app', ['ls'])).spaces.find(s => s.name === repo && !s.machine); } catch { /* window closed */ }
+  out('hc', ['run', '--bg', '--no-parent', '--name', name, '--cwd', cwd, ...(space ? ['--label', `herdr.space=${space.id}`] : []),
+    '--', process.execPath, path.join(__dirname, 'queue.js'), 'worker', key]);
+}
+
+const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: hcLive, launch, worktree, kill: name => out('hc', ['kill', name]) };
+
+function writeJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(value, null, 2) + '\n');
+  fs.renameSync(`${file}.tmp`, file);
+}
+
+// One script at a time, and every change to state.json goes through here.
+async function locked(deps, work) {
+  const d = { ...DEPS, ...deps };
+  let held;
+  try {
+    held = await q.lock(q.SCRIPT_PORT, 'another queue script is running');
+    const state = q.readState(d.dir);
+    const save = () => writeJson(path.join(d.dir, 'state.json'), state);
+    const lines = await work(d, state, save);
+    d.log({ command: 'workers', result: lines });
+    return { ok: true, text: lines.join('\n') };
+  } catch (e) {
+    const reason = e instanceof q.Refused ? e.message : q.firstLine(e);
+    d.log({ command: 'workers', result: 'refused', reason });
+    return { ok: false, text: reason };
+  } finally {
+    held?.close();
+  }
+}
+
+// Fills the free slots once. An issue that was ever started is only started again when named.
+const start = (spec, deps) => locked(deps, async ({ login, live, launch, worktree, dir }, state, save) => {
+  if (state.paused) q.refuse('paused: run "queue resume" first');
+  const only = spec && issueOf(spec).key;
+  const settings = q.readSettings(dir);
+  const max = Math.min(MAX_WORKERS, Math.max(1, Math.floor(settings.max_workers) || 1));
+  const run = login();
+  const me = q.api(run, 'user').login;
+  if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
+  const running = live();
+  if (only) {
+    if (running.has(workerName(only))) q.refuse(`${only} already has a worker (${workerName(only)})`);
+    state.taken = state.taken.filter(k => k !== only);
+    if (state.workers[only]) state.handoff[only] = state.workers[only].approved; // continue it despite its status label
+  }
+  const repos = Object.keys(q.REPOS).map(name => q.readRepo(run, name, state));
+  const { next, skipped } = q.plan(repos, state);
+  if (only && !next.some(i => i.key === only)) q.refuse(`${only} would not run: ${skipped.find(i => i.key === only)?.why || 'it is not in the queue'}`);
+  const slots = [...running].filter(n => n.startsWith('q-'));
+  const lines = [];
+  for (const { key, repo, number, approved } of next) {
+    const name = workerName(key);
+    if (only ? key !== only : state.workers[key]) continue;
+    if (running.has(name)) continue;
+    if (slots.length >= max) { lines.push(`all ${max} worker slots are taken`); break; }
+    if (slots.filter(n => n.startsWith(`q-${repo.toLowerCase()}-`)).length >= (REPO_CAP[repo] ?? max)) { lines.push(`${key} waits: ${repo} is at its limit`); continue; }
+    // Recorded before anything starts, so a crash from here on can never lead to a second worker on its own.
+    state.workers[key] = { name, approved, started: new Date().toISOString() };
+    state.lastRepo = repo;
+    save();
+    try {
+      run('api', `repos/${q.OWNER}/${repo}/issues/${number}/labels`, '-f', 'labels[]=agent:developing');
+      launch({ name, key, repo, cwd: worktree(repo, number) });
+    } catch (e) {
+      lines.push(`${key} did not start: ${q.firstLine(e)}. Retry with "queue start ${key}".`);
+      continue;
+    }
+    slots.push(name);
+    lines.push(`started ${key} in ${name}`);
+  }
+  for (const [key, w] of Object.entries(state.workers))
+    if (!slots.includes(w.name) && skipped.some(i => i.key === key && /agent:/.test(i.why)))
+      lines.push(`${key} was started and has no worker: "queue start ${key}" continues it`);
+  return lines.length ? lines : ['nothing to start'];
+});
+
+// Ends worker terminals. Their records stay, so they are not restarted on their own.
+function end(keys, { live, kill }) {
+  const running = live();
+  return keys.map(key => {
+    if (!running.has(workerName(key))) return `${key} has no worker`;
+    kill(workerName(key));
+    return `stopped ${key}`;
+  });
+}
+
+const stop = (spec, deps) => locked(deps, async (d, state) => {
+  const running = d.live();
+  const keys = spec ? [issueOf(spec).key] : Object.keys(state.workers).filter(k => running.has(workerName(k)));
+  return keys.length ? end(keys, d) : ['no workers are running'];
+});
+
+const pause = (paused, deps) => locked(deps, async (d, state, save) => {
+  state.paused = paused;
+  save();
+  return [paused ? 'paused: no new workers until "queue resume" (running ones continue)' : 'resumed'];
+});
+
+const take = (spec, deps) => locked(deps, async (d, state, save) => {
+  const { key } = issueOf(spec);
+  if (!state.taken.includes(key)) state.taken.push(key);
+  save();
+  return [`${key} is yours: the queue leaves it alone until "queue start ${key}"`, ...end([key], d)];
+});
+
+const set = (args, deps) => locked(deps, async ({ dir }) => {
+  const settings = q.readSettings(dir);
+  const [a, b, c] = args;
+  if (a === 'max_workers' && /^[1-3]$/.test(b) && args.length === 2) settings.max_workers = Number(b);
+  else if (Object.hasOwn(q.REPOS, a) && b === 'permissions' && ['auto', 'skip'].includes(c) && args.length === 3) settings.permissions = { ...settings.permissions, [a]: c };
+  else q.refuse('usage: queue set max_workers 1|2|3\n       queue set <repo> permissions auto|skip');
+  writeJson(path.join(dir, 'settings.json'), settings);
+  return [`set ${args.join(' ')} (for new workers)`];
+});
+
+module.exports = { start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, profile, prompt };

@@ -5,6 +5,7 @@
 # agy takes its first prompt via -i (tab.new's task field would be passed as a bare arg and rejected).
 # Model: only Gemini ids (see SKILL.md). Folder must be in agy trustedWorkspaces or it blocks on a trust prompt.
 set -eu
+[[ -n "${QUEUE_WORKER:-}" ]] && { echo "queue workers use agy-hc.sh, not a tab" >&2; exit 2; }
 name="$1"; folder="$2"; prompt="$3"
 model="${AGY_MODEL:-gemini-helium-medium}"
 case "$model" in *[Cc]laude*|*gpt*|*GPT*|*oss*) echo "AGY_MODEL_REFUSED: $model" >&2; exit 5;; esac

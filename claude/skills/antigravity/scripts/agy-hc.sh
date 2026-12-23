@@ -2,6 +2,8 @@
 # Run agy-run.sh through herdr-core (hc exec) so agy.exe/node never open console windows.
 # Same args/output/exit codes as agy-run.sh. hc exec caps at 600s; for longer jobs use hc run --bg.
 # On Windows bash must be Git's: plain "bash" resolves to WSL inside the core.
+# A queue worker's shell is sandboxed with the limited login; hc would run agy outside both.
+[[ -n "${QUEUE_WORKER:-}" ]] && exec /bin/bash "$(dirname "$0")/agy-run.sh" "$@"
 case "$(uname -s)" in
   MINGW*|MSYS*) cwd="$(pwd -W)"; sh="C:\\Program Files\\Git\\bin\\bash.exe" ;;
   *) cwd="$PWD"; sh=/bin/bash ;;

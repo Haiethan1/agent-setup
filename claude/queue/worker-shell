@@ -1,0 +1,4 @@
+#!/bin/bash
+# CLAUDE_CODE_SHELL_PREFIX for queue workers: every shell command and hook runs in the worker's sandbox.
+# With QUEUE_SB unset sandbox-exec fails, so nothing runs unprotected.
+exec /usr/bin/sandbox-exec -f "$QUEUE_SB" /bin/bash -c "$1"

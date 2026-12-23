@@ -3,6 +3,7 @@
 //   queue merge ValorantApp#123        exit 0 merged, 1 refused, 2 unknown (look at the PR before trying again)
 // queue status: which issues would run, in what order, and why the others would not. It starts nothing.
 //   queue status [--comment]           --comment also updates the queue's own comment on each active release
+// queue start|stop|pause|resume|take|set: the workers, see workers.js.
 // Everything runs with the limited login. Anything that cannot be read means refuse.
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), net = require('net'), os = require('os'), path = require('path');
@@ -288,8 +289,8 @@ function readJson(file, defaults) {
 }
 
 // Keys are like "party-games#143". held: why. handoff: the approval time the issue was taken with.
-const readState = dir => readJson(path.join(dir, 'state.json'), { held: {}, taken: [], handoff: {}, lastRepo: '' });
-const readSettings = dir => readJson(path.join(dir, 'settings.json'), { max_workers: 2 });
+const readState = dir => readJson(path.join(dir, 'state.json'), { held: {}, taken: [], handoff: {}, lastRepo: '', workers: {}, paused: false });
+const readSettings = dir => readJson(path.join(dir, 'settings.json'), { max_workers: 2, permissions: {} });
 
 // The numbers of the list under "## <heading>". A list line that cannot be read stops everything, not just that line.
 // Anything that looks like a list or table line counts, so a mistyped one cannot drop out and activate a later release.
@@ -402,7 +403,7 @@ function judge(issue, key, inRelease, state) {
   if (open.length) return no('Blocked', `blocked by ${open.map(named).join(', ')}`);
   const other = issue.assignees.nodes.find(a => a.login !== OWNER);
   if (other) return no('Taken', `assigned to ${other.login}`);
-  return { status: 'Ready', urgent, handoff: handed };
+  return { status: 'Ready', urgent, handoff: handed, approved };
 }
 
 // One from each list in turn.
@@ -495,17 +496,39 @@ async function status({ comment = false } = {}, deps = {}) {
   }
 }
 
-module.exports = { status, plan, listed, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
+module.exports = { OWNER, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRepo, status, plan, listed, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
+
+// The worker commands, or null if this is not one.
+function workers(command, args) {
+  const w = require('./workers'); // needs this module's exports, so loaded here
+  const [spec] = args;
+  if (command === 'start' && args.length <= 1) return w.start(spec);
+  if (command === 'stop' && args.length <= 1) return w.stop(spec);
+  if ((command === 'pause' || command === 'resume') && !args.length) return w.pause(command === 'pause');
+  if (command === 'take' && args.length === 1) return w.take(spec);
+  if (command === 'set') return w.set(args);
+  if (command !== 'worker' || args.length !== 1) return null;
+  try { return Promise.resolve({ ok: true, code: w.worker(spec) }); }
+  catch (e) { return Promise.resolve({ ok: false, text: firstLine(e) }); }
+}
 
 if (require.main === module) {
-  const [command, spec, ...extra] = process.argv.slice(2);
-  if (command === 'status' && [undefined, '--comment'].includes(spec) && !extra.length) {
+  const [command, ...args] = process.argv.slice(2);
+  const [spec, ...extra] = args;
+  const work = workers(command, args);
+  if (work) {
+    work.then(({ ok, text, code }) => {
+      if (text) console.log(text);
+      process.exitCode = code ?? (ok ? 0 : 1);
+    });
+  } else if (command === 'status' && [undefined, '--comment'].includes(spec) && !extra.length) {
     status({ comment: spec === '--comment' }).then(({ ok, text }) => {
       console.log(text);
       process.exitCode = ok ? 0 : 1;
     });
   } else if (command !== 'merge' || !spec || extra.length) {
-    console.error('usage: queue merge <repo>#<number>\n       queue status [--comment]');
+    console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue start|stop [<repo>#<number>]', 'queue pause|resume',
+      'queue take <repo>#<number>', 'queue set max_workers 1|2|3', 'queue set <repo> permissions auto|skip'].join('\n       '));
     process.exit(1);
   } else {
     merge(spec).then(({ result, reason }) => {

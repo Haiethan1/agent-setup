@@ -1,0 +1,597 @@
+// node claude/queue/start.test.js
+const assert = require('assert');
+const { spawnSync } = require('child_process');
+const fs = require('fs'), os = require('os'), path = require('path');
+const q = require('./queue');
+const w = require('./workers');
+const { problem } = require('./worker-gate');
+
+const OWNER = 'Haiethan1';
+const T1 = '2026-12-01T10:00:00Z';
+const T2 = '2026-12-02T10:00:00Z';
+
+function makeIssue(number, opts = {}) {
+  const labels = opts.labels ?? ['agent:ready'];
+  const labelEvents = opts.labelEvents ?? labels.map(name => ({
+    __typename: 'LabeledEvent',
+    createdAt: opts.approvedAt ?? T2,
+    actor: { login: opts.labelActor ?? OWNER },
+    label: { name },
+  }));
+  const renameEvents = opts.renameEvents ?? [];
+  return {
+    number,
+    title: opts.title ?? `Issue ${number}`,
+    state: opts.state ?? 'OPEN',
+    stateReason: opts.stateReason ?? null,
+    body: opts.body ?? '',
+    author: opts.author !== undefined ? opts.author : { login: OWNER },
+    editor: opts.editor !== undefined ? opts.editor : null,
+    lastEditedAt: opts.lastEditedAt ?? null,
+    labels: { nodes: labels.map(name => ({ name })) },
+    assignees: { nodes: (opts.assignees ?? []).map(login => ({ login })) },
+    subIssues: { totalCount: opts.subIssues ?? 0 },
+    blockedBy: { nodes: (opts.blockedBy ?? []).map(b => ({
+      number: b.number,
+      state: b.state ?? 'OPEN',
+      stateReason: b.stateReason ?? null,
+      repository: { name: b.repo ?? 'ValorantApp' },
+    })) },
+    closedByPullRequestsReferences: { nodes: (opts.prs ?? []).map(p => ({
+      number: p.number,
+      state: p.state ?? 'OPEN',
+    })) },
+    timelineItems: { nodes: [...labelEvents, ...renameEvents] },
+  };
+}
+
+function makeWorld(mutate = () => {}) {
+  const world = {
+    me: OWNER,
+    repos: {
+      ValorantApp: {
+        issues: {
+          179: makeIssue(179, { title: 'Roadmap', body: '## Releases\n1. #100\n', labels: [] }),
+          100: makeIssue(100, { title: 'Release 1', body: '## Up next\n', labels: [] }),
+        },
+      },
+      'party-games': {
+        issues: {
+          1: makeIssue(1, { title: 'Roadmap', body: '## Releases\n1. #10\n', labels: [] }),
+          10: makeIssue(10, { title: 'Release 1', body: '## Up next\n', labels: [] }),
+        },
+      },
+    },
+    calls: [],
+    labelsAdded: [],
+    failLabel: null,
+  };
+  mutate(world);
+  return world;
+}
+
+function addIssue(world, repo, issue, { listInRelease } = {}) {
+  world.repos[repo].issues[issue.number] = issue;
+  if (listInRelease !== undefined) {
+    world.repos[repo].issues[listInRelease].body += `1. #${issue.number}\n`;
+  }
+}
+
+function fakeGh(world) {
+  return (...args) => {
+    world.calls.push(args);
+    const [cmd, ...rest] = args;
+    if (cmd === 'api' && rest[0] === 'user') {
+      return JSON.stringify({ login: world.me });
+    }
+    if (cmd === 'api' && rest[0] === 'graphql') {
+      assert.strictEqual(rest[1], '-f');
+      const query = rest[2].replace(/^query=/, '');
+      const m = query.match(/repository\(owner:"([^"]+)",name:"([^"]+)"\)\{(.*)\}$/s);
+      assert.ok(m, `unexpected graphql query: ${query}`);
+      const [, owner, name, fields] = m;
+      assert.strictEqual(owner, OWNER);
+      const repo = world.repos[name];
+      if (!repo) throw new Error(`unknown repo ${name}`);
+      if (fields.includes('labels:["agent:ready"]')) {
+        const nodes = Object.values(repo.issues)
+          .filter(i => i.state === 'OPEN' && i.labels.nodes.some(l => l.name === 'agent:ready'))
+          .map(i => ({ number: i.number }));
+        return JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, nodes } } } });
+      }
+      const data = {};
+      for (const match of fields.matchAll(/i(\d+):\s*issue\(number:(\d+)\)/g)) {
+        const num = Number(match[2]);
+        data[`i${match[1]}`] = repo.issues[num] || null;
+      }
+      return JSON.stringify({ data: { repository: data } });
+    }
+    if (cmd === 'api' && typeof rest[0] === 'string') {
+      const labelMatch = rest[0].match(/^repos\/Haiethan1\/([^/]+)\/issues\/(\d+)\/labels$/);
+      if (labelMatch) {
+        const [, repoName, numStr] = labelMatch;
+        const number = Number(numStr);
+        assert.deepStrictEqual(rest.slice(1), ['-f', 'labels[]=agent:developing']);
+        if (world.failLabel && world.failLabel(repoName, number)) throw new Error(`label failed for ${repoName}#${number}`);
+        const issue = world.repos[repoName].issues[number];
+        if (!issue.labels.nodes.some(l => l.name === 'agent:developing')) {
+          issue.labels.nodes.push({ name: 'agent:developing' });
+          issue.timelineItems.nodes.push({
+            __typename: 'LabeledEvent',
+            createdAt: T2,
+            actor: { login: OWNER },
+            label: { name: 'agent:developing' },
+          });
+        }
+        world.labelsAdded.push(`${repoName}#${number}`);
+        return '[]';
+      }
+    }
+    throw new Error(`unexpected gh args: ${JSON.stringify(args)}`);
+  };
+}
+
+function makeTempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'queue-start-test-'));
+}
+
+function readJsonFile(file) {
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+function makeDeps(world, dir, overrides = {}) {
+  const launched = [];
+  const killed = [];
+  const logs = [];
+  const running = overrides.running ?? new Set();
+  const deps = {
+    login: () => fakeGh(world),
+    log: e => logs.push(e),
+    dir,
+    live: () => new Set(running),
+    launch: info => { launched.push(info); running.add(info.name); },
+    worktree: (repo, number) => `/tmp/wt/${repo}-${number}`,
+    kill: name => { killed.push(name); running.delete(name); },
+    ...overrides,
+  };
+  return { deps, launched, killed, logs, running };
+}
+
+function listFiles(dir) {
+  const found = [];
+  if (!fs.existsSync(dir)) return found;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) found.push(...listFiles(full));
+    else found.push(full);
+  }
+  return found;
+}
+
+async function withDir(fn) {
+  const dir = makeTempDir();
+  try { return await fn(dir); }
+  finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+async function main() {
+  // 1. Default max_workers is 2; set max_workers 3 allows 3.
+  await withDir(async dir => {
+    const world = makeWorld(w => {
+      for (const n of [101, 102, 103, 104]) addIssue(w, 'ValorantApp', makeIssue(n), { listInRelease: 100 });
+    });
+    const { deps, launched } = makeDeps(world, dir);
+    const out = await w.start(undefined, deps);
+    assert.strictEqual(out.ok, true, out.text);
+    assert.strictEqual(launched.length, 2);
+    assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101', 'ValorantApp#102']);
+    assert.match(out.text, /all 2 worker slots are taken/);
+  });
+
+  await withDir(async dir => {
+    const world = makeWorld(w => {
+      for (const n of [101, 102, 103, 104]) addIssue(w, 'ValorantApp', makeIssue(n), { listInRelease: 100 });
+    });
+    const { deps, launched } = makeDeps(world, dir);
+    const setOut = await w.set(['max_workers', '3'], deps);
+    assert.strictEqual(setOut.ok, true, setOut.text);
+    const out = await w.start(undefined, deps);
+    assert.strictEqual(out.ok, true, out.text);
+    assert.strictEqual(launched.length, 3);
+    assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101', 'ValorantApp#102', 'ValorantApp#103']);
+    assert.match(out.text, /all 3 worker slots are taken/);
+  });
+
+  // 2. party-games is capped at 1 worker.
+  await withDir(async dir => {
+    const world = makeWorld(w => {
+      addIssue(w, 'party-games', makeIssue(11), { listInRelease: 10 });
+      addIssue(w, 'party-games', makeIssue(12), { listInRelease: 10 });
+      addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+    });
+    const { deps, launched } = makeDeps(world, dir);
+    const setOut = await w.set(['max_workers', '3'], deps);
+    assert.strictEqual(setOut.ok, true, setOut.text);
+    const out = await w.start(undefined, deps);
+    assert.strictEqual(out.ok, true, out.text);
+    assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101', 'party-games#11']);
+    assert.match(out.text, /party-games#12 waits: party-games is at its limit/);
+  });
+
+  // 3. A second start never launches an issue already recorded or live.
+  await withDir(async dir => {
+    const world = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+      addIssue(w, 'ValorantApp', makeIssue(102), { listInRelease: 100 });
+    });
+    const running = new Set([w.workerName('ValorantApp#102')]);
+    const { deps, launched } = makeDeps(world, dir, { running });
+    const first = await w.start(undefined, deps);
+    assert.strictEqual(first.ok, true, first.text);
+    assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
+
+    running.delete(w.workerName('ValorantApp#101')); // even if worker exits, record stays
+    const second = await w.start(undefined, deps);
+    assert.strictEqual(second.ok, true, second.text);
+    assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
+    assert.match(second.text, /ValorantApp#101 was started and has no worker/);
+  });
+
+  // 4. Launch throwing leaves the record so plain start does not restart it; start <repo>#<n> does.
+  await withDir(async dir => {
+    const world = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+    });
+    let shouldThrow = true;
+    const { deps, launched, running } = makeDeps(world, dir, {
+      launch: info => {
+        if (shouldThrow) throw new Error('hc run failed');
+        launched.push(info);
+        running.add(info.name);
+      },
+    });
+    const first = await w.start(undefined, deps);
+    assert.strictEqual(first.ok, true, first.text);
+    assert.match(first.text, /ValorantApp#101 did not start: hc run failed/);
+    assert.strictEqual(launched.length, 0);
+    const stateAfter = readJsonFile(path.join(dir, 'state.json'));
+    assert.ok(stateAfter.workers['ValorantApp#101'], 'record must remain after launch error');
+
+    shouldThrow = false;
+    const plain = await w.start(undefined, deps);
+    assert.strictEqual(plain.ok, true, plain.text);
+    assert.strictEqual(launched.length, 0);
+    assert.match(plain.text, /ValorantApp#101 was started and has no worker/);
+
+    const retry = await w.start('ValorantApp#101', deps);
+    assert.strictEqual(retry.ok, true, retry.text);
+    assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
+  });
+
+  // 5. Label call throwing leaves the record so plain start does not restart it; start <repo>#<n> does.
+  await withDir(async dir => {
+    const world = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+      w.failLabel = () => true;
+    });
+    const { deps, launched } = makeDeps(world, dir);
+    const first = await w.start(undefined, deps);
+    assert.strictEqual(first.ok, true, first.text);
+    assert.match(first.text, /ValorantApp#101 did not start: label failed for ValorantApp#101/);
+    assert.strictEqual(launched.length, 0);
+    assert.ok(readJsonFile(path.join(dir, 'state.json')).workers['ValorantApp#101']);
+
+    world.failLabel = null;
+    const plain = await w.start(undefined, deps);
+    assert.strictEqual(plain.ok, true, plain.text);
+    assert.strictEqual(launched.length, 0);
+
+    const retry = await w.start('ValorantApp#101', deps);
+    assert.strictEqual(retry.ok, true, retry.text);
+    assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101']);
+  });
+
+  // 6. Two concurrent start() calls never launch the same issue twice.
+  await withDir(async dir => {
+    const world = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+    });
+    const { deps, launched } = makeDeps(world, dir);
+    const [a, b] = await Promise.all([w.start(undefined, deps), w.start(undefined, deps)]);
+    assert.strictEqual(launched.length, 1);
+    assert.strictEqual([a, b].filter(r => r.ok).length, 1);
+    assert.match([a, b].find(r => !r.ok).text, /another queue script is running/);
+  });
+
+  // 7. start <key> refused while that worker is live.
+  await withDir(async dir => {
+    const world = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+    });
+    const running = new Set([w.workerName('ValorantApp#101')]);
+    const { deps, launched } = makeDeps(world, dir, { running });
+    const out = await w.start('ValorantApp#101', deps);
+    assert.strictEqual(out.ok, false);
+    assert.match(out.text, /already has a worker/);
+    assert.strictEqual(launched.length, 0);
+  });
+
+  // 8. paused refuses; resume allows.
+  await withDir(async dir => {
+    const world = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+    });
+    const { deps, launched } = makeDeps(world, dir);
+    const p = await w.pause(true, deps);
+    assert.strictEqual(p.ok, true);
+    const out = await w.start(undefined, deps);
+    assert.strictEqual(out.ok, false);
+    assert.match(out.text, /paused/);
+    assert.strictEqual(launched.length, 0);
+
+    const r = await w.pause(false, deps);
+    assert.strictEqual(r.ok, true);
+    const out2 = await w.start(undefined, deps);
+    assert.strictEqual(out2.ok, true, out2.text);
+    assert.strictEqual(launched.length, 1);
+  });
+
+  // 9. Login that is not Haiethan1 refuses with no launch.
+  await withDir(async dir => {
+    const world = makeWorld(w => {
+      w.me = 'someone-else';
+      addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+    });
+    const { deps, launched } = makeDeps(world, dir);
+    const out = await w.start(undefined, deps);
+    assert.strictEqual(out.ok, false);
+    assert.match(out.text, /not Haiethan1/);
+    assert.strictEqual(launched.length, 0);
+  });
+
+  // 10. hc listing failure refuses with no launch.
+  await withDir(async dir => {
+    const world = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+    });
+    const { deps, launched } = makeDeps(world, dir, {
+      live: () => { throw new Error('hc ls failed'); },
+    });
+    const out = await w.start(undefined, deps);
+    assert.strictEqual(out.ok, false);
+    assert.match(out.text, /hc ls failed/);
+    assert.strictEqual(launched.length, 0);
+  });
+
+  // 11. take kills the worker and start skips it.
+  await withDir(async dir => {
+    const world = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+      addIssue(w, 'ValorantApp', makeIssue(102), { listInRelease: 100 });
+    });
+    const { deps, launched, killed } = makeDeps(world, dir);
+    const start1 = await w.start(undefined, deps);
+    assert.strictEqual(start1.ok, true, start1.text);
+    const takeOut = await w.take('ValorantApp#101', deps);
+    assert.strictEqual(takeOut.ok, true, takeOut.text);
+    assert.deepStrictEqual(killed, [w.workerName('ValorantApp#101')]);
+    assert.ok(readJsonFile(path.join(dir, 'state.json')).taken.includes('ValorantApp#101'));
+
+    const start2 = await w.start('ValorantApp#102', deps);
+    assert.strictEqual(start2.ok, false);
+    const start3 = await w.start(undefined, deps);
+    assert.strictEqual(start3.ok, true, start3.text);
+    assert.deepStrictEqual(launched.map(l => l.key), ['ValorantApp#101', 'ValorantApp#102']);
+    // Even if taken before start, start skips it
+    const take2 = await w.take('ValorantApp#102', deps);
+    assert.strictEqual(take2.ok, true);
+    const world2 = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(103), { listInRelease: 100 });
+    });
+    const dir2 = makeTempDir();
+    try {
+      const m2 = makeDeps(world2, dir2);
+      await w.take('ValorantApp#103', m2.deps);
+      const out = await w.start(undefined, m2.deps);
+      assert.strictEqual(out.ok, true, out.text);
+      assert.strictEqual(m2.launched.length, 0);
+      assert.match(out.text, /nothing to start/);
+    } finally {
+      fs.rmSync(dir2, { recursive: true, force: true });
+    }
+  });
+
+  // 12. stop keeps records.
+  await withDir(async dir => {
+    const world = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+    });
+    const { deps, killed, running } = makeDeps(world, dir);
+    assert.strictEqual((await w.start(undefined, deps)).ok, true);
+    assert.strictEqual(running.has(w.workerName('ValorantApp#101')), true);
+    const stopOut = await w.stop(undefined, deps);
+    assert.strictEqual(stopOut.ok, true, stopOut.text);
+    assert.deepStrictEqual(killed, [w.workerName('ValorantApp#101')]);
+    assert.ok(readJsonFile(path.join(dir, 'state.json')).workers['ValorantApp#101']);
+  });
+
+  // 13. set validates input.
+  await withDir(async dir => {
+    const { deps } = makeDeps(makeWorld(), dir);
+    for (const bad of [
+      [],
+      ['max_workers'],
+      ['max_workers', '0'],
+      ['max_workers', '4'],
+      ['max_workers', 'abc'],
+      ['max_workers', '2', 'extra'],
+      ['unknown-repo', 'permissions', 'auto'],
+      ['party-games', 'permissions', 'yolo'],
+      ['party-games', 'permissions'],
+      ['party-games', 'permissions', 'skip', 'extra'],
+      ['party-games', 'other', 'skip'],
+    ]) {
+      const out = await w.set(bad, deps);
+      assert.strictEqual(out.ok, false, `expected set(${JSON.stringify(bad)}) to fail`);
+      assert.match(out.text, /usage:/);
+    }
+    assert.strictEqual((await w.set(['party-games', 'permissions', 'skip'], deps)).ok, true);
+    assert.strictEqual((await w.set(['ValorantApp', 'permissions', 'auto'], deps)).ok, true);
+    assert.deepStrictEqual(readJsonFile(path.join(dir, 'settings.json')).permissions, {
+      'party-games': 'skip',
+      ValorantApp: 'auto',
+    });
+  });
+
+  // 14. worker(): refuses an issue with no record.
+  await withDir(async dir => {
+    assert.throws(() => w.worker('ValorantApp#101', {
+      dir,
+      spawn: () => { throw new Error('should not spawn'); },
+      env: () => ({}),
+      sandbox: () => '(version 1)\n',
+    }), /was not started by queue start/);
+  });
+
+  // 15. worker(): argv uses --permission-mode auto by default and --dangerously-skip-permissions after set party-games permissions skip;
+  //     argv, every written file, and state.json never contain the token string; env has QUEUE_WORKER and QUEUE_SB.
+  await withDir(async dir => {
+    const token = 'github_pat_SUPER_SECRET_TEST_TOKEN_12345';
+    const state = {
+      workers: {
+        'ValorantApp#101': { name: 'q-valorantapp-101', approved: T1, started: T2 },
+        'party-games#11': { name: 'q-party-games-11', approved: T1, started: T2 },
+      },
+    };
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+
+    const calls = [];
+    const spawn = (cmd, argv, opts) => { calls.push({ cmd, argv, opts }); return { status: 0 }; };
+    const env = () => ({ GH_TOKEN: token, GIT_SSH_COMMAND: 'false' });
+    const sandbox = () => '(version 1)\n(allow default)\n';
+
+    assert.strictEqual(w.worker('ValorantApp#101', { dir, spawn, env, sandbox }), 0);
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].cmd, 'claude');
+    assert.deepStrictEqual(calls[0].argv.slice(0, 2), ['--permission-mode', 'auto']);
+    assert.strictEqual(calls[0].opts.env.QUEUE_WORKER, 'ValorantApp#101');
+    assert.ok(calls[0].opts.env.QUEUE_SB && fs.existsSync(calls[0].opts.env.QUEUE_SB));
+    assert.strictEqual(calls[0].opts.env.GH_TOKEN, token);
+
+    const { deps } = makeDeps(makeWorld(), dir);
+    assert.strictEqual((await w.set(['party-games', 'permissions', 'skip'], deps)).ok, true);
+    assert.strictEqual(w.worker('party-games#11', { dir, spawn, env, sandbox }), 0);
+    assert.strictEqual(calls.length, 2);
+    assert.strictEqual(calls[1].argv[0], '--dangerously-skip-permissions');
+    assert.ok(!calls[1].argv.includes('--permission-mode'));
+    assert.strictEqual(calls[1].opts.env.QUEUE_WORKER, 'party-games#11');
+
+    for (const c of calls) {
+      assert.ok(!c.argv.join(' ').includes(token), 'token leaked into argv');
+    }
+    for (const file of listFiles(dir)) {
+      const content = fs.readFileSync(file, 'utf8');
+      assert.ok(!content.includes(token), `token leaked into ${file}`);
+    }
+  });
+
+  // 16. workerEnv(env, login stub): drops SSH_AUTH_SOCK, sets GIT_SSH_COMMAND=false.
+  {
+    const stubEnv = {
+      TERM: 'xterm-256color',
+      SSH_AUTH_SOCK: '/tmp/ssh-agent.sock',
+      SECRET_KEY: 'should-drop',
+    };
+    const out = w.workerEnv(stubEnv, () => ({ GH_TOKEN: 'github_pat_fake', GH_CONFIG_DIR: '/tmp/gh-worker' }));
+    assert.strictEqual(out.SSH_AUTH_SOCK, undefined);
+    assert.strictEqual(out.SECRET_KEY, undefined);
+    assert.strictEqual(out.GIT_SSH_COMMAND, 'false');
+    assert.strictEqual(out.GIT_TERMINAL_PROMPT, '0');
+    assert.strictEqual(out.TERM, 'xterm-256color');
+    assert.strictEqual(out.GH_TOKEN, 'github_pat_fake');
+  }
+
+  // 17. profile({home, sock, root, repos, programs}) contains the denies.
+  {
+    const sb = w.profile({
+      home: '/Users/testuser',
+      sock: '/tmp/fake-ssh.sock',
+      root: '/opt/agent-setup',
+      repos: '/opt/repos',
+      programs: ['/usr/bin/security', '/usr/local/bin/hc'],
+    });
+    assert.match(sb, /^\(version 1\)\n\(allow default\)\n/);
+    assert.ok(sb.includes('(deny file-read* file-write*'));
+    assert.ok(sb.includes('"/Users/testuser/.ssh"'));
+    assert.ok(sb.includes('"/Users/testuser/.config/gh"'));
+    assert.ok(sb.includes('(deny file-write*'));
+    assert.ok(sb.includes('"/Users/testuser/.config/gh-worker"'));
+    assert.ok(sb.includes('"/Users/testuser/.claude/queue"'));
+    assert.ok(sb.includes('"/opt/agent-setup"'));
+    assert.ok(sb.includes('"/opt/repos/ValorantApp/.git/hooks"'));
+    assert.ok(sb.includes('"/opt/repos/party-games/.git/hooks"'));
+    assert.ok(sb.includes('"/Users/testuser/.claude/settings.json"'));
+    assert.ok(sb.includes('(deny process-exec'));
+    assert.ok(sb.includes('"/usr/bin/security"'));
+    assert.ok(sb.includes('"/usr/local/bin/hc"'));
+    assert.ok(sb.includes('(deny network-outbound (literal "/tmp/fake-ssh.sock")'));
+    assert.ok(sb.includes('"/Users/testuser/.local/state/herdr-core"'));
+  }
+
+  // 18. worker-gate problem(cmd): blocked and allowed tables.
+  {
+    const blocked = [
+      'queue merge ValorantApp#1',
+      'queue status',
+      'node /x/queue.js set max_workers 3',
+      'bash -c "queue pause"',
+      'gh pr review 1 --approve',
+      'gh pr edit 1 --add-reviewer x',
+      'gh issue edit 1 --add-label urgent',
+      'gh issue close 1',
+      'gh label create x',
+      'gh api repos/o/r/pulls/1/requested_reviewers -f reviewers[]=x',
+      'gh api repos/o/r/pulls/1/reviews -f event=APPROVE',
+      'gh api repos/o/r/issues/1/labels -f labels[]=urgent',
+      'gh api repos/o/r/issues/1 -X PATCH -f title=x',
+    ];
+    for (const cmd of blocked) {
+      assert.ok(problem(cmd), `expected blocked: ${cmd}`);
+    }
+
+    const allowed = [
+      'gh pr create --title test --body body',
+      'gh pr comment 1 --body hi',
+      'gh issue comment 1 --body hi',
+      'gh api repos/o/r/issues/1/comments -f body=x',
+      'gh api repos/o/r/issues/1',
+      'git push origin feature/x',
+      'gh pr view 1',
+    ];
+    for (const cmd of allowed) {
+      assert.strictEqual(problem(cmd), null, `expected allowed: ${cmd}`);
+    }
+  }
+
+  // 19. worker-gate.js as a subprocess with hook JSON on stdin.
+  {
+    const gate = path.join(__dirname, 'worker-gate.js');
+    const runGate = input => spawnSync(process.execPath, [gate], { input, encoding: 'utf8' });
+
+    const blockedRes = runGate(JSON.stringify({ tool_input: { command: 'gh issue close 1' } }));
+    assert.strictEqual(blockedRes.status, 2, blockedRes.stderr);
+
+    const badJsonRes = runGate('{not json');
+    assert.strictEqual(badJsonRes.status, 2, badJsonRes.stderr);
+
+    const allowedRes = runGate(JSON.stringify({ tool_input: { command: 'gh pr view 1' } }));
+    assert.strictEqual(allowedRes.status, 0, allowedRes.stderr);
+  }
+
+  console.log('ok');
+}
+
+main().catch(e => {
+  console.error(e);
+  process.exit(1);
+});
