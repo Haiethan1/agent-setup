@@ -224,6 +224,23 @@ function quickCheck({ url, head, develop, commands, env }) {
 // connection, 408, 5xx) may still merge.
 const REJECTED = /not mergeable|(Head|Base) branch was modified|rule violations|protected branch|required status check|approving review|Resource not accessible|HTTP (401|403|404|405|409|422)\b/i;
 
+// The runs that make develop broken: a workflow's newest push run there failed, or is being run again.
+function developFailures(run, repo) {
+  const newest = new Map(); // GitHub lists the newest first
+  for (const r of api(run, `repos/${repo}/actions/runs?branch=develop&event=push&per_page=30`).workflow_runs)
+    if (!newest.has(r.workflow_id)) newest.set(r.workflow_id, r);
+  return [...newest.values()].filter(r => r.status === 'completed' ? ['failure', 'timed_out', 'startup_failure'].includes(r.conclusion) : r.run_attempt > 1);
+}
+
+// Whether the PR closes a bug you labelled urgent: the one kind that merges while develop is broken.
+function fixesUrgent(run, { repo, number }) {
+  const [owner, name] = repo.split('/');
+  const pr = query(run, name, `pullRequest(number:${number}){closingIssuesReferences(first:10){nodes{repository{name owner{login}}
+    labels(first:50){nodes{name}} timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name updatedAt}}}}}}}`).pullRequest;
+  return pr.closingIssuesReferences.nodes.some(i => i.repository.name === name && i.repository.owner.login === owner
+    && ownerLabelled(i, 'bug') && ownerLabelled(i, 'urgent'));
+}
+
 // One merge request at most. What GitHub says afterwards is the result, not what the request returned.
 async function mergeOnce(run, { repo, number, config }, head, wait) {
   let error = null;
@@ -287,6 +304,7 @@ async function merge(spec, deps = {}) {
     if (unchecked) outcome = { result: 'unknown', reason: `merged by someone else at ${seen.head}, not the checked ${unchecked}` };
     else if (seen.merged) outcome = { result: 'merged', reason: 'it was already merged; nothing was sent' };
     else {
+      if (developFailures(run, t.repo).length && !fixesUrgent(run, t)) refuse('develop is broken: only the fix for an urgent bug merges until it is green');
       log({ ...at, result: 'merging', reason: `all checks passed on develop ${seen.develop}` });
       outcome = await mergeOnce(run, t, seen.head, wait);
     }
@@ -540,7 +558,7 @@ async function status({ comment = false } = {}, deps = {}) {
   }
 }
 
-module.exports = { ownerLabelled, OWNER, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRepo, status, plan, resume, geminiQuota, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
+module.exports = { developFailures, ownerLabelled, OWNER, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRepo, status, plan, resume, geminiQuota, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
 
 // The worker commands, or null if this is not one.
 function workers(command, args) {

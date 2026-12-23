@@ -85,6 +85,7 @@ function fakeGh(state) {
         if (state.prError) throw state.prError;
         return JSON.stringify(state.pr);
       }
+      if (url === `repos/${state.repo}/actions/runs?branch=develop&event=push&per_page=30`) return JSON.stringify({ workflow_runs: state.developRuns || [] });
       if (url === `repos/${state.repo}/git/ref/heads/develop`) return JSON.stringify({ object: { sha: state.develop } });
       if (url.startsWith(`repos/${state.repo}/activity?`)) {
         assert.deepStrictEqual(rest.slice(1), ['--paginate', '--slurp']);
@@ -322,6 +323,22 @@ async function main() {
   // Merged at another commit: by this request, or by someone else during the check.
   const other = 'eee1234deadbeef0000000000000000000000005';
   const moveAndMerge = s => { s.pr.head.sha = other; s.pr.merged = true; };
+  // A failed develop run stops every merge except the fix for a bug the owner labelled urgent.
+  {
+    const red = s => { s.developRuns = [{ id: 1, workflow_id: 1, status: 'completed', conclusion: 'failure', run_attempt: 2 }]; };
+    const state = makeState('ValorantApp', red);
+    const gh = fakeGh(state);
+    const bug = (names, actor) => ({ repository: { name: 'ValorantApp', owner: { login: 'Haiethan1' } }, labels: { nodes: names.map(name => ({ name })) },
+      timelineItems: { nodes: names.map(name => ({ createdAt: '2026-12-02T00:00:00Z', actor: { login: actor }, label: { name, updatedAt: '2026-12-01T00:00:00Z' } })) } });
+    let issue = bug(['bug'], 'Haiethan1');
+    const login = () => (...args) => args[1] === 'graphql' && args[3].includes('closingIssuesReferences')
+      ? JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: [issue] } } } } }) : gh(...args);
+    const held = await merge('ValorantApp#12', depsFor(state, { login }));
+    assert.deepStrictEqual([held.result, /develop is broken/.test(held.reason), state.merges.length], ['refused', true, 0]);
+    issue = bug(['bug', 'urgent'], 'Haiethan1');
+    assert.strictEqual((await merge('ValorantApp#12', depsFor(state, { login }))).result, 'merged');
+  }
+
   for (const [state, extra] of [[makeState('ValorantApp', s => { s.onMerge = moveAndMerge; }), {}], (s => [s, { check: () => moveAndMerge(s) }])(makeState())]) {
     const out = await merge('ValorantApp#12', depsFor(state, extra));
     assert.strictEqual(out.result, 'unknown', out.reason);

@@ -108,7 +108,13 @@ function fakeGh(world) {
       }
       return JSON.stringify({ data: { repository: data } });
     }
+    if (cmd === 'api' && rest[0] === '-X' && rest[2].endsWith('/rerun-failed-jobs')) {
+      if (world.noRerun) throw new Error('HTTP 403');
+      return '';
+    }
     if (cmd === 'api' && typeof rest[0] === 'string') {
+      const runs = rest[0].match(/^repos\/Haiethan1\/([^/]+)\/actions\/runs\?branch=develop/);
+      if (runs) return JSON.stringify({ workflow_runs: world.runs?.[runs[1]] || [] });
       if (/\/comments\?/.test(rest[0])) return '[[]]';
       const labelMatch = rest[0].match(/^repos\/Haiethan1\/([^/]+)\/issues\/(\d+)\/labels$/);
       if (labelMatch) {
@@ -1232,6 +1238,24 @@ async function main() {
     const before = calls.length;
     assert.strictEqual((await w.undo('ValorantApp#8', m.deps)).ok, false);
     assert.strictEqual(calls.length, before + 1);
+  });
+
+  // A broken develop holds its repo. The failed run is tried once more before the owner hears of it.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const failed = { id: 7, workflow_id: 1, status: 'completed', conclusion: 'failure', run_attempt: 1 };
+    world.runs = { ValorantApp: [failed, { ...failed, id: 6, conclusion: 'success' }] };
+    const m = makeDeps(world, dir);
+    await w.start(undefined, m.deps);
+    assert.ok(world.calls.some(c => c.join(' ').endsWith('actions/runs/7/rerun-failed-jobs')));
+    assert.deepStrictEqual([m.launched.length, m.pings.length], [0, 0]);
+    failed.run_attempt = 2;
+    await w.start(undefined, m.deps);
+    await w.start(undefined, m.deps);
+    assert.deepStrictEqual([m.launched.length, m.pings.filter(p => /develop is broken/.test(p)).length], [0, 1]);
+    failed.conclusion = 'success';
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 1);
   });
 
   // A worker's shell cannot plant what Claude or git would run outside the sandbox.

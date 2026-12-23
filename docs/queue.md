@@ -49,6 +49,10 @@ For `ship-issue` and `shape-repo`, repos are also expected to state commands, na
 
 `queue add` does not exist yet. To add a repo, edit `REPOS` in `claude/queue/queue.js` (setting `port`, `roadmap`, `admin`, `results`, `jobs`, and `check`). Per-repo worker limits live in `REPO_CAP` in `claude/queue/workers.js` (currently `party-games: 1`).
 
+## Broken develop
+
+develop is broken when a workflow's newest push run on it failed. The script reruns the failed jobs once first. While it is broken, that repo starts and merges nothing but fixes for bugs you labelled `bug` and `urgent`; a typed `queue start <repo>#<n>` still starts.
+
 ## Morning summary
 
 While the timer is on, its first run after 7:00 sends one message: the last day's numbers, every issue approved since the last summary, and what is waiting for you, held, in review or blocked. Only repo, issue number and status. If it does not arrive, check the Mac.

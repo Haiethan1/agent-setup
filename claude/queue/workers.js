@@ -528,6 +528,26 @@ const undo = (spec, deps) => locked(deps, async (d, state, save) => {
   return lines;
 });
 
+// The repos whose develop is broken. A test that failed at random gets one more run before you hear of it.
+function brokenDevelop(run, state, save, tell) {
+  const broken = new Set();
+  for (const name of Object.keys(q.REPOS)) {
+    const repo = `${q.OWNER}/${name}`;
+    const failed = q.developFailures(run, repo);
+    let real = false;
+    for (const r of failed.filter(x => x.status === 'completed')) {
+      if (r.run_attempt > 1) real = true;
+      else try { run('api', '-X', 'POST', `repos/${repo}/actions/runs/${r.id}/rerun-failed-jobs`); }
+      catch { real = true; } // the token may not allow it
+    }
+    if (failed.length) broken.add(name);
+    const told = state.broken?.[name];
+    if (real && !told) { state.broken = { ...state.broken, [name]: true }; save(); tell(`${name}: develop is broken, so only urgent bugs start or merge`); }
+    if (!failed.length && told) { delete state.broken[name]; save(); }
+  }
+  return broken;
+}
+
 // Fills the free slots once. An issue that was ever started is only started again when named.
 // The timer ("queue tick", deps.auto) does the same after a bare "queue start", until "queue stop".
 const start = (spec, deps, { fresh: startOver = false } = {}) => locked(deps, async (d, state, save, tell) => {
@@ -615,14 +635,16 @@ const start = (spec, deps, { fresh: startOver = false } = {}) => locked(deps, as
     save();
   }
   if (state.paused) return lines;
+  const broken = brokenDevelop(run, state, save, tell);
   const low = (next.length && gemini()?.filter(x => x.left < GEMINI_LOW)) || [];
   const soon = low.every(x => x.resets - Date.now() <= HOUR);
-  for (const { key, repo, number, approved, high, geminiBest } of next) {
+  for (const { key, repo, number, approved, high, urgent, geminiBest } of next) {
     const name = workerName(key);
     const before = state.workers[key];
     if (before?.failed) continue;
     if (only ? key !== only : before && (before.stopped || (!before.handedOff && !again.has(key)))) continue;
     if (running.has(name)) continue;
+    if (!only && !urgent && broken.has(repo)) { lines.push(`${key} waits: ${repo}'s develop is broken`); continue; }
     // High priority runs on Claude regardless, and so does everything while the owner is using up the week.
     if (low.length && !only && !high && raised === WEEKLY_STOP && (geminiBest || soon)) {
       lines.push(`${key} waits: Gemini has ${Math.min(...low.map(x => x.left))}% left, and ${geminiBest ? 'it is labelled gemini-best' : 'is back within an hour'}`);
