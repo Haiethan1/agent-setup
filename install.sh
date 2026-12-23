@@ -81,6 +81,6 @@ node "$repo/claude/hooks/check-registered.js" || cat >&2 <<EOF
 !!!!!!!!!!  WARNING: HOOKS ARE NOT SET UP  !!!!!!!!!!
 The hook files are linked, but Claude Code only runs hooks listed in ~/.claude/settings.json.
 Until the merge gate is listed there, direct merges and pushes to main are NOT blocked.
-Add the "hooks" block from this file to it, then run install.sh again:
+Add the entries in this file to it (keep the hooks it already has), then run install.sh again:
   $repo/claude/settings.hooks.json
 EOF
