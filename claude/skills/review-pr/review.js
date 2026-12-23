@@ -97,7 +97,7 @@ function buildPrompt(run, repo, { pr, head, me }) {
   ].filter(Boolean).join('\n\n') };
 }
 
-const linesOf = review => review.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').split(/[\n\u2028\u2029]/);
+const linesOf = review => review.replace(/[\x00-\x08\x0b-\x1f\x7f]|\p{Cf}/gu, '').split(/[\n\u2028\u2029]/);
 // Approving needs the last line to be "VERDICT: ok" and no other mention of a verdict in any spelling, so a quoted
 // or planted "ok" cannot override a "changes needed" written some other way.
 function verdictEvent(review, partial) {
@@ -197,7 +197,9 @@ const hash = text => crypto.createHash('sha256').update(text).digest('hex').slic
 function identifies(text) {
   const own = [os.homedir(), os.userInfo().username, os.hostname().split('.')[0]];
   const word = s => new RegExp(`(?<![a-z0-9])${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`, 'i');
-  const seen = text.replace(/\p{Cf}/gu, ''); // invisible characters do not show once rendered
+  // Invisible characters, backslashes and tags do not show once rendered. "<a@b.co>" does, so check both forms.
+  const shown = text.replace(/\p{Cf}|\\/gu, '');
+  const seen = shown + '\n' + shown.replace(/<[^>]*>/g, '');
   // "&#64;" and "%40" are ways to write "@" that this cannot read.
   return /[\w.+-]+@[\w-]+\.[a-z]{2,}|&#x?\d|&commat;|%40/i.test(seen) || own.some(s => s && word(s).test(seen));
 }
@@ -205,10 +207,13 @@ function identifies(text) {
 // Posts exactly the approved text, and only while the PR is still at the reviewed commit.
 function post(run, dir, approved, as = 'comment') {
   if (!Object.hasOwn(EVENTS, as)) throw new Error(`not posted: say ${Object.keys(EVENTS).join(', ')}`);
-  const { repo, number, head, opened } = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+  const { repo, number, head, base, opened } = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
   const body = fs.readFileSync(path.join(dir, 'draft.md'), 'utf8');
   if (hash(body) !== approved) throw new Error('not posted: the draft is not the text that was approved');
-  if (api(run, `repos/${repo}/pulls/${number}`).head.sha !== head) throw new Error('not posted: the PR has a new commit, review it again');
+  const now = api(run, `repos/${repo}/pulls/${number}`);
+  if (now.head.sha !== head) throw new Error('not posted: the PR has a new commit, review it again');
+  // A new base changes what merges without changing the head.
+  if (base && now.base.ref !== base) throw new Error('not posted: the PR base changed, review it again');
   // GitHub does not let you approve your own PR, and merge-gate.js looks for its reviews among the comments.
   if (opened !== false && as !== 'comment') throw new Error('not posted: your own PR can only get a comment');
   const to = opened !== false ? [`repos/${repo}/issues/${number}/comments`]
@@ -223,7 +228,7 @@ async function start(spec, wanted, run = gh, autoPost = false) {
   const { head, mine, opened, pr } = info;
   const dir = path.join(os.homedir(), '.claude', 'review-drafts', `${repo.replace('/', '-')}-${number}-${head.slice(0, 7)}`);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ repo, number, head, opened }));
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ repo, number, head, base: pr.base.ref, opened }));
   // Only facts that the author cannot write text into are returned.
   const out = { repo, number, head, mine, dir };
   if (mine) {
@@ -240,7 +245,7 @@ async function start(spec, wanted, run = gh, autoPost = false) {
   };
   let notPosted;
   if (autoPost) {
-    const unread = write(UNREAD, body => body.replace(/@(?=\w)/g, '@\u{200b}')); // unread text must not ping anyone
+    const unread = write(UNREAD, body => body.replace(/@(?=\w)/g, '@\u{200b}').replace(/^(\s*)\//gm, '$1\u{200b}/')); // unread text must not ping anyone or run a bot command
     const as = opened ? 'comment' : verdictEvent(review, prompt.partial);
     try {
       if (process.platform !== 'darwin') throw new Error('posting unread is only tested on macOS');

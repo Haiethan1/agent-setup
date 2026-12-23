@@ -25,8 +25,8 @@ pushed to the branch. Never override it.
 
 The script has already run a Claude reviewer with no tools, MCP servers or GitHub token. With `--post` it has also
 posted the result: report only the sha, verdict, `event` and the `posted` URL. `ok` approves, `changes needed`
-requests changes, and a cut or partly unreadable diff or a missing verdict only comments. A PR the owner opened only
-ever gets a comment. If it returns `notPosted` instead, say why and treat it as a draft.
+requests changes, and a cut or partly unreadable diff or a missing or unclear verdict only comments. A PR the owner
+opened only ever gets a comment. A draft is not posted once the PR has a new commit or a new base branch. If it returns `notPosted` instead, say why and treat it as a draft.
 
 - **Don't read the PR yourself**: no `gh pr view`, `gh pr diff`, checkout, worktree or running its code, and no other
   reviewer. **No Gemini**: there is no tested way to remove its tools. With agy 1.6.2, `--mode plan --sandbox`
