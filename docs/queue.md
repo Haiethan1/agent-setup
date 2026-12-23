@@ -34,7 +34,7 @@ If an issue's title or body changes after `agent:ready` was added, it is held un
 ### Protected and high-impact path files
 Both files are read from `develop`, never from the PR, and both must exist and list at least one glob:
 - `.github/protected-paths.txt` — any matching changed or renamed file refuses `queue merge`.
-- `.github/high-impact-paths.txt` — required to exist and be non-empty; its one-review path is not implemented yet.
+- `.github/high-impact-paths.txt` — required to exist and be non-empty; a PR touching one always needs both reviews.
 
 ### CI job names
 Every listed job must succeed in the newest `pull_request` run on the PR head:
@@ -85,7 +85,6 @@ State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/set
 - **Sandboxing is best-effort:** Claude itself runs outside the sandbox so it can stay signed in via the keychain; only its shell commands and file tools are restricted. `worker-gate.js` blocks direct `queue`, review, label, and issue-edit `gh` calls in Bash, but a script file or `curl` can bypass it.
 - **Hardcoded config:** `OWNER`, `REPOS`, and `REPO_CAP` live in code; there is no `queue add`.
 - **One-shot:** `queue start` fills slots once (no daemon loop) and does not automatically run `queue merge` when a PR opens.
-- **Unfinished high-impact path:** `.github/high-impact-paths.txt` must exist and be non-empty, but its one-review flow is not implemented.
 - **Admin flag on `party-games`:** `queue merge` passes `--admin` only to skip the approval nobody can give yet.
 - **Usage gating:** `queue start` refuses when Claude usage is unknown, runs at most 1 worker if the 5-hour reading is not fresh (older than 30 minutes or after a reset), stops at 80% 5-hour (reserving 7% per running worker), and stops at 90% weekly unless raised with `weekly_stop`.
 - **Merge scope:** `queue merge` only merges owner PRs targeting `develop` and refuses forks, drafts, and owner-wait labels. On exit `2` (unknown), inspect the PR before retrying.
