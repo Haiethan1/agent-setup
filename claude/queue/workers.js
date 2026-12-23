@@ -22,6 +22,7 @@ const NUDGE = 'Queue check: you have been idle for a while, and the network may 
 const OVERTIME = 'Queue check: this issue has had 2 hours. Hand off now: follow "Handoff" in the ship-issue skill.';
 
 const workerName = key => `q-${key.replace('#', '-').toLowerCase()}`;
+const ofRepo = repo => new RegExp(`^q-${repo.toLowerCase().replace(/\./g, '\\.')}-\\d+$`);
 const real = p => { try { return fs.realpathSync(p); } catch { return p; } };
 const out = (command, args, options) => execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, ...options });
 
@@ -499,22 +500,30 @@ function recover({ dir, live, now }, error) {
   const state = { ...q.readState(dir), paused: true };
   const started = new Date(now()).toISOString();
   for (const name of running) {
-    const repo = Object.keys(q.REPOS).find(r => name.startsWith(`q-${r.toLowerCase()}-`));
+    const repo = Object.keys(q.REPOS).find(r => ofRepo(r).test(name));
     const number = repo && name.slice(repo.length + 3);
     // Stopped: closed when it reports, never restarted on its own.
-    if (/^\d+$/.test(number)) state.workers[`${repo}#${number}`] = { name, started, approved: started, stopped: true };
+    if (repo) state.workers[`${repo}#${number}`] = { name, started, approved: started, stopped: true };
   }
   return state;
 }
 
 // "queue add": a repo joins once nothing it needs is missing. It joins without merge rights and runs one worker.
 const LABELS = ['agent:ready', 'agent:developing', 'agent:reviewing', 'agent:waiting', 'needs-owner', 'bug', 'urgent'];
-const add = (spec, deps) => locked(deps, async ({ login, dir, repos = reposDir() }) => {
+const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = reposDir() }, state) => {
   const at = path.resolve(spec), name = path.basename(at);
   if (Object.hasOwn(q.REPOS, name)) q.refuse(`${name} is already a queue repo`);
   // The sandbox and the worktrees expect every queue repo beside the others.
   if (name === 'agent-setup') q.refuse('agent-setup is never a queue repo: the queue runs from it');
-  if (!/^[\w.-]+$/.test(name) || path.dirname(at) !== repos || !fs.existsSync(path.join(at, '.git'))) q.refuse(`${at} is not a checkout directly under ${repos}`);
+  // Worker terminal names are q-<repo>-<issue>: letters, digits and "-", 32 characters.
+  if (!/^[a-z0-9-]{1,23}$/i.test(name)) q.refuse(`${name}: a queue repo's name is at most 23 letters, digits or "-"`);
+  // A link or a linked worktree would leave the real hooks and settings outside what the sandbox protects.
+  const isDir = p => { try { return fs.lstatSync(p).isDirectory(); } catch { return false; } };
+  if (path.dirname(at) !== repos || !isDir(at) || !isDir(path.join(at, '.git'))) q.refuse(`${at} is not a checkout directly under ${repos}`);
+  // A running worker's sandbox was written without this repo, so it could still write its hooks.
+  if ([...live()].some(n => n.startsWith('q-'))) q.refuse('workers are running: run this when none are');
+  const origin = spawnSync('git', ['-C', at, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }).stdout.trim();
+  if (!new RegExp(`github\\.com[:/]${q.OWNER}/${name}(\\.git)?/?$`, 'i').test(origin)) q.refuse(`${at}: its origin is not github.com/${q.OWNER}/${name}`);
   const run = login(), slug = `repos/${q.OWNER}/${name}`;
   const missing = [];
   const need = (what, read) => { try { if (read() !== false) return; } catch (e) { if (!/HTTP 404/.test(`${e.message} ${e.stderr || ''}`)) throw e; } missing.push(what); };
@@ -529,11 +538,20 @@ const add = (spec, deps) => locked(deps, async ({ login, dir, repos = reposDir()
     .find(i => !i.pull_request && /^## Releases\s*$/m.test(i.body || ''));
   if (!roadmap) missing.push('an open roadmap issue of yours with a "## Releases" heading');
   if (missing.length) q.refuse(`${name} is missing:\n- ${missing.join('\n- ')}`);
+  const config = { roadmap: roadmap.number, merge: false, cap: 1 };
+  // One repo the queue cannot read stops every repo, so read it the way "queue start" will before adding it.
+  q.REPOS[name] = config;
+  try { q.readRepo(run, name, state); q.developFailures(run, `${q.OWNER}/${name}`); }
+  finally { delete q.REPOS[name]; }
   const file = path.join(dir, 'repos.json');
   let added = {};
   try { added = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-  writeJson(file, { ...added, [name]: { roadmap: roadmap.number, merge: false, cap: 1 } });
-  return [`added ${name} (roadmap #${roadmap.number}): one worker, and you merge its PRs`];
+  writeJson(file, { ...added, [name]: config });
+  // Until now workers could write here, and git runs these outside their sandbox.
+  let hooks = [];
+  try { hooks = fs.readdirSync(path.join(at, '.git', 'hooks')).filter(f => !f.endsWith('.sample')); } catch {}
+  return [`added ${name} (roadmap #${roadmap.number}): one worker, and you merge its PRs`,
+    ...(hooks.length ? [`check these git hooks are yours: ${hooks.join(', ')}`] : [])];
 });
 
 // "queue undo": GitHub opens the reverting PR, which you review and merge like any other.
@@ -564,8 +582,8 @@ function brokenDevelop(run, state, save, tell) {
     const failed = q.developFailures(run, repo);
     let real = false;
     for (const r of failed.filter(x => x.status === 'completed')) {
-      if (r.run_attempt > 1) real = true;
-      else if (r.latest && !state.broken?.[name]) try { run('api', '-X', 'POST', `repos/${repo}/actions/runs/${r.id}/rerun-failed-jobs`); }
+      if (r.run_attempt > 1 || !r.latest) real = true; // nothing left to rerun
+      else try { run('api', '-X', 'POST', `repos/${repo}/actions/runs/${r.id}/rerun-failed-jobs`); }
       catch { real = true; } // the token may not allow it
     }
     if (failed.length) broken.add(name);
@@ -682,7 +700,7 @@ const start = (spec, deps, { fresh: startOver = false } = {}) => locked(deps, as
     if (slots.length >= max) { lines.push(fresh ? `all ${max} worker slots are taken` : 'no fresh usage reading, so only one worker runs: run "queue start" again after any Claude session has worked a little'); break; }
     const need = five.used + PER_WORKER * slots.length;
     if (need >= FIVE_HOUR_STOP) { lines.push(`${key} waits: 5-hour usage is ${five.used}% and ${slots.length} worker(s) are running (${need}% of ${FIVE_HOUR_STOP}%)`); break; }
-    if (slots.filter(n => n.startsWith(`q-${repo.toLowerCase()}-`)).length >= (q.REPOS[repo].cap ?? max)) { lines.push(`${key} waits: ${repo} is at its limit`); continue; }
+    if (slots.filter(n => ofRepo(repo).test(n)).length >= (q.REPOS[repo].cap ?? max)) { lines.push(`${key} waits: ${repo} is at its limit`); continue; }
     tried.add(key);
     const aside = startOver || before?.aside; // still owed if an earlier try failed before it was done
     // Recorded before anything starts, so a crash from here on can never lead to a second worker on its own.

@@ -1256,28 +1256,50 @@ async function main() {
     failed.conclusion = 'success';
     await w.start(undefined, m.deps);
     assert.strictEqual(m.launched.length, 1);
+    // A newer run cancelled by hand leaves the failure standing, with nothing to rerun: still say so.
+    const before = m.pings.length;
+    world.runs = { ValorantApp: [{ ...failed, id: 9, conclusion: 'cancelled' }, { ...failed, id: 8, conclusion: 'failure', run_attempt: 1 }] };
+    await w.start(undefined, m.deps);
+    assert.ok(m.pings.slice(before).some(p => /develop is broken/.test(p)));
   });
 
   // "queue add" lists everything missing, and writes the repo only when nothing is.
   await withDir(async dir => {
     const repos = path.join(dir, 'code'), at = path.join(repos, 'toy');
-    fs.mkdirSync(path.join(at, '.git'), { recursive: true });
+    const cp = require('child_process');
+    cp.execFileSync('git', ['init', '-q', at]);
+    cp.execFileSync('git', ['-C', at, 'remote', 'add', 'origin', 'https://github.com/someone/toy.git']);
     let labels = [], body = 'no heading';
     const login = () => (...args) => {
       const url = args[1];
       if (url.includes('/contents/REVIEW.md')) { if (!labels.length) throw new Error('HTTP 404'); return '{}'; }
       if (url.includes('/labels?')) return JSON.stringify([labels.map(name => ({ name }))]);
       if (url.includes('/issues?')) return JSON.stringify([[{ number: 3, body }]]);
+      if (url.includes('/actions/runs')) return '{"workflow_runs":[]}';
       return '{"name":"toy"}';
     };
     const m = makeDeps(makeWorld(), dir, { login, repos });
+    assert.ok(/origin/.test((await w.add(at, m.deps)).text));
+    cp.execFileSync('git', ['-C', at, 'remote', 'set-url', 'origin', 'git@github.com:Haiethan1/toy.git']);
     const no = await w.add(at, m.deps);
     assert.ok(!no.ok && /REVIEW.md/.test(no.text) && /agent:ready/.test(no.text) && /roadmap/.test(no.text));
     assert.ok(!fs.existsSync(path.join(dir, 'repos.json')));
     assert.strictEqual((await w.add(dir, m.deps)).ok, false);
+    fs.symlinkSync(at, path.join(repos, 'link'));
+    assert.ok(/not a checkout/.test((await w.add(path.join(repos, 'link'), m.deps)).text));
+    assert.ok(/23 letters/.test((await w.add(path.join(repos, 'a.b'), m.deps)).text));
+    m.running.add('q-valorantapp-1');
+    assert.ok(/running/.test((await w.add(at, m.deps)).text));
+    m.running.clear();
     labels = ['agent:ready', 'agent:developing', 'agent:reviewing', 'agent:waiting', 'needs-owner', 'bug', 'urgent'];
     body = '## Releases\n1. #4\n';
-    assert.strictEqual((await w.add(at, m.deps)).ok, true);
+    const queue = require('./queue'), readRepo = queue.readRepo;
+    queue.readRepo = () => queue.refuse('unreadable list line');
+    assert.ok(/unreadable/.test((await w.add(at, m.deps)).text) && !fs.existsSync(path.join(dir, 'repos.json')));
+    queue.readRepo = () => ({});
+    try { assert.strictEqual((await w.add(at, m.deps)).ok, true); }
+    finally { queue.readRepo = readRepo; }
+    assert.ok(!queue.REPOS.toy);
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'repos.json'), 'utf8')), { toy: { roadmap: 3, merge: false, cap: 1 } });
   });
 

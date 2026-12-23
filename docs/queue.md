@@ -49,7 +49,7 @@ For `ship-issue` and `shape-repo`, repos are also expected to state commands, na
 
 ## Adding a repo
 
-`queue add <path>` takes a checkout beside the other queue repos. It needs, on GitHub:
+Run `queue add <path>` while no worker is running. It takes a real checkout (not a link or worktree) beside the other queue repos, with a name of at most 23 letters, digits or `-`, and `origin` on your GitHub. It needs, on GitHub:
 
 - a `develop` branch with `AGENTS.md`, `REVIEW.md` and workflows
 - the labels `agent:ready`, `agent:developing`, `agent:reviewing`, `agent:waiting`, `needs-owner`, `bug` and `urgent`
