@@ -612,6 +612,7 @@ async function main() {
   // The gate: attached short flags and labels on new issues are blocked; reading and quoting are not.
   for (const cmd of ['gh pr create -lurgent', 'gh issue create -t x -lagent:ready', 'gh pr create -rfoo', 'gh pr edit 1 -l=urgent', 'gh issue new -l urgent',
     "gh api repos/o/r/issues -f title=x -f 'labels[]=urgent' -f 'labels[]=bug'", 'gh api repos/o/r/issues --input i.json',
+    'gh api repos/o/r/issues -f title=x -F \'labels=["bug", "urgent"]\'',
     'echo \'{"labels":["urgent"]}\' | gh api repos/o/r/issues --input -']) assert.ok(problem(cmd), `expected blocked: ${cmd}`);
   for (const cmd of ['gh label list', 'gh issue list --label agent:ready', 'gh pr list -l urgent', 'gh pr create -t x -b y -lbug',
     "gh api repos/o/r/issues/9/comments -f body='see https://github.com/o/r/issues/12 and /labels'",
@@ -624,6 +625,7 @@ async function main() {
     for (const p of ['.zshenv', '.gitconfig']) assert.ok(s.permissions.deny.includes(`Edit(/${home}/${p})`), p);
     for (const p of ['.ssh', '.config/gh', '.config/gh-worker', '.local/bin']) assert.ok(s.permissions.deny.includes(`Edit(/${home}/${p}/**)`), p);
     assert.ok(s.permissions.deny.includes(`Read(/${home}/.ssh/**)`));
+    assert.ok(s.permissions.deny.some(rule => rule.endsWith('/ValorantApp/.git/config)')));
     assert.strictEqual(s.env.CLAUDE_CODE_RETRY_WATCHDOG, '1');
     assert.strictEqual(s.env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS, '1000');
     assert.strictEqual(s.autoContinueAtUsageLimit, false);

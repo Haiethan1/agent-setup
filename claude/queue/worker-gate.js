@@ -33,7 +33,7 @@ function ghProblem(args, stdin) {
   if (/requested_reviewers|requestReviews|pulls\/\d+\/reviews|PullRequestReview/i.test(where)) return 'posting or requesting a review';
   if (/\/labels\b|LabelsToLabelable|LabelsFromLabelable|updateLabel|(update|close|delete|reopen|transfer)Issue\b/i.test(where)) return 'changing labels or issues';
   if (/\/issues\/\d+(?![\/\d])/.test(where)) return 'editing an issue';
-  if (/(^| |\{|,)"?labels(\[\])?"?\s*[=:][^ ]*\s*"?(agent:|urgent)/i.test(text) || /createIssue\b.*labelIds/is.test(text)) return 'setting a status label';
+  if (/(^| |\{|,)"?labels(\[\])?"?\s*[=:]\s*(\[[^\]]*?)?["']?(agent:|urgent)/i.test(text) || /createIssue\b.*labelIds/is.test(text)) return 'setting a status label';
   if (rest && /\/issues\/?$/.test(where) && a.includes('--input')) return 'creating an issue from a file, which could set labels';
   return null;
 }

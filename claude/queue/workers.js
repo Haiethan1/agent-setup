@@ -47,8 +47,11 @@ function guarded({ home = os.homedir(), root = ROOT, repos = reposDir() } = {}) 
     folders: [...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.local/bin', 'Library/LaunchAgents',
       '.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'), root, path.join(repos, 'agent-setup'),
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))],
-    files: at('.claude/settings.json', '.claude/settings.local.json',
+    // A checkout's config can name programs that the owner's next git command runs. git still works without
+    // writing it; only upstream tracking is not recorded.
+    files: [...at('.claude/settings.json', '.claude/settings.local.json',
       '.zshrc', '.zshenv', '.zprofile', '.zlogin', '.bashrc', '.bash_profile', '.profile', '.gitconfig'),
+    ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'config'))],
   };
 }
 
