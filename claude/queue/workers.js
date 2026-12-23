@@ -11,7 +11,7 @@ const report = require('./report');
 const ROOT = path.resolve(__dirname, '..', '..'); // this copy of agent-setup
 const MAX_WORKERS = 3;
 const PER_WORKER = 7; // percent of the 5-hour window to leave for each worker already running
-const FIVE_HOUR_STOP = 80, WEEKLY_STOP = 90;
+const FIVE_HOUR_STOP = 80, WEEKLY_STOP = 90, WEEKLY_GEMINI_BEST = 80;
 const HANDOFF_FIVE = 90, HANDOFF_WEEK = 97; // a running worker saves its work and closes
 const GEMINI_LOW = 30, HOUR = 3600000; // the last of Gemini is kept for running workers and reviews
 const FRESH = 30 * 60e3, MAX_AGE = 8 * 86400e3;
@@ -737,6 +737,11 @@ const start = (spec, deps, { fresh: startOver = false, retry = false } = {}) => 
     if (only ? key !== only : before && (before.stopped || (!before.handedOff && !again.has(key)))) continue;
     if (running.has(name)) continue;
     if (!only && !urgent && broken.has(repo)) { lines.push(`${key} waits: ${repo}'s develop is broken`); continue; }
+    // What is left of the week goes to the issues that lean least on Claude.
+    if (week.used >= WEEKLY_GEMINI_BEST && !only && !urgent && !geminiBest && raised === WEEKLY_STOP) {
+      lines.push(`${key} waits: Claude weekly usage is ${week.used}%, so only gemini-best and urgent issues start`);
+      continue;
+    }
     // High priority runs on Claude regardless, and so does everything while the owner is using up the week.
     if (low.length && !only && !high && raised === WEEKLY_STOP && (geminiBest || soon)) {
       lines.push(`${key} waits: Gemini has ${Math.min(...low.map(x => x.left))}% left, and ${geminiBest ? 'it is labelled gemini-best' : 'is back within an hour'}`);

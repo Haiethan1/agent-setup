@@ -291,6 +291,23 @@ async function main() {
   }
   assert.match(w.prompt('party-games#11', { solo: true }), /do this work yourself/);
 
+  // From 80% of the week only gemini-best and urgent issues start, unless named or the stop was raised.
+  for (const [labels, used, raise, named, starts] of [
+    [[], 79, false, false, true], [[], 80, false, false, false], [['priority: high'], 80, false, false, false],
+    [['gemini-best'], 80, false, false, true], [['bug', 'urgent'], 80, false, false, true],
+    [[], 80, true, false, true], [[], 80, false, true, true],
+  ]) {
+    await withDir(async dir => {
+      const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11, { labels: ['agent:ready', ...labels] }), { listInRelease: 10 }));
+      if (raise) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ weekly_stop: { percent: 95, resets_at: 1 } }));
+      const { deps, launched } = makeDeps(world, dir, {
+        usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used, resets_at: 1 }, fresh: true }),
+      });
+      const out = await w.start(named ? 'party-games#11' : undefined, deps);
+      assert.strictEqual(launched.length, starts ? 1 : 0, `${labels} ${used} ${raise} ${named}: ${out.text}`);
+    });
+  }
+
   // A raised weekly stop never starts a worker that would hand off at once.
   await withDir(async dir => {
     const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
