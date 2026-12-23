@@ -41,7 +41,8 @@ function makeIssue(number, opts = {}) {
       number: p.number,
       state: p.state ?? 'OPEN',
     })) },
-    timelineItems: { nodes: [...labelEvents, ...renameEvents] },
+    timelineItems: { nodes: labelEvents },
+    renames: { nodes: renameEvents },
   };
 }
 
@@ -541,6 +542,15 @@ async function main() {
     };
     const out = await status({}, { login: () => run, log: () => {}, dir: path.join(os.tmpdir(), 'queue-status-none') });
     assert.match(out.text, /more than 100 issues labelled agent:ready/);
+  }
+  // A rename after handoff holds. Renames have their own window, so label events cannot push them out.
+  {
+    const w = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101, { labels: ['agent:developing'], renameEvents: [{ __typename: 'RenamedTitleEvent', createdAt: T3 }] }), { listInRelease: 100 });
+    });
+    const out = await runStatus(w, { state: { handoff: { 'ValorantApp#101': T2 } } });
+    assert.match(out.text, /ValorantApp#101\s+text changed after approval/);
+    assert.ok(w.calls.some(c => String(c[3]).includes('renames:timelineItems(last:1,itemTypes:[RENAMED_TITLE_EVENT])')));
   }
 
   console.log('ok');

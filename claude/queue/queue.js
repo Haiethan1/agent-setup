@@ -312,8 +312,8 @@ const ISSUE = `number title state stateReason lastEditedAt
   labels(first:50){pageInfo{hasNextPage} nodes{name}} assignees(first:10){pageInfo{hasNextPage} nodes{login}} subIssues{totalCount}
   blockedBy(first:50){pageInfo{hasNextPage} nodes{number state stateReason repository{name}}}
   closedByPullRequestsReferences(first:20,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state}}
-  timelineItems(last:100,itemTypes:[LABELED_EVENT,RENAMED_TITLE_EVENT]){nodes{__typename
-    ... on LabeledEvent{createdAt actor{login} label{name}} ... on RenamedTitleEvent{createdAt}}}`;
+  timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name}}}}
+  renames:timelineItems(last:1,itemTypes:[RENAMED_TITLE_EVENT]){nodes{... on RenamedTitleEvent{createdAt}}}`;
 const ROADMAP = 'number title state body author{login} lastEditedAt editor{login} closed:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{actor{login}}}}';
 const PAGED = ['labels', 'assignees', 'blockedBy', 'closedByPullRequestsReferences'];
 
@@ -391,7 +391,7 @@ function judge(issue, key, inRelease, state) {
   if (!approved) return no('Not approved', labels.includes('agent:ready') ? `agent:ready was not added by ${OWNER}` : 'needs agent:ready');
   const urgent = Boolean(ownerLabelled(issue, 'bug') && ownerLabelled(issue, 'urgent'));
   if (!inRelease && !urgent) return no('Ready', 'not in the active release, and not an urgent bug');
-  const edited = [issue.lastEditedAt, ...issue.timelineItems.nodes.filter(e => e.__typename === 'RenamedTitleEvent').map(e => e.createdAt)]
+  const edited = [issue.lastEditedAt, ...issue.renames.nodes.map(e => e.createdAt)]
     .filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b)).pop();
   if (edited && Date.parse(edited) >= Date.parse(approved)) return no('Held', 'text changed after approval: read it, then remove and add agent:ready');
   const blockers = issue.blockedBy.nodes;
