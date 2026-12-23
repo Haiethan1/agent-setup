@@ -1,0 +1,385 @@
+// node claude/queue/queue.test.js
+const assert = require('assert');
+const { execFileSync } = require('child_process');
+const fs = require('fs'), os = require('os'), path = require('path');
+const { REPOS, Refused, limitedLogin, globs, quickCheck, lock, merge } = require('./queue');
+
+const OWNER = 'Haiethan1';
+const HEAD = 'abc1234deadbeef0000000000000000000000001';
+const DEVELOP = 'def5678deadbeef0000000000000000000000002';
+const TS = '2026-12-22T23:53:12.2524136Z ';
+
+const rev = (who, sha = HEAD.slice(0, 7), verdict = 'ok', mergeLine = 'MERGE: claude', mine = true) => ({
+  viewerDidAuthor: mine,
+  body: `## Automated review (${who})\n\nCommit ${sha}\n\n${mergeLine}\n\nVERDICT: ${verdict}`,
+});
+
+const guardLog = ({ base = 'origin/develop', body = 'No removed assertions, new [Ignore]s, deleted tests or re-approved snapshots.' } = {}) => [
+  `${TS}##[group]Run python3 -I tools/guard/guard.py --base "${base}" --ci`,
+  `${TS}${body}`,
+].join('\n');
+
+const replayLog = ({ base = 'origin/develop', verdict = 'IDENTICAL: the change does not alter any post.' } = {}) => [
+  `${TS}##[group]Run python3 -I tools/replay/replay.py --base "${base}" --synthetic --ci`,
+  `${TS}${verdict}`,
+].join('\n');
+
+function makeState(name = 'ValorantApp', mutate = () => {}) {
+  const repo = `${OWNER}/${name}`;
+  const cfg = REPOS[name];
+  const jobs = cfg.jobs.map((j, i) => ({ id: 100 + i, name: j, status: 'completed', conclusion: 'success' }));
+  const state = {
+    repo,
+    me: OWNER,
+    develop: DEVELOP,
+    pr: {
+      number: 12,
+      created_at: '2026-12-22T09:00:00Z',
+      state: 'open',
+      draft: false,
+      merged: false,
+      changed_files: 1,
+      user: { login: OWNER },
+      head: { sha: HEAD, ref: 'feat/test', repo: { full_name: repo } },
+      base: { ref: 'develop', repo: { full_name: repo } },
+      labels: [],
+    },
+    prViewHead: null,
+    activity: [
+      { activity_type: 'branch_creation', actor: { login: OWNER }, after: '0000000' },
+      { activity_type: 'push', actor: { login: OWNER }, after: HEAD },
+    ],
+    comments: [rev('Claude sonnet'), rev('Gemini')],
+    protectedText: 'secrets/**\n**/AGENTS.md\n',
+    highImpactText: 'src/core/**\n',
+    files: [{ filename: 'src/app.js', status: 'modified' }],
+    reviews: [],
+    siblings: [],
+    events: [],
+    runs: [{ id: 10, path: '.github/workflows/ci.yml', created_at: '2026-12-22T10:00:00Z', run_number: 1, status: 'completed', conclusion: 'success' }],
+    jobsByRun: { 10: jobs },
+    logs: {
+      'test-guard': guardLog(),
+      replay: replayLog(),
+    },
+    failApi: null,
+    prError: null,
+    onMerge: s => { s.pr.merged = true; },
+    merges: [],
+    calls: [],
+  };
+  mutate(state);
+  return state;
+}
+
+function fakeGh(state) {
+  const jobNames = () => new Map(Object.values(state.jobsByRun).flat().map(j => [String(j.id), j.name]));
+  return (...args) => {
+    state.calls.push(args);
+    const [cmd, ...rest] = args;
+    if (cmd === 'api') {
+      const url = rest[0];
+      if (state.failApi && state.failApi(url, rest)) throw new Error(`HTTP 500 for ${url}`);
+      if (url === 'user') return JSON.stringify({ login: state.me });
+      if (url === `repos/${state.repo}/pulls/${state.pr.number}`) {
+        if (state.prError) throw state.prError;
+        return JSON.stringify(state.pr);
+      }
+      if (url === `repos/${state.repo}/git/ref/heads/develop`) return JSON.stringify({ object: { sha: state.develop } });
+      if (url.startsWith(`repos/${state.repo}/activity?`)) {
+        assert.deepStrictEqual(rest.slice(1), ['--paginate', '--slurp']);
+        return JSON.stringify([state.activity]);
+      }
+      if (url === `repos/${state.repo}/contents/.github/protected-paths.txt?ref=${state.develop}`) {
+        if (state.protectedText === null) throw new Error('HTTP 404: Not Found');
+        return state.protectedText;
+      }
+      if (url === `repos/${state.repo}/contents/.github/high-impact-paths.txt?ref=${state.develop}`) {
+        if (state.highImpactText === null) throw new Error('HTTP 404: Not Found');
+        return state.highImpactText;
+      }
+      if (url === `repos/${state.repo}/pulls/${state.pr.number}/files?per_page=100`) {
+        assert.deepStrictEqual(rest.slice(1), ['--paginate', '--slurp']);
+        return JSON.stringify([state.files]);
+      }
+      if (url === `repos/${state.repo}/actions/runs?head_sha=${state.pr.head.sha}&event=pull_request&per_page=100`) {
+        assert.deepStrictEqual(rest.slice(1), ['--paginate', '--slurp']);
+        return JSON.stringify([{ workflow_runs: state.runs }]);
+      }
+      if (url === `repos/${state.repo}/pulls/${state.pr.number}/reviews?per_page=100`) return JSON.stringify([state.reviews]);
+      if (url === `repos/${state.repo}/issues/${state.pr.number}/events?per_page=100`) return JSON.stringify([state.events]);
+      if (url === `repos/${state.repo}/commits/${state.pr.head.sha}/pulls?per_page=100`) return JSON.stringify([[state.pr, ...state.siblings]]);
+      const jobsMatch = url.match(new RegExp(`^repos/${state.repo}/actions/runs/(\\d+)/jobs\\?per_page=100$`));
+      if (jobsMatch) {
+        assert.deepStrictEqual(rest.slice(1), ['--paginate', '--slurp']);
+        return JSON.stringify([{ jobs: state.jobsByRun[Number(jobsMatch[1])] || [] }]);
+      }
+      const logMatch = url.match(new RegExp(`^repos/${state.repo}/actions/jobs/(\\d+)/logs$`));
+      if (logMatch) {
+        assert.deepStrictEqual(rest.slice(1), ['--allow-escape-sequences']);
+        const name = jobNames().get(logMatch[1]);
+        if (!name || !(name in state.logs)) throw new Error(`missing log for job ${logMatch[1]}`);
+        return state.logs[name];
+      }
+    }
+    if (cmd === 'pr' && rest[0] === 'view') {
+      assert.deepStrictEqual(rest, ['view', String(state.pr.number), '-R', state.repo, '--json', 'headRefOid,comments']);
+      return JSON.stringify({ headRefOid: state.prViewHead ?? state.pr.head.sha, comments: state.comments });
+    }
+    if (cmd === 'pr' && rest[0] === 'merge') {
+      state.merges.push(args);
+      if (state.onMerge) state.onMerge(state, args);
+      return '';
+    }
+    throw new Error(`unexpected gh args: ${JSON.stringify(args)}`);
+  };
+}
+
+const depsFor = (state, extra = {}) => ({
+  login: () => fakeGh(state),
+  check: () => {},
+  wait: async () => {},
+  log: () => {},
+  ...extra,
+});
+
+async function main() {
+  // 1. Happy paths: ValorantApp (no --admin) and party-games (--admin).
+  for (const [name, admin] of [['ValorantApp', false], ['party-games', true]]) {
+    const state = makeState(name);
+    const entries = [];
+    const out = await merge(`${name}#12`, depsFor(state, { log: e => entries.push(e) }));
+    assert.deepStrictEqual(entries.map(e => e.result), ['merging', 'merged'], `${name}: log`);
+    assert.ok(entries.every(e => e.reason && e.pr === 12), `${name}: log reasons`);
+    assert.strictEqual(out.result, 'merged', `${name}: ${out.reason}`);
+    assert.strictEqual(state.merges.length, 1, `${name}: merge call count`);
+    const call = state.merges[0];
+    assert.ok(call.includes('--match-head-commit') && call[call.indexOf('--match-head-commit') + 1] === HEAD, name);
+    assert.strictEqual(call.includes('--admin'), admin, `${name}: --admin`);
+  }
+
+  // 2. Refused cases with NO merge call.
+  const refusedCases = [
+    ['contributor PR', 'ValorantApp#12', /contributors/, s => { s.pr.user.login = 'someone'; }],
+    ['fork', 'ValorantApp#12', /fork/, s => { s.pr.head.repo.full_name = 'someone/ValorantApp'; }],
+    ['someone else pushed', 'ValorantApp#12', /only Haiethan1 pushed/, s => { s.activity.push({ activity_type: 'push', actor: { login: 'other' }, after: '111' }); }],
+    ['base main', 'ValorantApp#12', /targets main/, s => { s.pr.base.ref = 'main'; }],
+    ['stacked base', 'ValorantApp#12', /targets feat\/other/, s => { s.pr.base.ref = 'feat/other'; }],
+    ['draft', 'ValorantApp#12', /draft/, s => { s.pr.draft = true; }],
+    ['closed', 'ValorantApp#12', /closed/, s => { s.pr.state = 'closed'; }],
+    ['label needs-owner', 'ValorantApp#12', /needs-owner/, s => { s.pr.labels = [{ name: 'needs-owner' }]; }],
+    ['label needs-human', 'ValorantApp#12', /needs-human/, s => { s.pr.labels = [{ name: 'needs-human' }]; }],
+    ['label agent:waiting', 'ValorantApp#12', /agent:waiting/, s => { s.pr.labels = [{ name: 'agent:waiting' }]; }],
+    ['missing review', 'ValorantApp#12', /Gemini/, s => { s.comments = [rev('Claude sonnet')]; }],
+    ['changes needed', 'ValorantApp#12', /Claude/, s => { s.comments = [rev('Claude sonnet', HEAD.slice(0, 7), 'changes needed'), rev('Gemini')]; }],
+    ['commit added after review', 'ValorantApp#12', /VERDICT: ok/, s => { s.comments = [rev('Claude sonnet', '9999999'), rev('Gemini', '9999999')]; }],
+    ['MERGE: owner', 'ValorantApp#12', /MERGE: claude/, s => { s.comments = [rev('Claude sonnet', HEAD.slice(0, 7), 'ok', 'MERGE: owner'), rev('Gemini')]; }],
+    ['protected file', 'ValorantApp#12', /protected files/, s => { s.files = [{ filename: 'secrets/a.txt', status: 'modified' }]; }],
+    ['renamed away from protected path', 'ValorantApp#12', /protected files.*secrets\/a\.txt/, s => { s.files = [{ filename: 'src/moved.txt', previous_filename: 'secrets/a.txt', status: 'renamed' }]; }],
+    ['missing protected list', 'ValorantApp#12', /protected-paths\.txt/, s => { s.protectedText = null; }],
+    ['empty protected list', 'ValorantApp#12', /lists nothing/, s => { s.protectedText = '# comment only\n\n'; }],
+    ['missing high-impact list', 'ValorantApp#12', /high-impact-paths\.txt/, s => { s.highImpactText = null; }],
+    ['file count mismatch', 'ValorantApp#12', /listed 1 of 2/, s => { s.pr.changed_files = 2; }],
+    ['CI job failed', 'ValorantApp#12', /build-and-test is failure/, s => { s.jobsByRun[10][0].conclusion = 'failure'; }],
+    ['CI run in progress', 'ValorantApp#12', /in_progress/, s => { s.runs[0].status = 'in_progress'; s.runs[0].conclusion = null; }],
+    ['required job missing', 'ValorantApp#12', /no successful run of: docker/, s => { s.jobsByRun[10] = s.jobsByRun[10].filter(j => j.name !== 'docker'); }],
+    ['newer run failed after older success', 'ValorantApp#12', /failure/, s => {
+      s.runs.push({ id: 11, path: '.github/workflows/ci.yml', run_number: 2, status: 'completed', conclusion: 'failure' });
+    }],
+    ['guard has findings', 'ValorantApp#12', /test-weakening guard/, s => { s.logs['test-guard'] = guardLog({ body: '2 finding(s)' }); }],
+    ['replay DIFFERENT', 'ValorantApp#12', /DIFFERENT/, s => { s.logs.replay = replayLog({ verdict: 'DIFFERENT: post 1 changed' }); }],
+    ['replay SKIPPED', 'ValorantApp#12', /SKIPPED/, s => { s.logs.replay = replayLog({ verdict: 'SKIPPED: no baseline' }); }],
+    ['replay wrong base', 'ValorantApp#12', /did not run against develop/, s => { s.logs.replay = replayLog({ base: 'origin/feat/other' }); }],
+    ['unreadable API call', 'ValorantApp#12', /could not check/, s => { s.failApi = url => url.startsWith('repos/'); }],
+    ['wrong login user', 'ValorantApp#12', /not Haiethan1/, s => { s.me = 'other-user'; }],
+    ['changes requested', 'ValorantApp#12', /changes requested by friend/, s => { s.reviews = [{ user: { login: 'friend' }, state: 'CHANGES_REQUESTED' }, { user: { login: 'friend' }, state: 'COMMENTED' }]; }],
+    ['base changed after CI', 'ValorantApp#12', /base branch changed/, s => { s.events = [{ event: 'base_ref_changed', created_at: '2026-12-22T11:00:00Z' }]; }],
+    ['later quoted ok', 'ValorantApp#12', /Claude/, s => { s.comments = [rev('Claude sonnet', HEAD.slice(0, 7), 'changes needed\nVERDICT: ok'), rev('Gemini')]; }],
+    ['protected directory', 'ValorantApp#12', /protected files/, s => { s.protectedText = 'secrets/\n'; s.files = [{ filename: 'secrets/a.txt' }]; }],
+    ['another open PR at this head', 'ValorantApp#12', /PR #13/, s => { s.siblings = [{ number: 13, state: 'open', head: { sha: HEAD } }]; }],
+    ['only a run older than the PR', 'ValorantApp#12', /no successful run/, s => { s.runs[0].created_at = '2026-12-22T08:00:00Z'; }],
+    ['non-queue repo', 'other/repo#1', /not a queue repo/, () => {}],
+  ];
+  for (const [label, spec, pattern, mutate] of refusedCases) {
+    const state = makeState('ValorantApp', mutate);
+    const out = await merge(spec, depsFor(state));
+    assert.strictEqual(out.result, 'refused', `${label}: got ${out.result} (${out.reason})`);
+    assert.match(out.reason, pattern, label);
+    assert.strictEqual(state.merges.length, 0, `${label}: must not merge`);
+  }
+
+  // 3. Changes during deps.check and already merged.
+  for (const [label, pattern, during] of [
+    ['PR moved during check', /moved while being checked/, s => {
+      const next = 'bbb1234deadbeef0000000000000000000000003';
+      s.pr.head.sha = next;
+      s.activity.push({ activity_type: 'push', actor: { login: OWNER }, after: next });
+      s.comments = [rev('Claude sonnet', next.slice(0, 7)), rev('Gemini', next.slice(0, 7))];
+    }],
+    ['develop moved during check', /moved while being checked/, s => { s.develop = 'ccc1234deadbeef0000000000000000000000004'; }],
+    ['label appeared during check', /needs-owner/, s => { s.pr.labels = [{ name: 'needs-owner' }]; }],
+  ]) {
+    const state = makeState('ValorantApp');
+    const out = await merge('ValorantApp#12', depsFor(state, { check: () => during(state) }));
+    assert.strictEqual(out.result, 'refused', `${label}: ${out.reason}`);
+    assert.match(out.reason, pattern, label);
+    assert.strictEqual(state.merges.length, 0, `${label}: must not merge`);
+  }
+  {
+    const state = makeState('ValorantApp', s => { s.pr.merged = true; });
+    const out = await merge('ValorantApp#12', depsFor(state));
+    assert.strictEqual(out.result, 'merged');
+    assert.match(out.reason, /already merged/);
+    assert.strictEqual(state.merges.length, 0);
+  }
+
+  // 4. Dropped connections and GraphQL errors on merge.
+  {
+    const state = makeState('ValorantApp', s => {
+      s.onMerge = st => { st.pr.merged = true; throw new Error('connection reset by peer'); };
+    });
+    const first = await merge('ValorantApp#12', depsFor(state));
+    assert.strictEqual(first.result, 'merged');
+    assert.strictEqual(state.merges.length, 1);
+    const second = await merge('ValorantApp#12', depsFor(state));
+    assert.strictEqual(second.result, 'merged');
+    assert.strictEqual(state.merges.length, 1, 'second merge() must not send another merge call');
+  }
+  {
+    const state = makeState('ValorantApp', s => {
+      s.onMerge = () => { throw new Error('connection reset by peer'); };
+    });
+    const out = await merge('ValorantApp#12', depsFor(state));
+    assert.strictEqual(out.result, 'unknown');
+    assert.strictEqual(state.merges.length, 1);
+  }
+  {
+    const state = makeState('ValorantApp', s => {
+      s.onMerge = st => { st.prError = new Error('HTTP 502'); throw new Error('connection reset by peer'); };
+    });
+    const out = await merge('ValorantApp#12', depsFor(state));
+    assert.strictEqual(out.result, 'unknown');
+    assert.match(out.reason, /cannot be read/);
+    assert.strictEqual(state.merges.length, 1);
+  }
+  {
+    const state = makeState('ValorantApp', s => {
+      s.onMerge = () => { throw new Error('GraphQL: Pull Request is not mergeable'); };
+    });
+    const out = await merge('ValorantApp#12', depsFor(state));
+    assert.strictEqual(out.result, 'refused');
+    assert.match(out.reason, /GraphQL:/);
+    assert.strictEqual(state.merges.length, 1);
+  }
+
+  // Ambiguous errors: the merge lands after the first read, so never "refused".
+  for (const message of ['GraphQL: Something went wrong while executing your query.', 'HTTP 408: Request Timeout']) {
+    const state = makeState('ValorantApp', s => { s.onMerge = () => { throw new Error(message); }; });
+    const out = await merge('ValorantApp#12', depsFor(state, { wait: async ms => { if (ms) state.pr.merged = true; } }));
+    assert.strictEqual(out.result, 'merged', `${message}: ${out.reason}`);
+  }
+  // Merged at another commit: by this request, or by someone else during the check.
+  const other = 'eee1234deadbeef0000000000000000000000005';
+  const moveAndMerge = s => { s.pr.head.sha = other; s.pr.merged = true; };
+  for (const [state, extra] of [[makeState('ValorantApp', s => { s.onMerge = moveAndMerge; }), {}], (s => [s, { check: () => moveAndMerge(s) }])(makeState())]) {
+    const out = await merge('ValorantApp#12', depsFor(state, extra));
+    assert.strictEqual(out.result, 'unknown', out.reason);
+  }
+
+  // 5. quickCheck with real temporary git repos.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-test-'));
+  try {
+    const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
+    const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { env: gitEnv, encoding: 'utf8' }).trim();
+    const repo = path.join(tmp, 'repo');
+    fs.mkdirSync(repo);
+    git(repo, 'init', '-q', '-b', 'develop');
+    fs.writeFileSync(path.join(repo, 'target.txt'), 'ok\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'init');
+    const base = git(repo, 'rev-parse', 'HEAD');
+
+    // Branch A renames target.txt -> renamed.txt.
+    git(repo, 'checkout', '-q', '-b', 'branch-a', base);
+    git(repo, 'mv', 'target.txt', 'renamed.txt');
+    git(repo, 'commit', '-q', '-m', 'rename');
+    const headA = git(repo, 'rev-parse', 'HEAD');
+
+    // Branch B adds ref.txt pointing at target.txt.
+    git(repo, 'checkout', '-q', '-b', 'branch-b', base);
+    fs.writeFileSync(path.join(repo, 'ref.txt'), 'target.txt\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'ref');
+    const headB = git(repo, 'rev-parse', 'HEAD');
+
+    // Passing check: ref.txt references a file that exists.
+    const checkCmd = [[process.execPath, '-e', "const fs=require('fs'); if(fs.existsSync('ref.txt')){ const f=fs.readFileSync('ref.txt','utf8').trim(); if(!fs.existsSync(f)) process.exit(1); }"]];
+    quickCheck({ url: repo, head: headA, develop: base, commands: checkCmd, env: process.env });
+    quickCheck({ url: repo, head: headB, develop: base, commands: checkCmd, env: process.env });
+
+    // Merging A into develop, then quickCheck(B, developA) must fail.
+    git(repo, 'checkout', '-q', 'develop');
+    git(repo, 'merge', '-q', '--no-ff', '--no-edit', headA);
+    const developA = git(repo, 'rev-parse', 'HEAD');
+    assert.throws(() => quickCheck({ url: repo, head: headB, develop: developA, commands: checkCmd, env: process.env }), Refused);
+
+    // Passing branch on developA succeeds.
+    git(repo, 'checkout', '-q', '-b', 'branch-c', developA);
+    fs.writeFileSync(path.join(repo, 'ok.txt'), 'fine\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'ok');
+    const headC = git(repo, 'rev-parse', 'HEAD');
+    quickCheck({ url: repo, head: headC, develop: developA, commands: checkCmd, env: process.env });
+
+    // Merge conflict throws Refused.
+    git(repo, 'checkout', '-q', '-b', 'conflict-1', developA);
+    fs.writeFileSync(path.join(repo, 'same.txt'), 'one\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'c1');
+    const devConflict = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'checkout', '-q', '-b', 'conflict-2', developA);
+    fs.writeFileSync(path.join(repo, 'same.txt'), 'two\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'c2');
+    const headConflict = git(repo, 'rev-parse', 'HEAD');
+    assert.throws(() => quickCheck({ url: repo, head: headConflict, develop: devConflict, commands: checkCmd, env: process.env }), Refused);
+
+    const leak = [[process.execPath, '-e', "console.log(['github', 'pat', 'SECRET'].join('_')); process.exit(1)"]];
+    assert.throws(() => quickCheck({ url: repo, head: headA, develop: base, commands: leak, env: process.env }),
+      e => e.message.includes('[token]') && !e.message.includes('github_pat_SECRET'));
+
+    // 6. limitedLogin, lock, globs.
+    assert.throws(() => limitedLogin({}, path.join(tmp, 'missing'), () => { throw new Error('nope'); }), Refused);
+    const ghDir = path.join(tmp, 'gh-worker');
+    fs.mkdirSync(ghDir);
+    assert.throws(() => limitedLogin({ GITHUB_TOKEN: 'ghp_old' }, ghDir, () => 'gho_x\n'), Refused);
+    const env = limitedLogin({ HOME: '/h', PATH: '/usr/bin', GITHUB_TOKEN: 'ghp_old' }, ghDir, () => 'github_pat_123\n');
+    assert.strictEqual(env.GH_TOKEN, 'github_pat_123');
+    assert.strictEqual(env.GH_CONFIG_DIR, ghDir);
+    assert.strictEqual('GITHUB_TOKEN' in env, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  const held = await lock(0);
+  try {
+    await assert.rejects(() => lock(held.address().port), Refused);
+  } finally {
+    held.close();
+  }
+
+  const gs = globs('src/**/*.js\ndir/*.md\n**/AGENTS.md\n');
+  assert.ok(gs[0].test('src/a/b/c.js'));
+  assert.ok(gs[0].test('src/c.js'));
+  assert.strictEqual(gs[1].test('dir/a.md'), true);
+  assert.strictEqual(gs[1].test('dir/sub/a.md'), false);
+  assert.strictEqual(gs[2].test('AGENTS.md'), true);
+  assert.strictEqual(gs[2].test('sub/AGENTS.md'), true);
+
+  console.log('ok');
+}
+
+main().catch(e => {
+  console.error(e);
+  process.exit(1);
+});

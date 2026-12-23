@@ -15,13 +15,13 @@ assert.match(problem([c, rev('Gemini', '999999f', 'ok')], head), /Gemini/);     
 assert.match(problem([c, g, rev('Gemini', 'abc1234', 'changes needed')], head), /Gemini/); // latest wins
 assert.match(problem([c, rev('Gemini', 'abc1234', 'ok', false)], head), /Gemini/); // someone else's comment
 
-assert.deepStrictEqual(merges("cd '/a b' && gh pr merge 332 --merge").map(m => [m.pr, m.dir]), [['332', '/a b']]);
-assert.strictEqual(merges('gh pr merge 1; rtk gh -R o/r pr merge 2').length, 2);
+assert.strictEqual(merges('gh pr merge 1; rtk gh -R o/r pr merge 2; gh --repo=o/r pr merge 3').length, 3);
 assert.strictEqual(merges('grep "gh pr merge" SKILL.md').length, 0);
-assert.match(check('gh pr merge --merge', '.'), /number/);
-assert.match(check('gh pr merge 5 --auto', '.'), /auto/);
-assert.match(check('gh api -X PUT repos/o/r/pulls/5/merge', '.'), /API/);
+// Every direct merge is blocked, reviewed or not.
+for (const cmd of ['gh pr merge', 'gh pr merge 5 --auto', 'gh -R o/r pr merge 5 --merge --admin', 'gh api -X PUT repos/o/r/pulls/5/merge'])
+  assert.match(check(cmd, '.'), /queue merge/, cmd);
 assert.strictEqual(check('gh pr view 5', '.'), null);
+assert.strictEqual(check('queue merge ValorantApp#5', '.'), null);
 // Table: every command is checked from a feature branch, with a stubbed lookup that has no reviews.
 const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore' });
 process.env.GIT_CONFIG_GLOBAL = process.env.GIT_CONFIG_SYSTEM = '/dev/null';
@@ -35,9 +35,8 @@ const repo = (name, branch) => {
 const onMain = repo('main-repo', 'main'), feat = repo('feat-repo', 'feat');
 git(onMain, 'branch', 'other');
 
-const unreviewed = () => ({ headRefOid: head, comments: [] });
 const kind = (cmd, dir = feat) => {
-  const why = check(cmd, dir, unreviewed);
+  const why = check(cmd, dir);
   return why === null ? 'allow' : why.startsWith('Merge blocked') ? 'merge' : why.startsWith('Push blocked') ? 'main' : why;
 };
 const cases = {
@@ -140,15 +139,7 @@ for (const [key, value] of [['branch.feat.remote', 'origin'], ['branch.feat.merg
   git(tracking, 'config', key, value);
 assert.strictEqual(kind('git push', tracking), 'main');
 
-// The lookup gets the repo and directory that apply, and an approved merge passes.
-const calls = [];
-const approved = (args, dir) => (calls.push([args[2], args[6], dir]), { headRefOid: head, comments: [c, g] });
-assert.strictEqual(check('gh -R o/r pr merge 5', '/w', approved), null);
-assert.strictEqual(check('bash -c "cd x && gh pr merge 6"', '/w', approved), null);
-assert.deepStrictEqual(calls, [['5', 'o/r', '/w'], ['6', undefined, '/w/x']]);
-assert.match(check('gh pr merge 5', '/w', () => { throw new Error('offline'); }), /could not check the reviews \(offline\)/);
-
-// As a hook process. None of these reaches gh.
+// As a hook process.
 const hook = input => spawnSync(process.execPath, [path.join(__dirname, 'merge-gate.js')], { input, encoding: 'utf8' });
 const run = command => hook(JSON.stringify({ tool_input: { command }, cwd: feat }));
 assert.strictEqual(run('git push origin main').status, 2);
