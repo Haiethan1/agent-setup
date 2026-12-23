@@ -684,6 +684,12 @@ async function main() {
       'gh api repos/o/r/pulls/1/reviews -f event=APPROVE',
       'gh api repos/o/r/issues/1/labels -f labels[]=urgent',
       'gh api repos/o/r/issues/1 -X PATCH -f title=x',
+      'gh api repos/o/r/issues/1/ -X PATCH -f title=x',
+      'gh api repos/o/r/issues --input=body.json',
+      'gh api repos/o/r/issues -f title=x -f labels[0]=urgent',
+      'gh api graphql -f query=mutation{deleteLabel(input:{id:1}){clientMutationId}}',
+      'gh issue unpin 1',
+      'gh issue unlock 1',
     ];
     for (const cmd of blocked) {
       assert.ok(problem(cmd), `expected blocked: ${cmd}`);
@@ -694,6 +700,7 @@ async function main() {
       'gh pr comment 1 --body hi',
       'gh issue comment 1 --body hi',
       'gh api repos/o/r/issues/1/comments -f body=x',
+      'gh api repos/o/r/issues/1/comments -f body="set labels: urgent"',
       'gh api repos/o/r/issues/1',
       'git push origin feature/x',
       'gh pr view 1',
@@ -1303,6 +1310,13 @@ async function main() {
     m.running.add('q-valorantapp-1');
     assert.ok(/running/.test((await w.add(at, m.deps)).text));
     m.running.clear();
+    fs.writeFileSync(path.join(at, '.git', 'commondir'), '/tmp\n');
+    assert.ok(/commondir/.test((await w.add(at, m.deps)).text));
+    fs.rmSync(path.join(at, '.git', 'commondir'));
+    cp.execFileSync('git', ['-C', at, 'remote', 'set-url', 'origin', 'https://example.com/?u=github.com/Haiethan1/toy']);
+    assert.ok(/origin/.test((await w.add(at, m.deps)).text));
+    cp.execFileSync('git', ['-C', at, 'remote', 'set-url', 'origin', 'git@github.com:Haiethan1/toy.git']);
+    fs.writeFileSync(path.join(at, '.git', 'config.worktree'), '[core]\n\tsshCommand = planted\n');
     labels = ['agent:ready', 'agent:developing', 'agent:reviewing', 'agent:waiting', 'needs-owner', 'bug', 'urgent'];
     body = '## Releases\n1. #4\n';
     const queue = require('./queue'), readRepo = queue.readRepo;
@@ -1312,7 +1326,7 @@ async function main() {
     cp.execFileSync('git', ['-C', at, 'config', 'core.fsmonitor', 'planted']);
     try {
       const added = await w.add(at, m.deps);
-      assert.ok(added.ok && /core\.fsmonitor/.test(added.text));
+      assert.ok(added.ok && /core\.fsmonitor/.test(added.text) && /core\.sshcommand/i.test(added.text));
     }
     finally { queue.readRepo = readRepo; }
     assert.ok(!queue.REPOS.toy);
@@ -1388,6 +1402,14 @@ async function main() {
     assert.strictEqual(sh(`${wt}-old-2`, 'branch', '--show-current'), 'develop');
     sh(repo, 'worktree', 'add', '-q', '--detach', wt);
 
+    // Nor redirect the owner's own worktrees, or plant settings beside the checkouts.
+    const mine = path.join(`${repo}-wt`, 'mine');
+    sh(repo, 'worktree', 'add', '-q', '--detach', mine);
+    const closed = w.profile({ home: path.join(dir, 'home'), repos: dir });
+    for (const p of [path.join(mine, '.git'), path.join(repo, '.git', 'worktrees', 'mine', 'commondir'), path.join(repo, '.git', 'config.worktree')])
+      assert.ok(closed.includes(JSON.stringify(p)), p);
+    assert.ok(w.workerSettings(undefined, dir).permissions.deny.includes(`Edit(/${path.join(`${repo}-wt`, '.claude')}/**)`));
+
     // The worker's sandbox: git works, and no folder above a protected path can be renamed.
     const home = path.join(dir, 'home');
     fs.mkdirSync(path.join(home, '.claude', 'queue'), { recursive: true });
@@ -1396,6 +1418,39 @@ async function main() {
     assert.strictEqual(commit.status, 0, commit.stderr);
     assert.strictEqual(sandboxed('touch', path.join(home, 'new')).status, 0);
     for (const p of [path.join(home, '.claude'), path.join(repo, '.git')]) assert.notStrictEqual(sandboxed('mv', p, `${p}2`).status, 0, p);
+  });
+
+  // At a usage limit a quiet worker is neither timed nor spoken to; after a reboot a finished one is closed, not restarted.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const said = [];
+    let used = 100, boot = 0, done = false, plain = false;
+    const m = makeDeps(world, dir, { auto: true, boot: () => boot, say: (n, text) => said.push(text), status: () => new Map([['q-valorantapp-101', 'idle']]),
+      usage: () => ({ five_hour: { used, resets_at: 1 }, seven_day: { used: 0, resets_at: 1 }, fresh: true }),
+      busy: () => new Set(plain ? ['q-valorantapp-101'] : []), claudes: () => new Set(plain ? [] : ['q-valorantapp-101']) });
+    const gh = m.deps.login;
+    m.deps.login = () => { const run = gh(); return (...args) => (done && /\/comments\?/.test(args[1])
+      ? JSON.stringify([[{ user: { login: OWNER }, body: '<!-- queue-done -->', created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' }]]) : run(...args)); };
+    await w.start(undefined, { ...m.deps, auto: false, usage: makeDeps(world, dir).deps.usage });
+    for (let i = 0; i < 4; i++) await w.start(undefined, m.deps);
+    assert.deepStrictEqual([said.length, readState(dir).workers['ValorantApp#101'].worked ?? 0], [0, 0]);
+    used = 0;
+    for (let i = 0; i < 2; i++) await w.start(undefined, m.deps);
+    assert.strictEqual(said.length, 1, 'nudged after the reset');
+
+    boot = Date.now() + 1; plain = true; done = true;
+    await w.start(undefined, m.deps);
+    assert.deepStrictEqual([readState(dir).workers['ValorantApp#101'].finished, m.launched.length], [true, 1]);
+  });
+
+  // "queue retry" releases a hold that "queue undo" set.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const m = makeDeps(world, dir);
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ held: { 'ValorantApp#101': 'undone by #9' } }));
+    assert.strictEqual((await w.start('ValorantApp#101', m.deps)).ok, false);
+    const released = await w.start('ValorantApp#101', m.deps, { retry: true });
+    assert.strictEqual(m.launched.length, 1, released.text);
   });
 
   console.log('ok');

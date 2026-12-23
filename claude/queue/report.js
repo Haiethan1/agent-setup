@@ -56,7 +56,8 @@ function logs(dir, { limit = 50, repo } = {}) {
   if (limit <= 0) return [];
   // "repo" matches all of a repo; "repo#12" also its worker's lines, and never #123.
   const [name, number] = repo ? String(repo).split('/').pop().toLowerCase().split('#') : [];
-  const needle = name && new RegExp(number ? `\\b${name}(#|-)${Number(number)}\\b` : `\\b${name}\\b`);
+  const literal = name?.replaceAll('.', '\\.');
+  const needle = name && new RegExp(number ? `\\b${literal}(#|-)${Number(number)}\\b` : `\\b${literal}\\b`);
   const lines = readEntries(dir)
     .filter(({ entry }) => entry.command !== 'status')
     .map(formatEntry)

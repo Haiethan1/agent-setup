@@ -51,6 +51,18 @@ function hidden(env = process.env) {
   return found;
 }
 
+// The git records of the owner's own worktrees: rewritten, they would point the owner's git at a planted config.
+// The queue's worktrees are covered by planted(), so the queue's git can still make and move them.
+// shortcut: one made while a worker runs is covered only from the next worker on.
+function worktreeFiles(repos) {
+  const list = dir => { try { return fs.readdirSync(dir).filter(n => !n.startsWith('queue-')); } catch { return []; } };
+  return Object.keys(q.REPOS).flatMap(r => {
+    const records = path.join(repos, r, '.git', 'worktrees'), trees = path.join(repos, `${r}-wt`);
+    return [...list(records).flatMap(n => ['commondir', 'gitdir', 'config.worktree'].map(f => path.join(records, n, f))),
+      ...list(trees).map(n => path.join(trees, n, '.git')).filter(f => fs.existsSync(f))];
+  });
+}
+
 // What a worker may not touch. The sandbox (shell) and the permission rules (Claude's file tools) share this list.
 function guarded({ home = os.homedir(), root = ROOT, repos = reposDir() } = {}) {
   const at = (...names) => names.map(n => path.join(home, n));
@@ -62,7 +74,9 @@ function guarded({ home = os.homedir(), root = ROOT, repos = reposDir() } = {}) 
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))],
     // A checkout's config can name programs that the owner's next git command runs. git still works without
     // writing it; only upstream tracking is not recorded.
-    files: [...at('.claude/settings.json', '.claude/settings.local.json', '.claude/CLAUDE.md', '.claude.json',
+    files: [...worktreeFiles(repos),
+      ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'config.worktree')),
+      ...at('.claude/settings.json', '.claude/settings.local.json', '.claude/CLAUDE.md', '.claude.json',
       '.zshrc', '.zshenv', '.zprofile', '.zlogin', '.bashrc', '.bash_profile', '.profile', '.gitconfig'),
     ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'config'))],
   };
@@ -115,7 +129,8 @@ function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root =
 function workerSettings(paths = guarded(), repos = reposDir()) {
   const { secret, secretFiles, folders, files } = paths;
   const checkouts = Object.keys(q.REPOS).flatMap(r => [path.join(repos, r), path.join(repos, `${r}-wt`, '*')]);
-  const project = [...checkouts.flatMap(c => [`Edit(/${c}/.claude/**)`, `Edit(/${c}/.git)`]), ...Object.keys(q.REPOS).map(r => `Edit(/${path.join(repos, r, '.git')}/**)`)];
+  const project = [...checkouts.flatMap(c => [`Edit(/${c}/.claude/**)`, `Edit(/${c}/.git)`]), ...Object.keys(q.REPOS).map(r => `Edit(/${path.join(repos, r, '.git')}/**)`),
+    ...[...new Set([repos, real(repos)])].flatMap(d => [d, ...Object.keys(q.REPOS).map(r => path.join(d, `${r}-wt`))]).map(d => `Edit(/${path.join(d, '.claude')}/**)`)];
   return {
     env: {
       CLAUDE_CODE_SHELL_PREFIX: path.join(__dirname, 'worker-shell'),
@@ -241,10 +256,13 @@ function signedIn() {
 const FINISHED = '<!-- queue-done -->', HANDED_OFF = '<!-- queue-handoff -->';
 
 // Closes finished workers so they free their slots. The record stays, so the issue is not restarted on its own.
-function closeFinished(run, state, running, { busy, kill, log, note }, save, { tell, unread }) {
+function closeFinished(run, state, running, { busy, claudes, boot, kill, log, note }, save, { tell, unread }) {
   const lines = [];
+  // After a restart Herdr brings a worker's tab back as a plain shell, which says nothing about being busy.
+  const working = w => busy().has(w.name) && !(Date.parse(w.started) < boot() && !claudes().has(w.name));
   for (const [key, w] of Object.entries(state.workers)) {
-    if (w.finished || w.handedOff || busy().has(w.name)) continue;
+    if (w.finished || w.handedOff || working(w)) continue;
+    if ((w.stopped || w.failed) && !running.has(w.name)) continue; // nothing to close, and it may be the owner's by now
     const [repo, number] = key.split('#');
     let how;
     try {
@@ -252,20 +270,18 @@ function closeFinished(run, state, running, { busy, kill, log, note }, save, { t
         // Others with write access can edit the owner's comment into a marker, so an edited one does not count.
         .filter(c => c.user?.login === q.OWNER && c.updated_at === c.created_at && Date.parse(c.created_at) >= Date.parse(w.started))
         .map(c => [FINISHED, HANDED_OFF].find(m => c.body?.startsWith(m))).filter(Boolean);
-      if (!said.length || busy().has(w.name)) continue; // it may have woken during the read
+      if (!said.length || working(w)) continue; // it may have woken during the read
       how = said.includes(FINISHED) ? 'finished' : 'handedOff'; // a finished issue is never restarted as a handoff
-      if (running.has(w.name)) {
-        kill(w.name);
-        running.delete(w.name);
-        lines.push(how === 'handedOff' ? `closed ${w.name}: it handed off, and a new worker continues it when usage allows`
-          : `closed ${w.name}: it reported ready or blocked on the issue (to ask it something: cd to its worktree, then claude --resume "${repo} #${number}")`);
-        log({ command: 'workers', result: lines.at(-1) }); // a later refusal would drop the line
-      }
+      if (running.has(w.name)) { kill(w.name); running.delete(w.name); }
+      // Also for one already gone: "queue stats" counts these lines.
+      lines.push(how === 'handedOff' ? `closed ${w.name}: it handed off, and a new worker continues it when usage allows`
+        : `closed ${w.name}: it reported ready or blocked on the issue (to ask it something: cd to its worktree, then claude --resume "${repo} #${number}")`);
+      log({ command: 'workers', result: lines.at(-1) }); // a later refusal would drop the line
     } catch (e) { unread.add(key); lines.push(`could not close ${w.name}: ${q.firstLine(e)}`); continue; }
     if (how === 'finished') fs.rmSync(note(key), { force: true }); // a later run must not follow it
     w[how] = true;
     if (how === 'finished') state.streak = [];
-    if (how === 'handedOff' && w.overtime) {
+    if (how === 'handedOff' && w.overtime && !w.stopped) {
       w.failed = true;
       lines.push(`${key} is held: it ran over 2 hours. "queue retry ${key}" gives it 2 more.`);
       tell(`${key}: held after 2 hours`);
@@ -276,13 +292,18 @@ function closeFinished(run, state, running, { busy, kill, log, note }, save, { t
 }
 
 // What the timer does for running workers: count their working time, and speak to the quiet ones.
-function watch({ status, claudes, kill, say, boot, now, dir }, state, running, save, tell) {
+function watch({ status, claudes, kill, say, boot, now, dir, usage, note }, state, running, save, tell) {
   const agents = status();
+  // At a usage limit a worker stops mid-task: that is not idling, and a message would be wasted.
+  const limited = Object.values(usage() ?? {}).some(x => x?.used >= 99);
   for (const [key, w] of Object.entries(state.workers)) {
     if (w.finished || w.handedOff || w.stopped) continue;
     if (!running.has(w.name)) { delete w.seen; continue; }
     // After a restart Herdr brings a worker's tab back as a plain shell.
-    if (Date.parse(w.started) < boot() && !claudes().has(w.name)) { kill(w.name); running.delete(w.name); w.free = true; continue; }
+    if (Date.parse(w.started) < boot() && !claudes().has(w.name)) {
+      try { kill(w.name); running.delete(w.name); w.free = true; } catch { /* tried again next time */ }
+      continue;
+    }
     const at = now();
     // Capped, so sleep, outages and a script that was not running are not counted as work.
     const step = w.seen ? Math.min(at - w.seen, 2 * TICK) : 0;
@@ -294,6 +315,7 @@ function watch({ status, claudes, kill, say, boot, now, dir }, state, running, s
       continue;
     }
     delete w.blocked;
+    if (limited && QUIET.includes(is)) { delete w.nudged; delete w.asked; delete w.stuck; w.idle = 0; continue; }
     w.worked = (w.worked || 0) + step; // waiting for the owner is not work
     const idle = QUIET.includes(is);
     w.idle = idle ? (w.idle || 0) + 1 : 0;
@@ -313,9 +335,13 @@ function watch({ status, claudes, kill, say, boot, now, dir }, state, running, s
     else if (w.idle >= 6 && !w.stuck) { w.stuck = true; tell(`${key}: its worker has been idle for 30 minutes`); }
     save(); // before sending: a send that failed may still have arrived
     // Read again: an earlier worker in this loop can take a while, and this one may now be asking something.
-    if (message) try { if (QUIET.includes(status().get(w.name))) say(w.name, message);
-      else delete w[message === NUDGE ? 'nudged' : 'asked']; // not sent: still owed
-    } catch { /* the idle message follows */ }
+    if (message) {
+      const text = message === OVERTIME ? `${OVERTIME} The note file is ${note(key)}.` : message;
+      let quiet = false;
+      try { quiet = QUIET.includes(status().get(w.name)); } catch {}
+      if (!quiet) delete w[message === NUDGE ? 'nudged' : 'asked']; // not sent: still owed
+      else try { say(w.name, text); } catch { /* the idle message follows */ }
+    }
   }
   save();
 }
@@ -510,7 +536,7 @@ function recover({ dir, live, now }, error) {
 }
 
 // Local git settings that name a program to run.
-const RUNS = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|alternaterefscommand)|filter\.|include|alias\.|credential\.|gpg\.|diff\..*(command|textconv|external)|merge\..*driver|remote\..*(uploadpack|receivepack)|sequence\.editor|pager\.)/i;
+const RUNS = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|alternaterefscommand)|filter\.|include|alias\.|credential\.|gpg\.|diff\..*(command|textconv|external)|merge\..*driver|remote\..*(uploadpack|receivepack)|sequence\.editor|pager\.|core\.(gitproxy|worktree)|url\.|difftool\.|mergetool\.|man\.|browser\.|web\.browser|http\.(.*\.)?proxy)/i;
 // "queue add": a repo joins once nothing it needs is missing. It joins without merge rights and runs one worker.
 const LABELS = ['agent:ready', 'agent:developing', 'agent:reviewing', 'agent:waiting', 'needs-owner', 'bug', 'urgent'];
 const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = reposDir() }, state) => {
@@ -525,8 +551,13 @@ const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = repo
   if (path.dirname(at) !== repos || !isDir(at) || !isDir(path.join(at, '.git'))) q.refuse(`${at} is not a checkout directly under ${repos}`);
   // A running worker's sandbox was written without this repo, so it could still write its hooks.
   if ([...live()].some(n => n.startsWith('q-'))) q.refuse('workers are running: run this when none are');
-  const origin = spawnSync('git', ['-C', at, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }).stdout.trim();
-  if (!new RegExp(`github\\.com[:/]${q.OWNER}/${name}(\\.git)?/?$`, 'i').test(origin)) q.refuse(`${at}: its origin is not github.com/${q.OWNER}/${name}`);
+  // A planted commondir or a linked config or hooks folder moves them out from under the sandbox.
+  const link = f => { try { return fs.lstatSync(path.join(at, '.git', f)).isSymbolicLink(); } catch { return false; } };
+  if (fs.existsSync(path.join(at, '.git', 'commondir')) || ['config', 'config.worktree', 'hooks'].some(link))
+    q.refuse(`${at}: its .git has a "commondir" file or a linked config or hooks folder`);
+  // The stored address: "git remote get-url" would apply any url rewrite first.
+  const origin = spawnSync('git', ['-C', at, 'config', '--local', '--get', 'remote.origin.url'], { encoding: 'utf8' }).stdout.trim();
+  if (!new RegExp(`^(https://github\\.com/|git@github\\.com:|ssh://git@github\\.com/)${q.OWNER}/${name}(\\.git)?/?$`, 'i').test(origin)) q.refuse(`${at}: its origin is not github.com/${q.OWNER}/${name}`);
   const run = login(), slug = `repos/${q.OWNER}/${name}`;
   const missing = [];
   const need = (what, read) => { try { if (read() !== false) return; } catch (e) { if (!/HTTP (404|409)/.test(`${e.message} ${e.stderr || ''}`)) throw e; } missing.push(what); };
@@ -553,7 +584,8 @@ const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = repo
   // Until now workers could write here, and git runs these outside their sandbox.
   let hooks = [];
   try { hooks = fs.readdirSync(path.join(at, '.git', 'hooks')).filter(f => !f.endsWith('.sample')); } catch {}
-  const config = spawnSync('git', ['-C', at, 'config', '--local', '--name-only', '--list'], { encoding: 'utf8' }).stdout.split('\n').filter(k => RUNS.test(k));
+  const config = ['config', 'config.worktree'].flatMap(f =>
+    spawnSync('git', ['config', '--file', path.join(at, '.git', f), '--name-only', '--list'], { encoding: 'utf8' }).stdout.split('\n').filter(k => RUNS.test(k)));
   return [`added ${name} (roadmap #${roadmap.number}): one worker, and you merge its PRs`,
     ...(hooks.length ? [`check these git hooks are yours: ${hooks.join(', ')}`] : []),
     ...(config.length ? [`check these settings in .git/config are yours, git runs programs through them: ${config.join(', ')}`] : [])];
@@ -601,7 +633,7 @@ function brokenDevelop(run, state, save, tell) {
 
 // Fills the free slots once. An issue that was ever started is only started again when named.
 // The timer ("queue tick", deps.auto) does the same after a bare "queue start", until "queue stop".
-const start = (spec, deps, { fresh: startOver = false } = {}) => locked(deps, async (d, state, save, tell) => {
+const start = (spec, deps, { fresh: startOver = false, retry = false } = {}) => locked(deps, async (d, state, save, tell) => {
   const { auto, login, live, busy, kill, log, launch, worktree, setAside, dir, usage, note, gemini, boot } = d;
   if (state.paused && !auto) q.refuse('paused: run "queue resume" first');
   const only = spec && issueOf(spec).key;
@@ -623,11 +655,14 @@ const start = (spec, deps, { fresh: startOver = false } = {}) => locked(deps, as
   if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
   if (!auto && !only) { // armed even if usage refuses below: the timer starts work once it allows
     state.on = true;
-    for (const w of Object.values(state.workers)) delete w.parked;
+    for (const w of Object.values(state.workers)) {
+      if (w.parked && !w.overtime) fs.rmSync(handoffFlag(dir, w.name), { force: true }); // else it still hands off
+      delete w.parked;
+    }
     save();
   }
   const unread = new Set();
-  const closed = closeFinished(run, state, running, { busy, kill, log, note }, save, { tell, unread });
+  const closed = closeFinished(run, state, running, d, save, { tell, unread });
   if (auto) watch(d, state, running, save, tell);
   // Not worth failing the run over: a missed one is tried again in 5 minutes.
   if (auto && state.on) try { d.summarize(d, run, state, save, tell); } catch (e) { closed.push(`no morning summary yet: ${q.firstLine(e)}`); }
@@ -648,6 +683,7 @@ const start = (spec, deps, { fresh: startOver = false } = {}) => locked(deps, as
   if (only) {
     if (running.has(workerName(only))) q.refuse(`${only} already has a worker (${workerName(only)})`);
     state.taken = state.taken.filter(k => k !== only);
+    if (retry) delete state.held[only];
     if (state.workers[only]) {
       state.handoff[only] = state.workers[only].approved; // continue it despite its status label
       for (const k of ['failed', 'parked', 'worked', 'overtime']) delete state.workers[only][k]; // a fresh 2 hours
@@ -736,6 +772,7 @@ const start = (spec, deps, { fresh: startOver = false } = {}) => locked(deps, as
   for (const [key, w] of Object.entries(state.workers))
     if (!tried.has(key) && !w.finished && !w.handedOff && !running.has(w.name) && (next.some(i => i.key === key) || skipped.some(i => i.key === key && /agent:/.test(i.why))))
       lines.push(`${key} was started and has no worker: "queue start ${key}" continues it`);
+  if (only && !tried.has(only)) lines.push(`not started, and not remembered: run "queue ${retry ? 'retry' : 'start'} ${only}" again`);
   return lines.length > closed.length ? lines : [...closed, 'nothing to start'];
 });
 
@@ -751,7 +788,9 @@ function end(keys, { live, kill }, state, save) {
   });
 }
 
-const stop = (spec, deps) => locked(deps, async (d, state, save) => {
+// These must not give up while the timer is busy starting workers.
+const PATIENT = { patience: 600 };
+const stop = (spec, deps) => locked({ ...PATIENT, ...deps }, async (d, state, save) => {
   if (!spec) { state.on = false; save(); } // first: the timer must stop even if Herdr cannot be read
   const running = d.live();
   const keys = spec ? [issueOf(spec).key] : Object.keys(state.workers).filter(k => running.has(workerName(k)));
@@ -761,7 +800,7 @@ const stop = (spec, deps) => locked(deps, async (d, state, save) => {
 });
 
 // Asks running workers to save their work and close, as they do by themselves near a limit.
-const handoff = (spec, deps) => locked(deps, async ({ live, dir }, state, save) => {
+const handoff = (spec, deps) => locked({ ...PATIENT, ...deps }, async ({ live, dir }, state, save) => {
   const running = live();
   const keys = spec ? [issueOf(spec).key] : Object.keys(state.workers).filter(k => running.has(workerName(k)));
   const lines = keys.map(key => {
@@ -776,14 +815,14 @@ const handoff = (spec, deps) => locked(deps, async ({ live, dir }, state, save) 
   return lines.length ? lines : ['no workers are running'];
 });
 
-const pause = (paused, deps) => locked(deps, async (d, state, save) => {
+const pause = (paused, deps) => locked({ ...PATIENT, ...deps }, async (d, state, save) => {
   state.paused = paused;
   if (!paused) state.streak = [];
   save();
   return [paused ? 'paused: no new workers until "queue resume" (running ones continue)' : 'resumed'];
 });
 
-const take = (spec, deps) => locked(deps, async (d, state, save) => {
+const take = (spec, deps) => locked({ ...PATIENT, ...deps }, async (d, state, save) => {
   const { key } = issueOf(spec);
   if (!state.taken.includes(key)) state.taken.push(key);
   save();

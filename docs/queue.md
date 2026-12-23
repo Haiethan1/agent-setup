@@ -62,7 +62,7 @@ An empty repo, in order: agree what v1.0 is and which tools; a minimal app with 
 
 ## Broken develop
 
-develop is broken when a workflow's newest push run on it failed, timed out or was cancelled after a rerun. The script reruns the failed jobs once first. While it is broken, that repo starts and merges nothing but fixes for bugs you labelled `bug` and `urgent`; a typed `queue start <repo>#<n>` still starts.
+develop is broken when a workflow's newest push run on it failed, timed out or was cancelled after a rerun. The queue stops starting work there at once and reruns the failed jobs once; `queue merge` never reruns. While it is broken, that repo starts and merges nothing but fixes for bugs you labelled `bug` and `urgent`; a typed `queue start <repo>#<n>` still starts.
 
 ## Morning summary
 
@@ -92,7 +92,7 @@ If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` a
 - `queue take <repo>#<number>` — mark the issue as taken and stop its worker so the queue leaves it alone until named in `queue start`.
 - `queue set max_workers 1|2|3` — set max concurrent workers in `~/.claude/queue/settings.json` (default `2`).
 - `queue set <repo> permissions auto|skip` — set `--permission-mode auto` or `--dangerously-skip-permissions` for new workers.
-- `queue set weekly_stop 90..100 --until-reset` — raise the weekly Claude usage stop limit until the current week resets.
+- `queue set weekly_stop 90..100 --until-reset` — raise the weekly Claude usage stop limit until the current week resets (workers still hand off at 97%, so 98–100 act as 97).
 - `queue worker <repo>#<number>` — internal entrypoint run inside the worker's `hc` terminal.
 - `queue merge <repo>#<number>` — run all checks and the quick check, then merge that exact commit (`0` merged, `1` refused, `2` unknown).
 
@@ -100,7 +100,7 @@ If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` a
 
 `install.sh` writes `~/Library/LaunchAgents/com.agent-setup.queue.plist`, which runs `queue tick` every 5 minutes. It loads at your next login, or now with the `launchctl bootstrap` line `install.sh` prints. Re-run `install.sh` after moving `node`, `gh`, `hc`, `claude` or `agy`, because the job keeps the `PATH` it saw.
 
-The timer does nothing until you type `queue start` (with no issue), which arms it even if usage says to wait. From then until `queue stop` it closes finished workers, fills free slots, and watches the running ones:
+The timer does nothing until you type `queue start` (with no issue), which arms it even if usage says to wait, except that it also watches workers you started by name. From then until `queue stop` it closes finished workers, fills free slots, and watches the running ones:
 
 - **Network:** while GitHub can't be reached nothing starts. Once it answers three times 10 seconds apart, the queue carries on. A worker idle for two checks gets one message telling it to check what finished before repeating a push or PR; you hear about it if it stays idle for 30 minutes, or is waiting on a question.
 - **2 hours:** an issue's working time counts only while the timer sees its worker. At 2 hours the worker is asked to hand off, and the issue is held once it does. It is never killed for this.
@@ -118,7 +118,7 @@ Errors that stop the job itself go to `~/.claude/queue/tick.err`. To remove it: 
 - **Handoffs:** at 90% of the 5-hour window or 97% of the week (or after `queue handoff`), a hook tells the worker to push its work, write `<repo>-wt/queue-<number>.handoff.md` and post `<!-- queue-handoff -->` on the issue. The next `queue start` or timer check closes it and, when usage allows, starts a new worker that reads the note. After a typed `queue handoff` it stays down until you run `queue start`. Nothing starts at or above 97% weekly.
 - **Gemini under 30%** (either window): issues labelled `priority: high` (or urgent) still start, on Claude. Others start on Claude unless Gemini resets within an hour. Issues labelled `gemini-best` wait. A raised weekly stop, or naming the issue in `queue start`, starts them anyway. An unreadable quota holds nothing.
 - **Reviews:** `queue merge` needs both Claude and Gemini. It accepts Claude alone only when Gemini is under 3% and the PR is not high-impact: no `high-impact` label on the PR or its issue, no file from `.github/high-impact-paths.txt`, and the PR names its issue (`Closes #n` or `Part of #n`).
-- **Failures:** a worker that vanishes without `queue-done` or a handoff, or never starts, gets one more try from the next `queue start` or timer check, then its issue is held. Three held issues in a row pause the queue. Workers you end with `queue stop` or `queue take` don't count.
+- **Failures:** a worker that vanishes without `queue-done` or a handoff, or never starts, gets one more try from the next `queue start` or timer check, then its issue is held. Three held issues in a row pause the queue. Workers you end with `queue stop` or `queue take` don't count, and neither do 2-hour holds.
 - **Messages:** each held issue, pause, handoff, and finished or blocked worker raises a Mac notification, sent when a `queue` command notices it. For your phone too, create a Discord webhook and save its address in `~/.claude/queue/discord-webhook` (`(umask 077; pbpaste > ~/.claude/queue/discord-webhook)`). Workers can't read that file. Unsent messages are kept and retried.
 - **Pause or take over:** use `queue pause` to stop new launches, or `queue take <repo>#<number>` to stop one worker and claim its issue.
 

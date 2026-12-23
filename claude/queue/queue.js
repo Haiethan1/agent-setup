@@ -98,10 +98,23 @@ const geminiOut = () => Boolean(geminiQuota()?.some(w => w.left < 3));
 
 // The owner's label on the PR or on anything it names or closes, or a listed file. A PR naming no issue cannot be told apart.
 function highImpact(run, repo, pr, listed, linked) {
+  // Others with write access can remove what requires Gemini: a label, a review comment, the issue a PR names.
+  const [owner, name] = repo.split('/');
+  const events = n => pages(run, `repos/${repo}/issues/${n}/events?per_page=100`).flat();
+  const unlabelled = e => e.event === 'unlabeled' && e.label?.name === 'high-impact' && e.actor?.login !== OWNER;
+  if (events(pr.number).some(e => e.event === 'comment_deleted' || unlabelled(e))) return true;
+  const { editor, lastEditedAt } = query(run, name, `pullRequest(number:${pr.number}){editor{login} lastEditedAt}`).pullRequest;
+  if ((editor || lastEditedAt) && editor?.login !== OWNER) return true;
+  // Only issue numbers of this repo can be read for their label.
+  const named_elsewhere = [...`${pr.title}\n${pr.body || ''}`.matchAll(/(?:github\.com\/)?\b([\w.-]+\/[\w.-]+)(?:#|\/issues\/)\d+/g)]
+    .some(m => m[1].toLowerCase() !== `${owner}/${name}`.toLowerCase());
+  if (named_elsewhere) return true;
   const tagged = x => x.labels.some(l => l.name === 'high-impact');
   if (listed || tagged(pr)) return true;
   const named = [...`${pr.title}\n${pr.body || ''}`.matchAll(/(?:#|\/issues\/)(\d+)/g)].map(m => Number(m[1]));
-  const found = [...new Set([...named, ...linked])].map(n => api(run, `repos/${repo}/issues/${n}`));
+  const numbers = [...new Set([...named, ...linked])];
+  const found = numbers.map(n => api(run, `repos/${repo}/issues/${n}`));
+  if (numbers.some(n => events(n).some(unlabelled))) return true;
   return found.some(tagged) || !found.some(x => !x.pull_request);
 }
 
@@ -131,7 +144,7 @@ function checkReviews(run, repo, number, head, config, claudeAlone) {
   const gemini = comments.filter(c => c.viewerDidAuthor && c.body.startsWith('## Automated review (Gemini'));
   const said = gemini.at(-1)?.body.match(/^(VERDICT|MERGE):.*$/gm);
   const silent = !gemini.some(c => c.body.includes(head.slice(0, 7))) && (!gemini.length || Boolean(said?.includes('VERDICT: ok') && said.every(l => ['VERDICT: ok', 'MERGE: claude'].includes(l.trim()))));
-  const required = silent && claudeAlone(closes.map(i => i.number)) ? ['Claude'] : ['Claude', 'Gemini'];
+  const required = silent && closes.every(i => `${i.repository?.owner.login}/${i.repository?.name}` === repo) && claudeAlone(closes.map(i => i.number)) ? ['Claude'] : ['Claude', 'Gemini'];
   const why = problem(comments, head, required);
   if (why) refuse(why);
   if (!config.results) return;
@@ -239,7 +252,7 @@ const REJECTED = /not mergeable|(Head|Base) branch was modified|rule violations|
 // latest: no newer run of that workflow exists, so running it again cancels nothing.
 function developFailures(run, repo) {
   const newest = new Map(), judged = new Set(), failed = []; // newest: whether each workflow's newest run is over
-  for (const r of api(run, `repos/${repo}/actions/runs?branch=develop&event=push&per_page=30`).workflow_runs) { // newest first
+  for (const r of api(run, `repos/${repo}/actions/runs?branch=develop&event=push&per_page=100`).workflow_runs) { // newest first
     const done = r.status === 'completed';
     const latest = !newest.has(r.workflow_id);
     if (latest) newest.set(r.workflow_id, done);
@@ -448,7 +461,7 @@ function judge(issue, key, inRelease, state) {
   if (issue.subIssues.totalCount || labels.includes('umbrella')) return no('Umbrella', 'umbrella issue: its sub-issues run, not this');
   if (state.taken.includes(key)) return no('Taken', 'taken by you');
   if (Object.hasOwn(state.held, key)) return no('Held', `held: ${state.held[key]}`);
-  if (state.workers?.[key]?.failed) return no('Held', `held: its worker failed twice (queue retry ${key})`);
+  if (state.workers?.[key]?.failed) return no('Held', `held: ${state.workers[key].overtime ? 'it ran over 2 hours' : 'its worker failed twice'} (queue retry ${key})`);
   const busy = labels.find(l => BUSY_LABELS.includes(l));
   const waiting = labels.find(l => HOLD_LABELS.includes(l));
   // state.handoff holds the owner's approval time the issue was taken with. It only counts while a worker's
@@ -592,7 +605,7 @@ function workers(command, args) {
     return Promise.resolve({ ok: true, text: lines.join('\n') });
   }
   if (command === 'tick' && !args.length) return w.start(undefined, { auto: true });
-  if (command === 'retry' && spec && (args.length === 1 || (args.length === 2 && args[1] === '--fresh'))) return w.start(spec, {}, { fresh: args.length === 2 });
+  if (command === 'retry' && spec && (args.length === 1 || (args.length === 2 && args[1] === '--fresh'))) return w.start(spec, {}, { retry: true, fresh: args.length === 2 });
   if (command === 'stop' && args.length <= 1) return w.stop(spec);
   if (command === 'handoff' && args.length <= 1) return w.handoff(spec);
   if ((command === 'pause' || command === 'resume') && !args.length) return w.pause(command === 'pause');

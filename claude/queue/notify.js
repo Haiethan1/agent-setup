@@ -15,7 +15,8 @@ const refused = file => console.error(`Discord did not accept the address in ${f
 // Returns the messages still to send, so they survive an outage. With no webhook set up there is only the Mac.
 async function discord(texts, { file = webhookFile(), post = fetch } = {}) {
   let url;
-  try { url = fs.readFileSync(file, 'utf8').trim(); } catch { return []; }
+  try { url = fs.readFileSync(file, 'utf8').trim(); }
+  catch (e) { return e.code === 'ENOENT' ? [] : texts; } // there but unreadable: keep them
   if (!url.startsWith('https://discord.com/api/webhooks/')) { refused(file); return texts; }
   for (let i = 0; i < texts.length; i++) {
     try {

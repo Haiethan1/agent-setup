@@ -85,7 +85,7 @@ function fakeGh(state) {
         if (state.prError) throw state.prError;
         return JSON.stringify(state.pr);
       }
-      if (url === `repos/${state.repo}/actions/runs?branch=develop&event=push&per_page=30`) return JSON.stringify({ workflow_runs: state.developRuns || [] });
+      if (url === `repos/${state.repo}/actions/runs?branch=develop&event=push&per_page=100`) return JSON.stringify({ workflow_runs: state.developRuns || [] });
       if (url === `repos/${state.repo}/git/ref/heads/develop`) return JSON.stringify({ object: { sha: state.develop } });
       if (url.startsWith(`repos/${state.repo}/activity?`)) {
         assert.deepStrictEqual(rest.slice(1), ['--paginate', '--slurp']);
@@ -109,6 +109,9 @@ function fakeGh(state) {
       }
       if (url === `repos/${state.repo}/pulls/${state.pr.number}/reviews?per_page=100`) return JSON.stringify([state.reviews]);
       if (url === `repos/${state.repo}/issues/${state.pr.number}/events?per_page=100`) return JSON.stringify([state.events]);
+      const linked = url.match(/\/issues\/(\d+)\/events\?per_page=100$/);
+      if (linked) return JSON.stringify([state.issueEvents?.[linked[1]] || []]);
+      if (url === 'graphql' && rest[2]?.includes('lastEditedAt')) return JSON.stringify({ data: { repository: { pullRequest: { editor: state.editor || null, lastEditedAt: state.editor ? '2026-12-22T11:00:00Z' : null } } } });
       if (url === `repos/${state.repo}/commits/${state.pr.head.sha}/pulls?per_page=100`) return JSON.stringify([[state.pr, ...state.siblings]]);
       const jobsMatch = url.match(new RegExp(`^repos/${state.repo}/actions/runs/(\\d+)/jobs\\?per_page=100$`));
       if (jobsMatch) {
@@ -151,7 +154,7 @@ async function main() {
     const state = makeState(name);
     const entries = [];
     const out = await merge(`${name}#12`, depsFor(state, { log: e => entries.push(e) }));
-    assert.deepStrictEqual(entries.map(e => e.result), ['merging', 'merged'], `${name}: log`);
+    assert.deepStrictEqual(entries.map(e => e.result), ['merging', 'merged'], `${name}: log ${out.reason}`);
     assert.ok(entries.every(e => e.reason && e.pr === 12), `${name}: log reasons`);
     assert.strictEqual(out.result, 'merged', `${name}: ${out.reason}`);
     assert.strictEqual(state.merges.length, 1, `${name}: merge call count`);
@@ -259,11 +262,16 @@ async function main() {
       () => alone('no issue named', s => { s.pr.body = 'a change'; }),
       () => alone('second closed issue', s => { s.pr.body = 'Closes #3, #5'; }, { tagged: true }),
       () => alone('issue by URL', s => { s.pr.body = 'Part of #3\nCloses https://github.com/x/y/issues/5'; }, { tagged: true }),
-      () => alone('issue linked by GitHub only', s => { s.pr.body = 'Part of #3'; s.closes = [{ number: 5 }]; }, { tagged: true }),
+      () => alone('issue linked by GitHub only', s => { s.pr.body = 'Part of #3'; s.closes = [{ number: 5, repository: { name: 'ValorantApp', owner: { login: OWNER } } }]; }, { tagged: true }),
       () => alone('only a PR named', s => { s.pr.body = 'Part of #3'; s.prRefs = true; }),
       () => alone('gemini objected to an earlier commit', s => { s.comments = [rev('Gemini', '9999999', 'changes needed'), rev('Claude sonnet')]; }),
       () => alone('gemini left the merge to the owner', s => { s.comments = [rev('Gemini', '9999999', 'ok', 'MERGE: owner'), rev('Claude sonnet')]; }),
       () => alone('gemini reviewed this commit earlier', s => { s.comments = [rev('Gemini', HEAD.slice(0, 7), 'changes needed'), rev('Gemini', '9999999'), rev('Claude sonnet')]; }),
+      () => alone('a comment was deleted', s => { s.events = [{ event: 'comment_deleted', actor: { login: OWNER } }]; }),
+      () => alone('someone else unlabelled the issue', s => { s.issueEvents = { 5: [{ event: 'unlabeled', label: { name: 'high-impact' }, actor: { login: 'other' } }] }; }),
+      () => alone('someone else edited the text', s => { s.editor = { login: 'other' }; }),
+      () => alone('another repo named', s => { s.pr.body = 'Closes #3\nPart of x/y#4'; }),
+      () => alone('closes an issue elsewhere', s => { s.closes = [{ number: 5, repository: { name: 'other', owner: { login: OWNER } } }]; }),
       () => alone('gemini said no', s => { s.comments = [rev('Claude sonnet'), rev('Gemini', HEAD.slice(0, 7), 'changes needed')]; }),
     ]) {
       const [label, r] = await run();

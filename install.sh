@@ -48,7 +48,7 @@ agy="$HOME/.gemini/config/AGENTS.md"
 [ -e "$agy" ] || printf '# This machine\n\n- %s\n' "$machine" > "$agy"
 grep -qsF "$repo_md/agy/AGENTS.md" "$agy" || printf '\n@[Worker rules](%s/agy/AGENTS.md)\n' "$repo_md" >> "$agy"
 
-# The queue's timer, every 5 minutes. It does nothing until you run "queue start".
+# The queue's timer, every 5 minutes. It starts nothing until you run "queue start"; it does watch running workers.
 if [ "$(uname -s)" = Darwin ]; then
   plist="$HOME/Library/LaunchAgents/com.agent-setup.queue.plist"
   node="$(command -v node || true)"

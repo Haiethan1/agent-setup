@@ -119,7 +119,8 @@ then ask whether to: (a) wait for the reset, (b) do it with Claude now, or (c) s
 Small tasks that are cheaper to just do inline are the exception.
 
 **In a queue worker (`QUEUE_WORKER` is set), don't ask: nobody is there.** Keep what Gemini wrote and do the rest
-yourself. If the issue is labelled `gemini-best` and Gemini is more than an hour from its reset, hand off instead
+yourself. If the issue is labelled `gemini-best` (and not
+`priority: high` or `urgent`) and Gemini is more than an hour from its reset, hand off instead
 ("Handoff" in ship-issue).
 
 ## Interactive workers via herdr (hc)
