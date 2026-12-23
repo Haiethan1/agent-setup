@@ -48,7 +48,7 @@ Goal: <one or two lines: what is true when this ships>
 ## Planning rules
 
 - All future work belongs to a planned release. An open issue in no release is backlog.
-- Backlog can join an upcoming release at any time, never the active one.
+- Backlog can join an upcoming release at any time, never the active one unless the owner says so.
 - Urgent prod bugs (`bug` + `urgent`) are the exception.
 - Versions: a new project starts at `v0.1.0`, an app already live at `v1.0.0`.
 - The umbrella holds only the goal line and `## Releases`. Status and notes go in comments.
