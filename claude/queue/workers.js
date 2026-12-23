@@ -284,6 +284,7 @@ function watch({ status, claudes, kill, say, boot, now, dir }, state, running, s
     // Capped, so sleep, outages and a script that was not running are not counted as work.
     const step = w.seen ? Math.min(at - w.seen, 2 * TICK) : 0;
     w.seen = at;
+    delete w.away;
     const is = agents.get(w.name);
     if (is === 'blocked') { // never typed into: the text could answer its question
       if (!w.blocked) { w.blocked = true; tell(`${key}: its worker is waiting on a question`); }
@@ -309,7 +310,9 @@ function watch({ status, claudes, kill, say, boot, now, dir }, state, running, s
     else if (w.idle >= 6 && !w.stuck) { w.stuck = true; tell(`${key}: its worker has been idle for 30 minutes`); }
     save(); // before sending: a send that failed may still have arrived
     // Read again: an earlier worker in this loop can take a while, and this one may now be asking something.
-    if (message) try { if (QUIET.includes(status().get(w.name))) say(w.name, message); } catch { /* the idle message follows */ }
+    if (message) try { if (QUIET.includes(status().get(w.name))) say(w.name, message);
+      else delete w[message === NUDGE ? 'nudged' : 'asked']; // not sent: still owed
+    } catch { /* the idle message follows */ }
   }
   save();
 }
@@ -322,7 +325,8 @@ function away(e, { now }, state, running, save, tell) {
   }
   state.offline ||= new Date(now()).toISOString();
   for (const w of Object.values(state.workers)) {
-    if (!running.has(w.name) && w.seen) w.free = true; // gone during an outage: its restart does not count as a try
+    if (running.has(w.name)) w.away = true; // it may die on a later tick of this outage
+    else if (w.seen || w.away) w.free = true; // gone during an outage: its restart does not count as a try
     for (const k of ['seen', 'idle', 'nudged', 'stuck']) delete w[k];
   }
   save();
