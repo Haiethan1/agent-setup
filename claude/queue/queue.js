@@ -287,11 +287,12 @@ function readJson(file, defaults) {
   return { ...defaults, ...value };
 }
 
-// Keys are like "party-games#143". held: why. handoff: when the script took the issue.
+// Keys are like "party-games#143". held: why. handoff: the approval time the issue was taken with.
 const readState = dir => readJson(path.join(dir, 'state.json'), { held: {}, taken: [], handoff: {}, lastRepo: '' });
 const readSettings = dir => readJson(path.join(dir, 'settings.json'), { max_workers: 2 });
 
 // The numbers of the list under "## <heading>". A list line that cannot be read stops everything, not just that line.
+// Anything that looks like a list or table line counts, so a mistyped one cannot drop out and activate a later release.
 function listed(body, heading, where) {
   const lines = body.split(/\r?\n/);
   const start = lines.findIndex(l => l.trim() === `## ${heading}`);
@@ -299,7 +300,7 @@ function listed(body, heading, where) {
   const numbers = [];
   for (const line of lines.slice(start + 1)) {
     if (line.startsWith('## ')) break;
-    if (!/^\s*\d+\.\s/.test(line)) continue;
+    if (!/^\s*(?:[-*+]\s|[*_~]*\d+[.)]|#\d|\|)/.test(line)) continue;
     const match = line.match(/^\s*\d+\.\s+#(\d+)\b/);
     if (!match) refuse(`${where}: cannot read the list line "${line.trim()}"`);
     numbers.push(Number(match[1]));
@@ -308,12 +309,13 @@ function listed(body, heading, where) {
 }
 
 const ISSUE = `number title state stateReason lastEditedAt
-  labels(first:50){nodes{name}} assignees(first:10){nodes{login}} subIssues{totalCount}
-  blockedBy(first:50){nodes{number state stateReason repository{name}}}
-  closedByPullRequestsReferences(first:20,includeClosedPrs:true){nodes{number state}}
+  labels(first:50){pageInfo{hasNextPage} nodes{name}} assignees(first:10){pageInfo{hasNextPage} nodes{login}} subIssues{totalCount}
+  blockedBy(first:50){pageInfo{hasNextPage} nodes{number state stateReason repository{name}}}
+  closedByPullRequestsReferences(first:20,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state}}
   timelineItems(last:100,itemTypes:[LABELED_EVENT,RENAMED_TITLE_EVENT]){nodes{__typename
     ... on LabeledEvent{createdAt actor{login} label{name}} ... on RenamedTitleEvent{createdAt}}}`;
-const ROADMAP = 'number title state body author{login} editor{login}';
+const ROADMAP = 'number title state body author{login} lastEditedAt editor{login}';
+const PAGED = ['labels', 'assignees', 'blockedBy', 'closedByPullRequestsReferences'];
 
 function query(run, name, fields) {
   const answer = JSON.parse(run('api', 'graphql', '-f', `query={repository(owner:"${OWNER}",name:"${name}"){${fields}}}`));
@@ -329,7 +331,8 @@ function issues(run, name, numbers, fields) {
 
 // The repos are public and others can push to them, so a roadmap only counts while the owner wrote its text.
 function trusted(issue, where) {
-  if (issue.author?.login !== OWNER || (issue.editor && issue.editor.login !== OWNER)) refuse(`${where} was not written by ${OWNER}`);
+  // An edited text with no editor was edited by an account since deleted.
+  if (issue.author?.login !== OWNER || ((issue.lastEditedAt || issue.editor) && issue.editor?.login !== OWNER)) refuse(`${where} was not written by ${OWNER}`);
   return issue;
 }
 
@@ -345,7 +348,12 @@ function readRepo(run, name, state) {
   if (ready.totalCount > ready.nodes.length) refuse(`${name} has more than 100 issues labelled agent:ready`);
   const handed = Object.keys(state.handoff).filter(k => k.startsWith(`${name}#`)).map(k => Number(k.split('#')[1]));
   const numbers = new Set([...(release?.list || []), ...ready.nodes.map(i => i.number), ...handed]);
-  return { name, release, issues: issues(run, name, [...numbers], ISSUE) };
+  const found = issues(run, name, [...numbers], ISSUE);
+  for (const issue of found) {
+    const cut = PAGED.find(field => issue[field].pageInfo?.hasNextPage);
+    if (cut) refuse(`GitHub did not list all of ${cut} for ${name}#${issue.number}`);
+  }
+  return { name, release, issues: found };
 }
 
 // When the owner's account last added this label, if it is still on. Anyone else's label is ignored.
@@ -359,14 +367,19 @@ function ownerLabelled(issue, name) {
 function judge(issue, key, inRelease, state) {
   const no = (status, why) => ({ status, why });
   const labels = issue.labels.nodes.map(l => l.name);
-  if (issue.state !== 'OPEN') return no(issue.stateReason === 'NOT_PLANNED' ? 'Cancelled' : 'Merged', 'closed');
+  // Only completed work counts as done; old closed issues have no reason.
+  const dropped = i => Boolean(i.stateReason) && i.stateReason !== 'COMPLETED';
+  if (issue.state !== 'OPEN') return no(dropped(issue) ? 'Cancelled' : 'Merged', 'closed');
   if (issue.subIssues.totalCount || labels.includes('umbrella')) return no('Umbrella', 'umbrella issue: its sub-issues run, not this');
   if (state.taken.includes(key)) return no('Taken', 'taken by you');
   if (Object.hasOwn(state.held, key)) return no('Held', `held: ${state.held[key]}`);
-  const handoff = Object.hasOwn(state.handoff, key) ? state.handoff[key] : null;
-  const approved = [handoff, ownerLabelled(issue, 'agent:ready')].filter(Boolean).sort().pop();
   const busy = labels.find(l => BUSY_LABELS.includes(l));
   const waiting = labels.find(l => HOLD_LABELS.includes(l));
+  // state.handoff holds the owner's approval time the issue was taken with. It only counts while a worker's
+  // status label is still on, so removing the labels stops the issue.
+  const handoff = Object.hasOwn(state.handoff, key) ? state.handoff[key] : null;
+  if (handoff !== null && Number.isNaN(Date.parse(handoff))) refuse(`state.json is damaged: handoff ${key}`);
+  const approved = ownerLabelled(issue, 'agent:ready') || (busy ? handoff : null);
   if (waiting) return no('Waiting for you', `labelled ${waiting}`);
   if (!handoff && busy) return no(busy === 'agent:reviewing' ? 'Reviewing' : 'Developing', `already labelled ${busy}`);
   const pr = !handoff && issue.closedByPullRequestsReferences.nodes.find(p => p.state === 'OPEN');
@@ -376,11 +389,11 @@ function judge(issue, key, inRelease, state) {
   if (!inRelease && !urgent) return no('Ready', 'not in the active release, and not an urgent bug');
   const edited = [issue.lastEditedAt, ...issue.timelineItems.nodes.filter(e => e.__typename === 'RenamedTitleEvent').map(e => e.createdAt)]
     .filter(Boolean).sort().pop();
-  if (edited && edited >= approved) return no('Held', 'text changed after approval: read it, then remove and add agent:ready');
+  if (edited && Date.parse(edited) >= Date.parse(approved)) return no('Held', 'text changed after approval: read it, then remove and add agent:ready');
   const blockers = issue.blockedBy.nodes;
   const named = b => `${b.repository.name}#${b.number}`;
-  const stopped = blockers.find(b => b.state !== 'OPEN' && b.stateReason === 'NOT_PLANNED');
-  if (stopped) return no('Held', `its blocker ${named(stopped)} was closed as not planned`);
+  const stopped = blockers.find(b => b.state !== 'OPEN' && dropped(b));
+  if (stopped) return no('Held', `its blocker ${named(stopped)} was closed as ${stopped.stateReason.toLowerCase().replace('_', ' ')}`);
   const open = blockers.filter(b => b.state === 'OPEN');
   if (open.length) return no('Blocked', `blocked by ${open.map(named).join(', ')}`);
   const other = issue.assignees.nodes.find(a => a.login !== OWNER);
@@ -407,7 +420,7 @@ function plan(repos, state) {
   const turns = [...judged].sort((a, b) => Number(a[0]?.repo === state.lastRepo) - Number(b[0]?.repo === state.lastRepo));
   const runnable = turns.map(l => l.filter(i => !i.why));
   const urgent = alternate(runnable.map(l => l.filter(i => i.urgent)));
-  const handed = runnable.flat().filter(i => !i.urgent && i.handoff).sort((a, b) => a.handoff.localeCompare(b.handoff));
+  const handed = runnable.flat().filter(i => !i.urgent && i.handoff).sort((a, b) => Date.parse(a.handoff) - Date.parse(b.handoff));
   const release = alternate(runnable.map(l => l.filter(i => !i.urgent && !i.handoff)));
   return {
     next: [...urgent.map(i => ({ ...i, why: 'urgent bug' })), ...handed.map(i => ({ ...i, why: 'handed off' })),
@@ -458,8 +471,8 @@ async function status({ comment = false } = {}, deps = {}) {
   const { login, log, dir } = { ...DEPS, dir: STATE_DIR, ...deps };
   let held;
   try {
-    const settings = readSettings(dir), state = readState(dir);
     if (comment) held = await lock(SCRIPT_PORT, 'another queue script is running');
+    const settings = readSettings(dir), state = readState(dir);
     const run = login();
     const me = api(run, 'user').login;
     if (me !== OWNER) refuse(`the limited login belongs to ${me}, not ${OWNER}`);

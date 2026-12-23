@@ -1,7 +1,7 @@
 // node claude/queue/status.test.js
 const assert = require('assert');
 const fs = require('fs'), os = require('os'), path = require('path');
-const { status } = require('./queue');
+const { status, listed, lock } = require('./queue');
 
 const OWNER = 'Haiethan1';
 const MARK = '<!-- queue-status -->';
@@ -465,6 +465,52 @@ async function main() {
     assert.ok(line);
     assert.ok(!/[\x00-\x1f\x7f-\x9f]/.test(line), `control character left in: ${JSON.stringify(line)}`);
     assert.ok(line.includes('Bad [31m  Title  Here'));
+  }
+
+  // 12. One script at a time; lists and pages that cannot be read whole; dropped blockers; handoffs.
+  {
+    const server = await lock(47610);
+    try {
+      const w = makeWorld();
+      const out = await runStatus(w, { comment: true });
+      assert.match(out.text, /nothing would start: another queue script is running/);
+      assert.strictEqual(w.createdComments.length, 0);
+      assert.strictEqual((await runStatus(makeWorld())).ok, true); // plain status does not need the lock
+    } finally {
+      server.close();
+    }
+  }
+  for (const line of ['1.#5', '- #5', '1) #5', '**1.** #5', '| 1 | #5 |', '#5'])
+    assert.throws(() => listed(`## Releases\n${line}\n2. #6`, 'Releases', 'main'), /cannot read the list line/, line);
+  assert.deepStrictEqual(listed('## Releases\n1. #5\n\nRelease 1 on #179.', 'Releases', 'main'), [5]);
+  {
+    const w = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101, { blockedBy: [{ number: 50, state: 'CLOSED', stateReason: 'DUPLICATE' }] }), { listInRelease: 100 });
+      addIssue(w, 'ValorantApp', makeIssue(102, { blockedBy: [{ number: 51, state: 'CLOSED', stateReason: 'COMPLETED' }] }), { listInRelease: 100 });
+      addIssue(w, 'ValorantApp', makeIssue(103, { labels: [] }), { listInRelease: 100 });
+      addIssue(w, 'ValorantApp', makeIssue(104, { labels: ['agent:developing'], lastEditedAt: T2 }), { listInRelease: 100 });
+    });
+    const out = await runStatus(w, { state: { handoff: { 'ValorantApp#103': T3, 'ValorantApp#104': '2026-12-02T10:00:00.500Z' } } });
+    assert.deepStrictEqual(wouldRunOrder(out.text), ['ValorantApp#104', 'ValorantApp#102']);
+    assert.match(out.text, /ValorantApp#101\s+its blocker ValorantApp#50 was closed as duplicate/);
+    assert.match(out.text, /ValorantApp#103\s+needs agent:ready/);
+  }
+  {
+    const w = makeWorld(w => {
+      const issue = makeIssue(101);
+      issue.labels.pageInfo = { hasNextPage: true };
+      addIssue(w, 'ValorantApp', issue, { listInRelease: 100 });
+    });
+    assert.match((await runStatus(w)).text, /did not list all of labels for ValorantApp#101/);
+  }
+  {
+    const w = makeWorld(w => { w.repos.ValorantApp.issues[179].lastEditedAt = T1; }); // editor account deleted
+    assert.strictEqual((await runStatus(w)).ok, false);
+    w.repos.ValorantApp.issues[179].lastEditedAt = null;
+    w.repos.ValorantApp.issues[100].state = 'CLOSED';
+    const out = await runStatus(w, { comment: true });
+    assert.match(out.text, /ValorantApp: no open release/);
+    assert.deepStrictEqual(w.createdComments.map(c => c.repo), ['party-games']);
   }
 
   console.log('ok');
