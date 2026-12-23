@@ -685,6 +685,8 @@ async function main() {
       'gh api repos/o/r/issues/1/labels -f labels[]=urgent',
       'gh api repos/o/r/issues/1 -X PATCH -f title=x',
       'gh api repos/o/r/issues/1/ -X PATCH -f title=x',
+      'gh api repos/o/r/issues/1// -X PATCH -f title=x',
+      'gh api repos/o/r/issues/1/./ -X PATCH -f title=x',
       'gh api repos/o/r/issues --input=body.json',
       'gh api repos/o/r/issues -f title=x -f labels[0]=urgent',
       'gh api graphql -f query=mutation{deleteLabel(input:{id:1}){clientMutationId}}',

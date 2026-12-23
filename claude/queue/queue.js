@@ -102,9 +102,12 @@ function highImpact(run, repo, pr, listed, linked) {
   const [owner, name] = repo.split('/');
   const events = n => pages(run, `repos/${repo}/issues/${n}/events?per_page=100`).flat();
   const unlabelled = e => e.event === 'unlabeled' && e.label?.name === 'high-impact' && e.actor?.login !== OWNER;
-  if (events(pr.number).some(e => e.event === 'comment_deleted' || unlabelled(e))) return true;
-  const { editor, lastEditedAt } = query(run, name, `pullRequest(number:${pr.number}){editor{login} lastEditedAt}`).pullRequest;
-  if ((editor || lastEditedAt) && editor?.login !== OWNER) return true;
+  // shortcut: GitHub records no event when you delete your own comment, and one for deleting another's is untested.
+  // A renamed label is not seen either. If someone else with write access cannot be trusted, never accept Claude alone.
+  const touched = e => e.event === 'comment_deleted' || (e.event === 'renamed' && e.actor?.login !== OWNER) || unlabelled(e);
+  if (events(pr.number).some(touched)) return true;
+  const edits = query(run, name, `pullRequest(number:${pr.number}){userContentEdits(first:100){totalCount nodes{editor{login}}}}`).pullRequest.userContentEdits;
+  if (edits.totalCount > edits.nodes.length || edits.nodes.some(n => n.editor?.login !== OWNER)) return true;
   // Only issue numbers of this repo can be read for their label.
   const named_elsewhere = [...`${pr.title}\n${pr.body || ''}`.matchAll(/(?:github\.com\/)?\b([\w.-]+\/[\w.-]+)(?:#|\/issues\/)\d+/g)]
     .some(m => m[1].toLowerCase() !== `${owner}/${name}`.toLowerCase());

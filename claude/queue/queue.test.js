@@ -111,7 +111,7 @@ function fakeGh(state) {
       if (url === `repos/${state.repo}/issues/${state.pr.number}/events?per_page=100`) return JSON.stringify([state.events]);
       const linked = url.match(/\/issues\/(\d+)\/events\?per_page=100$/);
       if (linked) return JSON.stringify([state.issueEvents?.[linked[1]] || []]);
-      if (url === 'graphql' && rest[2]?.includes('lastEditedAt')) return JSON.stringify({ data: { repository: { pullRequest: { editor: state.editor || null, lastEditedAt: state.editor ? '2026-12-22T11:00:00Z' : null } } } });
+      if (url === 'graphql' && rest[2]?.includes('userContentEdits')) { const nodes = (state.editors || []).map(login => ({ editor: { login } })); return JSON.stringify({ data: { repository: { pullRequest: { userContentEdits: { totalCount: nodes.length, nodes } } } } }); }
       if (url === `repos/${state.repo}/commits/${state.pr.head.sha}/pulls?per_page=100`) return JSON.stringify([[state.pr, ...state.siblings]]);
       const jobsMatch = url.match(new RegExp(`^repos/${state.repo}/actions/runs/(\\d+)/jobs\\?per_page=100$`));
       if (jobsMatch) {
@@ -269,7 +269,8 @@ async function main() {
       () => alone('gemini reviewed this commit earlier', s => { s.comments = [rev('Gemini', HEAD.slice(0, 7), 'changes needed'), rev('Gemini', '9999999'), rev('Claude sonnet')]; }),
       () => alone('a comment was deleted', s => { s.events = [{ event: 'comment_deleted', actor: { login: OWNER } }]; }),
       () => alone('someone else unlabelled the issue', s => { s.issueEvents = { 5: [{ event: 'unlabeled', label: { name: 'high-impact' }, actor: { login: 'other' } }] }; }),
-      () => alone('someone else edited the text', s => { s.editor = { login: 'other' }; }),
+      () => alone('someone else edited the text', s => { s.editors = [OWNER, 'other']; }),
+      () => alone('someone else renamed it', s => { s.events = [{ event: 'renamed', actor: { login: 'other' } }]; }),
       () => alone('another repo named', s => { s.pr.body = 'Closes #3\nPart of x/y#4'; }),
       () => alone('closes an issue elsewhere', s => { s.closes = [{ number: 5, repository: { name: 'other', owner: { login: OWNER } } }]; }),
       () => alone('gemini said no', s => { s.comments = [rev('Claude sonnet'), rev('Gemini', HEAD.slice(0, 7), 'changes needed')]; }),

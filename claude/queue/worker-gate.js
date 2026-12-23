@@ -29,7 +29,7 @@ function ghProblem(args, stdin) {
   // For REST only the endpoint says what is written; a comment body may quote any URL.
   const url = endpoint(a.slice(1));
   const rest = url && !/graphql|\$/.test(url);
-  const where = rest ? url.split('?')[0] : text;
+  const where = rest ? url.split('?')[0].replace(/(\/\.?)+(?=\/|$)/g, '') : text;
   if (/requested_reviewers|requestReviews|pulls\/\d+\/reviews|PullRequestReview/i.test(where)) return 'posting or requesting a review';
   if (/\/labels\b|LabelsToLabelable|LabelsFromLabelable|(create|update|delete)Label\b|(update|close|delete|reopen|transfer)Issue\b/i.test(where)) return 'changing labels or issues';
   if (/\/issues\/\d+(?!\d|\/(?![\s"']|$))/.test(where)) return 'editing an issue';

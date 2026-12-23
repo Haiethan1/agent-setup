@@ -55,7 +55,7 @@ function hidden(env = process.env) {
 // The queue's worktrees are covered by planted(), so the queue's git can still make and move them.
 // shortcut: one made while a worker runs is covered only from the next worker on.
 function worktreeFiles(repos) {
-  const list = dir => { try { return fs.readdirSync(dir).filter(n => !n.startsWith('queue-')); } catch { return []; } };
+  const list = dir => { try { return fs.readdirSync(dir).filter(n => !/^queue-\d+(-old-\d+)?$/i.test(n)); } catch { return []; } };
   return Object.keys(q.REPOS).flatMap(r => {
     const records = path.join(repos, r, '.git', 'worktrees'), trees = path.join(repos, `${r}-wt`);
     return [...list(records).flatMap(n => ['commondir', 'gitdir', 'config.worktree'].map(f => path.join(records, n, f))),
@@ -553,8 +553,8 @@ const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = repo
   if ([...live()].some(n => n.startsWith('q-'))) q.refuse('workers are running: run this when none are');
   // A planted commondir or a linked config or hooks folder moves them out from under the sandbox.
   const link = f => { try { return fs.lstatSync(path.join(at, '.git', f)).isSymbolicLink(); } catch { return false; } };
-  if (fs.existsSync(path.join(at, '.git', 'commondir')) || ['config', 'config.worktree', 'hooks'].some(link))
-    q.refuse(`${at}: its .git has a "commondir" file or a linked config or hooks folder`);
+  if (fs.existsSync(path.join(at, '.git', 'commondir')) || ['config', 'config.worktree', 'hooks', 'worktrees'].some(link))
+    q.refuse(`${at}: its .git has a "commondir" file, or a linked config, hooks or worktrees folder or file`);
   // The stored address: "git remote get-url" would apply any url rewrite first.
   const origin = spawnSync('git', ['-C', at, 'config', '--local', '--get', 'remote.origin.url'], { encoding: 'utf8' }).stdout.trim();
   if (!new RegExp(`^(https://github\\.com/|git@github\\.com:|ssh://git@github\\.com/)${q.OWNER}/${name}(\\.git)?/?$`, 'i').test(origin)) q.refuse(`${at}: its origin is not github.com/${q.OWNER}/${name}`);
