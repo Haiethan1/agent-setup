@@ -39,19 +39,30 @@ function hidden(env = process.env) {
   return found;
 }
 
+// What a worker may not touch. The sandbox (shell) and the permission rules (Claude's file tools) share this list.
+function guarded({ home = os.homedir(), root = ROOT, repos = reposDir() } = {}) {
+  const at = (...names) => names.map(n => path.join(home, n));
+  return {
+    secret: at('.ssh', '.config/gh'),
+    folders: [...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.local/bin', 'Library/LaunchAgents',
+      '.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'), root, path.join(repos, 'agent-setup'),
+      ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))],
+    files: at('.claude/settings.json', '.claude/settings.local.json',
+      '.zshrc', '.zshenv', '.zprofile', '.zlogin', '.bashrc', '.bash_profile', '.profile', '.gitconfig'),
+  };
+}
+
 // The sandbox for a worker's shell commands. Later rules win, so everything else is allowed first.
 function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root = ROOT, repos = reposDir(), programs = hidden() } = {}) {
   const both = list => [...new Set(list.flatMap(p => [p, real(p)]))];
   const rule = (op, kind, list) => `(deny ${op} ${both(list).map(p => `(${kind} ${JSON.stringify(p)})`).join(' ')})`;
-  const at = (...names) => names.map(n => path.join(home, n));
-  const herdr = at('.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app');
+  const herdr = ['.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'].map(n => path.join(home, n));
+  const { secret, folders, files } = guarded({ home, root, repos });
   return [
     '(version 1)', '(allow default)',
-    rule('file-read* file-write*', 'subpath', at('.ssh', '.config/gh')),
-    rule('file-write*', 'subpath', [...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.local/bin', 'Library/LaunchAgents'),
-      ...herdr, root, path.join(repos, 'agent-setup'), ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))]),
-    rule('file-write*', 'literal', at('.claude/settings.json', '.claude/settings.local.json',
-      '.zshrc', '.zshenv', '.zprofile', '.zlogin', '.bashrc', '.bash_profile', '.profile', '.gitconfig')),
+    rule('file-read* file-write*', 'subpath', secret),
+    rule('file-write*', 'subpath', folders),
+    rule('file-write*', 'literal', files),
     rule('process-exec', 'literal', programs),
     ...(sock ? [rule('network-outbound', 'literal', [sock])] : []),
     rule('network-outbound', 'subpath', herdr),
@@ -59,7 +70,8 @@ function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root =
 }
 
 // Passed with --settings, so only workers get it.
-function workerSettings() {
+function workerSettings(paths = guarded()) {
+  const { secret, folders, files } = paths;
   return {
     env: {
       CLAUDE_CODE_SHELL_PREFIX: path.join(__dirname, 'worker-shell'),
@@ -69,8 +81,8 @@ function workerSettings() {
     },
     autoContinueAtUsageLimit: false,
     // The sandbox covers shell commands only; these cover Claude's file tools.
-    permissions: { deny: ['Read(~/.ssh/**)', 'Read(~/.config/gh/**)', 'Edit(~/.claude/settings.json)', 'Edit(~/.claude/queue/**)',
-      'Edit(~/.claude/hooks/**)', `Edit(/${ROOT}/**)`] },
+    // "//path" is an absolute path in a permission rule.
+    permissions: { deny: [...secret.flatMap(p => [`Read(/${p}/**)`, `Edit(/${p}/**)`]), ...folders.map(p => `Edit(/${p}/**)`), ...files.map(p => `Edit(/${p})`)] },
     hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node ${JSON.stringify(path.join(__dirname, 'worker-gate.js'))}`, onFailure: 'block' }] }] },
   };
 }
@@ -109,31 +121,35 @@ function issueOf(spec) {
   return { repo: name, number, key: `${name}#${number}` };
 }
 
-// A worker's claude has its settings file in its arguments. It can outlive its terminal.
-const settingsArg = name => `/workers/${name}.json`;
-const ORPHAN = /--settings \S*\/workers\/(q-[a-z0-9-]+)\.json/g;
+// What marks a worker's processes: claude's settings file, and worker-shell's profile for each tool shell.
+// Either can outlive the terminal.
+const MARK = /(?:--settings |worker-shell --run )\S*\/workers\/(q-[a-z0-9-]+)\.(?:json|sb)/;
+const processes = () => out('ps', ['-axww', '-o', 'pgid=,command='], { maxBuffer: 32 << 20 });
+const marked = ps => ps.split('\n').map(line => ({ group: Number(line.trim().split(' ')[0]), name: line.match(MARK)?.[1] })).filter(p => p.name);
 
-// Names of workers that are alive: a live hc terminal, or a claude process left behind. If either cannot be read, nothing starts.
-function liveNames(hcLs = out('hc', ['ls']), ps = out('ps', ['-axww', '-o', 'command='], { maxBuffer: 32 << 20 })) {
-  return new Set([...JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && t.name).map(t => t.name),
-    ...Array.from(ps.matchAll(ORPHAN), m => m[1])]);
+// Names of workers that are alive: a live hc terminal, or a process left behind. If either cannot be read, nothing starts.
+function liveNames(hcLs = out('hc', ['ls']), ps = processes()) {
+  return new Set([...JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && t.name).map(t => t.name), ...marked(ps).map(p => p.name)]);
 }
 
-// hc only asks a process to end, so whatever is still there afterwards is killed.
-function killWorker(name) {
-  try { out('hc', ['kill', name]); } catch { /* its terminal is already gone */ }
-  execFileSync('sleep', ['3']);
-  spawnSync('pkill', ['-KILL', '-f', '--', `--settings .*${settingsArg(name).replace('.', '\\.')}`]);
-  if (liveNames().has(name)) q.refuse(`${name} is still running`);
+// hc only asks a process to end. Tool shells have process groups of their own, so each group left is killed.
+function killWorker(name, { hc = (...args) => out('hc', args), wait = 3 } = {}) {
+  try { hc('kill', name); } catch { /* its terminal is already gone */ }
+  execFileSync('sleep', [String(wait)]);
+  const own = Number(out('ps', ['-o', 'pgid=', '-p', String(process.pid)]));
+  for (const { group } of marked(processes()).filter(p => p.name === name))
+    if (group > 1 && group !== own) try { process.kill(-group, 'SIGKILL'); } catch { /* already gone */ }
+  execFileSync('sleep', ['1']);
+  if (liveNames(hc('ls')).has(name)) q.refuse(`${name} is still running`);
 }
 
 // The issue's own folder, a sibling of the main checkout. An existing one is reused, with its work.
-function worktree(repo, number) {
-  const checkout = path.join(reposDir(), repo), dir = path.join(`${checkout}-wt`, `queue-${number}`);
+function worktree(repo, number, { repos = reposDir(), env = workerEnv } = {}) {
+  const checkout = path.join(repos, repo), dir = path.join(`${checkout}-wt`, `queue-${number}`);
   if (fs.existsSync(dir)) return dir;
   // Workers can write in the checkout, so none of its hooks run here.
-  const env = workerEnv();
-  const git = (...args) => out('git', ['-C', checkout, '-c', `core.hooksPath=${os.devNull}`, '-c', 'core.fsmonitor=false', ...args], { env });
+  const limited = env();
+  const git = (...args) => out('git', ['-C', checkout, '-c', `core.hooksPath=${os.devNull}`, '-c', 'core.fsmonitor=false', ...args], { env: limited });
   git('fetch', '--quiet', 'origin', 'develop');
   git('worktree', 'add', '--quiet', '--detach', dir, 'origin/develop');
   return dir;
@@ -210,8 +226,9 @@ const start = (spec, deps) => locked(deps, async ({ login, live, launch, worktre
       run('api', `repos/${q.OWNER}/${repo}/issues/${number}/labels`, '-f', 'labels[]=agent:developing');
       launch({ name, key, repo, cwd: worktree(repo, number) });
     } catch (e) {
+      // Stop here: whatever failed (Herdr, GitHub, git) would fail for the next issue too and mark it as started.
       lines.push(`${key} did not start: ${q.firstLine(e)}. Retry with "queue start ${key}".`);
-      continue;
+      break;
     }
     slots.push(name);
     lines.push(`started ${key} in ${name}`);
@@ -228,7 +245,7 @@ function end(keys, { live, kill }) {
   const running = live();
   return keys.map(key => {
     if (!running.has(workerName(key))) return `${key} has no worker`;
-    kill(workerName(key));
+    try { kill(workerName(key)); } catch (e) { return `could not stop ${key}: ${q.firstLine(e)}`; }
     return `stopped ${key}`;
   });
 }
@@ -262,4 +279,4 @@ const set = (args, deps) => locked(deps, async ({ dir }) => {
   return [`set ${args.join(' ')} (for new workers)`];
 });
 
-module.exports = { start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, profile, prompt, liveNames, killWorker };
+module.exports = { start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, profile, prompt, liveNames, killWorker, worktree };

@@ -1,4 +1,7 @@
 #!/bin/bash
 # CLAUDE_CODE_SHELL_PREFIX for queue workers: every shell command and hook runs in the worker's sandbox.
 # With QUEUE_SB unset sandbox-exec fails, so nothing runs unprotected.
-exec /usr/bin/sandbox-exec -f "$QUEUE_SB" /bin/bash -c "$1"
+# The second bash stays alive with the profile's path in its arguments, so "queue stop" can find the command.
+[ "$1" = --run ] || exec /bin/bash "$0" --run "$QUEUE_SB" "$1"
+/usr/bin/sandbox-exec -f "$2" /bin/bash -c "$3"
+exit $?

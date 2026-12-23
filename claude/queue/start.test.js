@@ -1,6 +1,6 @@
 // node claude/queue/start.test.js
 const assert = require('assert');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
 const q = require('./queue');
 const w = require('./workers');
@@ -577,10 +577,89 @@ async function main() {
   // liveNames: hc's live terminals plus claude processes left behind.
   {
     const hcLs = JSON.stringify({ terminals: [{ name: 'q-a-1', state: 'live' }, { name: 'q-a-2', state: 'exited' }] });
-    const ps = 'claude --permission-mode auto --settings /h/.claude/queue/workers/q-a-3.json --strict-mcp-config\nnode x.js q-a-4.json\n';
-    assert.deepStrictEqual([...w.liveNames(hcLs, ps)].sort(), ['q-a-1', 'q-a-3']);
+    const ps = ' 10 claude --permission-mode auto --settings /h/.claude/queue/workers/q-a-3.json --strict-mcp-config\n 11 node x.js q-a-4.json\n'
+      + ' 12 /bin/bash /x/worker-shell --run /h/.claude/queue/workers/q-a-5.sb sleep 1\n';
+    assert.deepStrictEqual([...w.liveNames(hcLs, ps)].sort(), ['q-a-1', 'q-a-3', 'q-a-5']);
     assert.throws(() => w.liveNames('not json', ps));
   }
+
+  // One failure stops the run, so it cannot mark every ready issue as started.
+  await withDir(async dir => {
+    const world = makeWorld(x => {
+      for (const n of [101, 102, 103]) addIssue(x, 'ValorantApp', makeIssue(n), { listInRelease: 100 });
+    });
+    const { deps } = makeDeps(world, dir, { launch: () => { throw new Error('herdr is down'); } });
+    const out = await w.start(undefined, deps);
+    assert.match(out.text, /ValorantApp#101 did not start/);
+    assert.deepStrictEqual(Object.keys(readJsonFile(path.join(dir, 'state.json')).workers), ['ValorantApp#101']);
+    assert.deepStrictEqual(world.labelsAdded, ['ValorantApp#101']);
+  });
+
+  // stop goes on to the next worker when one cannot be killed.
+  await withDir(async dir => {
+    const world = makeWorld(x => {
+      for (const n of [101, 102]) addIssue(x, 'ValorantApp', makeIssue(n), { listInRelease: 100 });
+    });
+    const tried = [];
+    const { deps } = makeDeps(world, dir, { kill: name => { tried.push(name); throw new Error('stuck'); } });
+    await w.start(undefined, deps);
+    assert.match((await w.stop(undefined, deps)).text, /could not stop ValorantApp#101: stuck/);
+    assert.strictEqual(tried.length, 2);
+  });
+
+  // The gate: attached short flags and labels on new issues are blocked; reading and quoting are not.
+  for (const cmd of ['gh pr create -lurgent', 'gh issue create -t x -lagent:ready', 'gh pr create -rfoo', 'gh pr edit 1 -l=urgent', 'gh issue new -l urgent',
+    "gh api repos/o/r/issues -f title=x -f 'labels[]=urgent' -f 'labels[]=bug'", 'gh api repos/o/r/issues --input i.json',
+    'echo \'{"labels":["urgent"]}\' | gh api repos/o/r/issues --input -']) assert.ok(problem(cmd), `expected blocked: ${cmd}`);
+  for (const cmd of ['gh label list', 'gh issue list --label agent:ready', 'gh pr list -l urgent', 'gh pr create -t x -b y -lbug',
+    "gh api repos/o/r/issues/9/comments -f body='see https://github.com/o/r/issues/12 and /labels'",
+    "gh api repos/o/r/issues -f title=x -f 'labels[]=bug'"]) assert.strictEqual(problem(cmd), null, `expected allowed: ${cmd}`);
+
+  // Claude's file tools are denied what the sandbox denies, and the settings carry the retry and hook rules.
+  {
+    const s = w.workerSettings();
+    const home = os.homedir();
+    for (const p of ['.zshenv', '.gitconfig']) assert.ok(s.permissions.deny.includes(`Edit(/${home}/${p})`), p);
+    for (const p of ['.ssh', '.config/gh', '.config/gh-worker', '.local/bin']) assert.ok(s.permissions.deny.includes(`Edit(/${home}/${p}/**)`), p);
+    assert.ok(s.permissions.deny.includes(`Read(/${home}/.ssh/**)`));
+    assert.strictEqual(s.env.CLAUDE_CODE_RETRY_WATCHDOG, '1');
+    assert.strictEqual(s.env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS, '1000');
+    assert.strictEqual(s.autoContinueAtUsageLimit, false);
+    assert.match(s.hooks.PreToolUse[0].hooks[0].command, /worker-gate\.js/);
+  }
+
+  // killWorker ends a tool shell in its own process group, with its children (real processes, macOS).
+  if (process.platform === 'darwin') await withDir(async dir => {
+    const name = `q-test-${process.pid}`;
+    fs.mkdirSync(path.join(dir, 'workers'));
+    const sb = path.join(dir, 'workers', `${name}.sb`), childFile = path.join(dir, 'child');
+    fs.writeFileSync(sb, '(version 1)\n(allow default)\n');
+    spawn(path.join(__dirname, 'worker-shell'), [`trap '' HUP TERM; sleep 60 & echo $! > ${childFile}; wait`],
+      { detached: true, stdio: 'ignore', env: { ...process.env, QUEUE_SB: sb } }).unref();
+    for (let i = 0; i < 50 && !(fs.existsSync(childFile) && fs.readFileSync(childFile, 'utf8').trim()); i++) spawnSync('sleep', ['0.1']);
+    const child = fs.readFileSync(childFile, 'utf8').trim();
+    const hc = command => (command === 'ls' ? '{"terminals":[]}' : '');
+    assert.ok(w.liveNames(hc('ls')).has(name));
+    w.killWorker(name, { hc, wait: 0 });
+    assert.ok(!w.liveNames(hc('ls')).has(name));
+    assert.notStrictEqual(spawnSync('ps', ['-p', child]).status, 0, 'the child survived');
+  });
+
+  // worktree: a sibling of the checkout, from origin/develop, reused with its work.
+  await withDir(async dir => {
+    const git = (cwd, ...args) => assert.strictEqual(spawnSync('git', ['-C', cwd, ...args]).status, 0, args.join(' '));
+    const origin = path.join(dir, 'origin'), checkout = path.join(dir, 'ValorantApp');
+    fs.mkdirSync(origin);
+    git(origin, 'init', '-q', '-b', 'develop');
+    git(origin, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'one');
+    git(dir, 'clone', '-q', origin, checkout);
+    const options = { repos: dir, env: () => process.env };
+    const made = w.worktree('ValorantApp', '7', options);
+    assert.strictEqual(made, path.join(dir, 'ValorantApp-wt', 'queue-7'));
+    fs.writeFileSync(path.join(made, 'work'), 'x');
+    assert.strictEqual(w.worktree('ValorantApp', '7', options), made);
+    assert.ok(fs.existsSync(path.join(made, 'work')));
+  });
 
   // 19. worker-gate.js as a subprocess with hook JSON on stdin.
   {

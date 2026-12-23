@@ -9,23 +9,41 @@ const STATUS = /^(agent:|urgent$)/i;
 function ghProblem(args, stdin) {
   const a = args.filter((x, i) => !/^(-R|--repo)/.test(x) && !/^(-R|--repo)$/.test(args[i - 1] ?? ''));
   const [group, action] = a;
+  // Values of a flag: "--label x", "--label=x", "-l x", "-l=x" or "-lx".
   const values = flags => a.flatMap((x, i) => {
-    const m = x.match(new RegExp(`^(?:${flags})(?:=(.*))?$`));
-    return m ? (m[1] ?? a[i + 1] ?? '').split(',').map(v => v.trim()) : [];
+    const m = x.match(new RegExp(`^(?:(${flags})(?:=(.*))?$|(-[a-z])=?(.+))`));
+    if (!m || (m[3] && !flags.split('|').includes(m[3]))) return [];
+    return (m[2] ?? m[4] ?? a[i + 1] ?? '').split(',').map(v => v.trim());
   });
-  if (group === 'label') return 'changing labels';
+  const writing = /^(create|new|edit)$/.test(action);
+  if (group === 'label' && /^(create|edit|delete|clone)$/.test(action)) return 'changing labels';
   if (group === 'issue' && /^(edit|close|reopen|delete|transfer|lock|pin|develop)$/.test(action)) return `gh issue ${action}`;
   if (group === 'pr' && action === 'review') return 'posting a review';
-  if (group === 'pr' && /^(create|edit)$/.test(action) && values('--add-reviewer|--reviewer|-r').length) return 'requesting a review';
-  if (values('--remove-label').length) return 'removing a label';
-  if (values('--add-label|--label|-l').some(v => STATUS.test(v))) return 'setting a status label';
+  if (group === 'pr' && writing && values('--add-reviewer|--reviewer|-r').length) return 'requesting a review';
+  if (writing && values('--remove-label').length) return 'removing a label';
+  if (writing && values('--add-label|--label|-l').some(v => STATUS.test(v))) return 'setting a status label';
   if (group !== 'api') return null;
   const text = [...a, ...stdin].join(' ');
   const writes = a.some(x => /^(-f|-F|--field|--raw-field|--input)/.test(x)) || /(^| )(-X|--method)[ =]?(POST|PATCH|PUT|DELETE)\b/i.test(text);
   if (!writes) return null;
-  if (/requested_reviewers|requestReviews|pulls\/\d+\/reviews|PullRequestReview/i.test(text)) return 'posting or requesting a review';
-  if (/\/labels\b|LabelsToLabelable|LabelsFromLabelable|updateLabel|(update|close|delete|reopen|transfer)Issue\b/i.test(text)) return 'changing labels or issues';
-  if (/\/issues\/\d+(?![\/\d])/.test(text)) return 'editing an issue';
+  // For REST only the endpoint says what is written; a comment body may quote any URL.
+  const url = endpoint(a.slice(1));
+  const rest = url && !/graphql|\$/.test(url);
+  const where = rest ? url.split('?')[0] : text;
+  if (/requested_reviewers|requestReviews|pulls\/\d+\/reviews|PullRequestReview/i.test(where)) return 'posting or requesting a review';
+  if (/\/labels\b|LabelsToLabelable|LabelsFromLabelable|updateLabel|(update|close|delete|reopen|transfer)Issue\b/i.test(where)) return 'changing labels or issues';
+  if (/\/issues\/\d+(?![\/\d])/.test(where)) return 'editing an issue';
+  if (/(^| |\{|,)"?labels(\[\])?"?\s*[=:][^ ]*\s*"?(agent:|urgent)/i.test(text) || /createIssue\b.*labelIds/is.test(text)) return 'setting a status label';
+  if (rest && /\/issues\/?$/.test(where) && a.includes('--input')) return 'creating an issue from a file, which could set labels';
+  return null;
+}
+
+// The path "gh api" was given: its first argument that is neither a flag nor a flag's value.
+function endpoint(args) {
+  for (let i = 0; i < args.length; i++) {
+    if (/^(-[fFHXqtp]|--(field|raw-field|header|method|jq|template|input|hostname|cache|preview))$/.test(args[i])) i++;
+    else if (!args[i].startsWith('-')) return args[i];
+  }
   return null;
 }
 
