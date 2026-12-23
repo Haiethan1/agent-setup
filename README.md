@@ -5,6 +5,7 @@ One copy of the user-level Claude Code and Antigravity setup, for every machine.
     bash install.sh
 
 - `claude/`: global instructions, hooks and own skills (Claude only: they rely on Claude tools, memory or merge rights).
+- `claude/queue/`: `queue merge <repo>#<number>`, the only way agents merge (ValorantApp and party-games); the `merge-gate` hook blocks direct merges. It needs the limited login in `~/.config/gh-worker` (a `github_pat_` token) and the repo's quick-check tools on `PATH` (`dotnet`, `pnpm`). Results and reasons go to `~/.claude/queue/queue.log`. The installer links it into `~/.local/bin` (on Windows run `node claude/queue/queue.js`).
 - Shared skills live in `~/.agents/skills` (not in this repo). Antigravity reads them there; the installer links them into Claude.
 - `agy/AGENTS.md` holds the worker rules Antigravity follows everywhere; the installer includes it from `~/.gemini/config/AGENTS.md`. Of `claude/skills`, only `pr-reply` and `shape-repo` are linked for Antigravity; `ship-issue`, `review-pr` and `handoff` need Claude tools.
 - Machine-specific lines (OS, shell) stay in `~/.claude/CLAUDE.md` and `~/.gemini/config/AGENTS.md`, written once by the installer.

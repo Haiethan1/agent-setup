@@ -1,6 +1,6 @@
-// PreToolUse(Bash): blocks "gh pr merge" unless a Claude and a Gemini review of the PR's current head both end "VERDICT: ok",
+// PreToolUse(Bash): blocks every direct "gh pr merge" (agents merge with queue merge, which checks first),
 // and blocks any "git push" that would change the remote branch main.
-// Guards against slips, not tampering: the reviews are comments posted from the same account.
+// Guards against slips, not tampering.
 // shortcut: misses commands held in variables, aliases, base64, scripts on disk and remote.*.push / push.default=matching config;
 // use server-side branch protection if that matters.
 const { execFileSync } = require('child_process');
@@ -133,16 +133,14 @@ function unwrap(words) {
 
 const home = p => p.replace(/^~(?=\/|$)/, () => require('os').homedir());
 
-function ghEvent(args, stdin, dir) {
-  let repo = null;
+function ghEvent(args, stdin) {
   const rest = [];
   for (let k = 0; k < args.length; k++) {
     const m = args[k].match(/^(?:-R|--repo)(?:=?(.+))?$/);
-    if (m) repo = m[1] ?? args[++k];
+    if (m) { if (!m[1]) k++; }
     else rest.push(args[k]);
   }
-  if (rest[0] === 'pr' && rest[1] === 'merge')
-    return { type: 'merge', pr: rest[2] ?? '', auto: rest.some(a => /^--auto\b/.test(a)), repo, dir };
+  if (rest[0] === 'pr' && rest[1] === 'merge') return { type: 'merge' };
   if (rest[0] !== 'api') return null;
   const text = [...rest, ...stdin].join(' ');
   const put = /(^| )(-X|--method)[ =]?PUT\b/i.test(text) && /pulls\/[^/ ]+\/merge\b/.test(text);
@@ -178,7 +176,7 @@ function walk(command, state = {}, events = []) {
     } else if (name === 'eval') {
       walk(a.join(' '), state, events);
     } else if (name === 'gh') {
-      const event = ghEvent(a, input, state.dir);
+      const event = ghEvent(a, input);
       if (event) events.push(event);
     } else if (name === 'git') {
       const opts = [];
@@ -260,54 +258,37 @@ function pushesMain({ args, opts, dir, switched }, cwd) {
   return false;
 }
 
-// Why this head may not be merged, or null. The latest review per reviewer wins.
+// The reviewer's last review comment, if any.
+const latestReview = (comments, who) => comments.filter(c => c.viewerDidAuthor && c.body.startsWith(`## Automated review (${who}`)).pop();
+
+// Why this head has not passed review, or null. The latest review per reviewer wins. Used by queue merge.
 function problem(comments, head) {
   const bad = ['Claude', 'Gemini'].filter(who => {
-    const last = comments.filter(c => c.viewerDidAuthor && c.body.startsWith(`## Automated review (${who}`)).pop();
+    const last = latestReview(comments, who);
     const verdicts = last ? last.body.match(/^VERDICT: .*$/gm) : null;
     return !(last && last.body.includes(head.slice(0, 7)) && verdicts && verdicts.pop().trim() === 'VERDICT: ok');
   });
   return bad.length ? `no "VERDICT: ok" review of head ${head.slice(0, 7)} from: ${bad.join(', ')}` : null;
 }
 
-const viewPr = (args, cwd) => JSON.parse(execFileSync('gh', args, { cwd, encoding: 'utf8' }));
-
-function mergeProblem({ pr, auto, repo, dir }, cwd, view) {
-  if (!/^(\d+|https:\/\/\S+\/pull\/\d+)$/.test(pr)) return 'write it as "gh pr merge <number> ..." so the reviews can be checked';
-  if (auto) return '--auto can merge a commit nobody reviewed';
-  try {
-    const args = ['pr', 'view', pr, '--json', 'headRefOid,comments', ...(repo ? ['-R', repo] : [])];
-    const { comments, headRefOid } = view(args, path.resolve(cwd, dir || '.'));
-    const why = problem(comments, headRefOid);
-    return why && `PR ${pr}: ${why}`;
-  } catch (e) {
-    return `could not check the reviews (${e.message.split('\n')[0]})`;
-  }
-}
-
-const mergeBlocked = why => `Merge blocked: ${why}. Get both reviews posted (the review-pr skill). The owner's OK does not replace them; to skip them the owner merges it themselves.`;
+const mergeBlocked = 'Merge blocked: agents merge only with "queue merge <repo>#<number>" (ValorantApp and party-games). If it refuses, or the repo is not one of those, leave the PR open for the owner.';
 const pushBlocked = why => `Push blocked: ${why}. Pushing to main is the owner's action; push a branch and open a PR instead.`;
 
 // The message to block with, or null.
-function check(command, cwd, view = viewPr) {
+function check(command, cwd) {
   if (!/\bgh\b[^]*merge|\bgit\b[^]*push/.test(command.replace(/\\\n/g, ''))) return null;
   for (const event of walk(command)) {
-    if (event.type === 'api') return mergeBlocked('merge with "gh pr merge <number>", not the API');
-    if (event.type === 'merge') {
-      const why = mergeProblem(event, cwd, view);
-      if (why) return mergeBlocked(why);
-    } else {
-      try {
-        if (pushesMain(event, cwd)) return pushBlocked('this would change the remote branch main');
-      } catch (e) {
-        return pushBlocked(e.message.split('\n')[0]);
-      }
+    if (event.type !== 'push') return mergeBlocked;
+    try {
+      if (pushesMain(event, cwd)) return pushBlocked('this would change the remote branch main');
+    } catch (e) {
+      return pushBlocked(e.message.split('\n')[0]);
     }
   }
   return null;
 }
 
-module.exports = { merges, problem, check };
+module.exports = { merges, problem, latestReview, check };
 
 if (require.main === module) {
   let why;
