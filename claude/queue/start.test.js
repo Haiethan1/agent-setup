@@ -1222,7 +1222,7 @@ async function main() {
     const login = () => (...args) => {
       calls.push(args.join(' '));
       if (args[3]?.startsWith('query=mutation')) return JSON.stringify({ data: { revertPullRequest: { revertPullRequest: { number: 9 } } } });
-      return JSON.stringify({ data: { repository: { pullRequest: { id: 'PR_x', merged, closingIssuesReferences: { nodes: [{ number: 5, repository: { name: 'ValorantApp' } }] } } } } });
+      return JSON.stringify({ data: { repository: { pullRequest: { id: 'PR_x', merged, closingIssuesReferences: { nodes: [{ number: 5, repository: { name: 'ValorantApp', owner: { login: OWNER } } }, { number: 42, repository: { name: 'ValorantApp', owner: { login: 'other' } } }] } } } } });
     };
     const m = makeDeps(makeWorld(), dir, { login });
     assert.strictEqual((await w.undo('ValorantApp#8', m.deps)).ok, true);

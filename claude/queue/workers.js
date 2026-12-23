@@ -447,7 +447,12 @@ async function locked(deps, work) {
     let damaged;
     try { state = q.readState(d.dir); } catch (e) { state = recover(d, e); damaged = true; }
     save = () => writeJson(path.join(d.dir, 'state.json'), state);
-    if (damaged) tell('queue paused: its saved state was damaged. Check anything you had taken or held, then "queue resume" and "queue start"');
+    if (damaged) { // the command does not run: "resume" would undo the pause before anyone had looked
+      const found = 'queue paused: its saved state was damaged. Check anything you had taken or held, then "queue resume" and "queue start"';
+      save();
+      tell(found);
+      q.refuse(found);
+    }
     const lines = await work(d, state, save, tell);
     report({ result: lines }, lines.join('\n'));
     return { ok: true, text: lines.join('\n') };
@@ -508,12 +513,12 @@ const undo = (spec, deps) => locked(deps, async (d, state, save) => {
   const { key, repo, number } = issueOf(spec);
   const run = d.login();
   const pr = q.api(run, 'graphql', '-f', `query=query { repository(owner: "${q.OWNER}", name: "${repo}") { pullRequest(number: ${number}) {
-    id merged closingIssuesReferences(first: 10) { nodes { number repository { name } } } } } }`).data.repository.pullRequest;
+    id merged closingIssuesReferences(first: 10) { nodes { number repository { name owner { login } } } } } } }`).data.repository.pullRequest;
   if (!pr?.merged) q.refuse(`${key} is not a merged PR: name the PR, not the issue`);
   const made = q.api(run, 'graphql', '-f', `query=mutation($id: ID!) { revertPullRequest(input: { pullRequestId: $id }) { revertPullRequest { number } } }`,
     '-f', `id=${pr.id}`).data.revertPullRequest.revertPullRequest.number;
   const lines = [`opened ${repo}#${made}, which reverts ${key}: check and merge it`];
-  for (const issue of pr.closingIssuesReferences.nodes.filter(i => i.repository.name === repo)) {
+  for (const issue of pr.closingIssuesReferences.nodes.filter(i => i.repository.name === repo && i.repository.owner.login === q.OWNER)) {
     const closed = `${repo}#${issue.number}`;
     state.held[closed] = `undone by #${made}`;
     save();

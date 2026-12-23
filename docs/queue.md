@@ -55,7 +55,7 @@ While the timer is on, its first run after 7:00 sends one message: the last day'
 
 ## Damaged state
 
-If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` and the queue comes back paused. Issues already started are not run again (their labels stop them). Taken and held issues are forgotten, so check those before `queue resume` and `queue start`.
+If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` and the queue comes back paused. Issues already started are not run again (their labels stop them). Taken and held issues are forgotten, so check those before `queue resume` and `queue start`. A worker still running is closed when it next reports; one that had already reported stays until `queue stop <repo>#<n>`.
 
 ## Commands
 

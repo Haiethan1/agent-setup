@@ -134,9 +134,11 @@ function stats(dir, { days = 7, now = Date.now() } = {}) {
     if ((m = line.match(/^started ([\w.-]+)#(\d+) in q-/))) {
       const repo = canonRepo(m[1]), key = `${repo}#${m[2]}`;
       if (!openStart.has(key)) openStart.set(key, ms);
+      failedKeys.delete(key); // it ran again, so a later failure is a new one
       bump(repo, 'started', ms);
     } else if ((m = line.match(/^([\w.-]+)#(\d+) (?:is held|did not start):/))) {
       const repo = canonRepo(m[1]), key = `${repo}#${m[2]}`;
+      if (line.includes(' is held:')) openStart.delete(key); // time spent held is not time per issue
       if (ms >= cutoff && !failedKeys.has(key)) { failedKeys.add(key); bump(repo, 'failed', ms); }
     }
   };
@@ -163,6 +165,8 @@ function stats(dir, { days = 7, now = Date.now() } = {}) {
   ];
 }
 
+// shortcut: "queue merge" and "status" append without the script lock, so a line written during this rewrite is
+// lost. It runs once a day; lock the log if that ever matters.
 // Rewrites queue.log without valid entries older than <days>. Keeps mode 0600. Returns number removed.
 function prune(dir, { days = 90, now = Date.now() } = {}) {
   const file = logFile(dir);

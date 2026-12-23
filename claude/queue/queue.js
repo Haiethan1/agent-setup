@@ -548,7 +548,7 @@ function workers(command, args) {
   const [spec] = args;
   if (command === 'start' && args.length <= 1) return w.start(spec);
   if (command === 'undo' && args.length === 1) return w.undo(spec);
-  if ((command === 'logs' && args.length <= 1) || (command === 'stats' && args.length <= 1 && /^[1-9]\d*$/.test(spec ?? '7'))) {
+  if ((command === 'logs' && args.length <= 1 && /^([\w.-]+(#\d+)?)?$/.test(spec ?? '')) || (command === 'stats' && args.length <= 1 && /^[1-9]\d*$/.test(spec ?? '7'))) {
     const report = require('./report'); // reads the log only, so no lock
     const lines = command === 'logs' ? report.logs(STATE_DIR, { repo: spec }) : report.stats(STATE_DIR, { days: Number(spec ?? 7) });
     return Promise.resolve({ ok: true, text: lines.join('\n') });
