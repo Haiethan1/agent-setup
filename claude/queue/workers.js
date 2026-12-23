@@ -11,6 +11,7 @@ const MAX_WORKERS = 3;
 const REPO_CAP = { 'party-games': 1 }; // its browser tests use fixed ports
 const PER_WORKER = 7; // percent of the 5-hour window to leave for each worker already running
 const FIVE_HOUR_STOP = 80, WEEKLY_STOP = 90;
+const HANDOFF_FIVE = 90, HANDOFF_WEEK = 97; // a running worker saves its work and closes
 const FRESH = 30 * 60e3, MAX_AGE = 8 * 86400e3;
 
 const workerName = key => `q-${key.replace('#', '-').toLowerCase()}`;
@@ -89,18 +90,30 @@ function workerSettings(paths = guarded()) {
     // The sandbox covers shell commands only; these cover Claude's file tools.
     // "//path" is an absolute path in a permission rule.
     permissions: { deny: [...secret.flatMap(p => [`Read(/${p}/**)`, `Edit(/${p}/**)`]), ...folders.map(p => `Edit(/${p}/**)`), ...files.map(p => `Edit(/${p})`)] },
-    hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node ${JSON.stringify(path.join(__dirname, 'worker-gate.js'))}`, onFailure: 'block' }] }] },
+    hooks: {
+      PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node ${JSON.stringify(path.join(__dirname, 'worker-gate.js'))}`, onFailure: 'block' }] }],
+      PostToolUse: [{ hooks: [{ type: 'command', command: `node ${JSON.stringify(path.join(__dirname, 'worker-usage.js'))}` }] }],
+    },
   };
 }
 
-function prompt(key) {
+function prompt(key, note = notePath(key)) {
   return [
     `Queue run: work on ${q.OWNER}/${key} with the ship-issue skill, to an open reviewed PR. Never merge.`,
     'Nobody is watching this terminal: if you are blocked, comment and stop as "Queue runs" says, instead of asking here.',
+    `If ${note} exists, read it first: an earlier worker handed this issue off.`,
     `First run: bash ${path.join(__dirname, 'preflight.sh')} . If it does not print PREFLIGHT OK, say what it printed and do nothing else, not even a comment.`,
     `Then read ${path.join(ROOT, 'claude/skills/ship-issue/SKILL.md')} and follow that copy, including "Queue runs". For agy use ${path.join(ROOT, 'claude/skills/antigravity/scripts/agy-hc.sh')}.`,
   ].join(' ');
 }
+
+// Beside the worktree, not in it: the repos are public, so a note is never committed.
+const notePath = (key, repos = reposDir()) => {
+  const [repo, number] = key.split('#');
+  return path.join(repos, `${repo}-wt`, `queue-${number}.handoff.md`);
+};
+// Written by "queue handoff"; the worker's hook reads it.
+const handoffFlag = (dir, name) => path.join(dir, 'workers', `${name}.handoff`);
 
 // What runs inside the worker's terminal. The token goes in the environment only, never in argv or a file.
 function worker(spec, deps = {}) {
@@ -173,27 +186,31 @@ function liveNames(hcLs = out('hc', ['ls']), ps = processes()) {
 // Terminals whose Claude is working, waiting on a question, or has not said.
 const busyNames = (hcLs = out('hc', ['ls'])) => new Set(JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && !['done', 'idle'].includes(t.status)).map(t => t.name));
 
-// A worker's last step is an issue comment that starts with this. The repos are public, so only the owner's counts.
-const FINISHED = '<!-- queue-done -->';
+// A worker's last step is an issue comment that starts with one of these. The repos are public, so only the owner's counts.
+const FINISHED = '<!-- queue-done -->', HANDED_OFF = '<!-- queue-handoff -->';
 
 // Closes finished workers so they free their slots. The record stays, so the issue is not restarted on its own.
 function closeFinished(run, state, running, { busy, kill, log }, save) {
   const lines = [];
   for (const [key, w] of Object.entries(state.workers)) {
-    if (w.finished || busy().has(w.name)) continue;
+    if (w.finished || w.handedOff || busy().has(w.name)) continue;
     const [repo, number] = key.split('#');
+    let how;
     try {
       const said = q.pages(run, `repos/${q.OWNER}/${repo}/issues/${number}/comments?since=${w.started}&per_page=100`).flat()
-        .some(c => c.user?.login === q.OWNER && c.body?.startsWith(FINISHED) && Date.parse(c.created_at) >= Date.parse(w.started));
+        .filter(c => c.user?.login === q.OWNER && Date.parse(c.created_at) >= Date.parse(w.started))
+        .map(c => [FINISHED, HANDED_OFF].find(m => c.body?.startsWith(m))).filter(Boolean).at(-1); // the newest counts
       if (!said || busy().has(w.name)) continue; // it may have woken during the read
+      how = said === FINISHED ? 'finished' : 'handedOff';
       if (running.has(w.name)) {
         kill(w.name);
         running.delete(w.name);
-        lines.push(`closed ${w.name}: it reported ready or blocked on the issue (to ask it something: cd to its worktree, then claude --resume "${repo} #${number}")`);
+        lines.push(how === 'handedOff' ? `closed ${w.name}: it handed off, and a new worker continues it when usage allows`
+          : `closed ${w.name}: it reported ready or blocked on the issue (to ask it something: cd to its worktree, then claude --resume "${repo} #${number}")`);
         log({ command: 'workers', result: lines.at(-1) }); // a later refusal would drop the line
       }
     } catch (e) { lines.push(`could not close ${w.name}: ${q.firstLine(e)}`); continue; }
-    w.finished = true;
+    w[how] = true;
     save();
   }
   return lines;
@@ -263,30 +280,33 @@ const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log
   if (state.paused) q.refuse('paused: run "queue resume" first');
   const only = spec && issueOf(spec).key;
   const settings = q.readSettings(dir);
-  const { five_hour: five, seven_day: week, fresh } = readUsage(usage);
-  // A raised weekly stop ends with the week it was set in.
-  const stop = sameWindow(settings.weekly_stop?.resets_at, week.resets_at) ? settings.weekly_stop.percent : WEEKLY_STOP;
-  if (week.used >= stop) q.refuse(`Claude weekly usage is ${week.used}%, and nothing starts at ${stop}%`);
-  const max = fresh ? Math.min(MAX_WORKERS, Math.max(1, Math.floor(settings.max_workers) || 1)) : 1;
   const run = login();
   const me = q.api(run, 'user').login;
   if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
   const running = live();
   const closed = closeFinished(run, state, running, { busy, kill, log }, save);
+  const { five_hour: five, seven_day: week, fresh } = readUsage(usage);
+  // A raised weekly stop ends with the week it was set in.
+  const raised = sameWindow(settings.weekly_stop?.resets_at, week.resets_at) ? settings.weekly_stop.percent : WEEKLY_STOP;
+  const stop = Math.min(raised, HANDOFF_WEEK); // a worker started above it would hand off at once
+  if (week.used >= stop) q.refuse(`Claude weekly usage is ${week.used}%, and nothing starts at ${stop}%`);
+  const max = fresh ? Math.min(MAX_WORKERS, Math.max(1, Math.floor(settings.max_workers) || 1)) : 1;
   if (only) {
     if (running.has(workerName(only))) q.refuse(`${only} already has a worker (${workerName(only)})`);
     state.taken = state.taken.filter(k => k !== only);
     if (state.workers[only]) state.handoff[only] = state.workers[only].approved; // continue it despite its status label
   }
+  const handed = Object.keys(state.workers).filter(k => state.workers[k].handedOff && !state.taken.includes(k));
+  for (const k of handed) state.handoff[k] = state.workers[k].approved;
   const repos = Object.keys(q.REPOS).map(name => q.readRepo(run, name, state));
   const { next, skipped } = q.plan(repos, state);
-  if (only) delete state.handoff[only]; // spent: kept, it would list the running issue as ready
+  for (const k of only ? [only, ...handed] : handed) delete state.handoff[k]; // spent: kept, it would list a running issue as ready
   if (only && !next.some(i => i.key === only)) q.refuse(`${only} would not run: ${skipped.find(i => i.key === only)?.why || 'it is not in the queue'}`);
   const slots = [...running].filter(n => n.startsWith('q-'));
   const lines = [...closed], tried = new Set();
   for (const { key, repo, number, approved } of next) {
     const name = workerName(key);
-    if (only ? key !== only : state.workers[key]) continue;
+    if (only ? key !== only : state.workers[key] && !state.workers[key].handedOff) continue;
     if (running.has(name)) continue;
     if (slots.length >= max) { lines.push(fresh ? `all ${max} worker slots are taken` : 'no fresh usage reading, so only one worker runs: run "queue start" again after any Claude session has worked a little'); break; }
     const need = five.used + PER_WORKER * slots.length;
@@ -299,6 +319,7 @@ const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log
     save();
     try {
       run('api', `repos/${q.OWNER}/${repo}/issues/${number}/labels`, '-f', 'labels[]=agent:developing');
+      fs.rmSync(handoffFlag(dir, name), { force: true });
       launch({ name, key, repo, cwd: worktree(repo, number) });
     } catch (e) {
       // Stop here: whatever failed (Herdr, GitHub, git) would fail for the next issue too and mark it as started.
@@ -331,6 +352,20 @@ const stop = (spec, deps) => locked(deps, async (d, state) => {
   return keys.length ? end(keys, d) : ['no workers are running'];
 });
 
+// Asks running workers to save their work and close, as they do by themselves near a limit.
+const handoff = (spec, deps) => locked(deps, async ({ live, dir }, state) => {
+  const running = live();
+  const keys = spec ? [issueOf(spec).key] : Object.keys(state.workers).filter(k => running.has(workerName(k)));
+  const lines = keys.map(key => {
+    if (!running.has(workerName(key))) return `${key} has no worker`;
+    const flag = handoffFlag(dir, workerName(key));
+    fs.mkdirSync(path.dirname(flag), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(flag, '');
+    return `asked ${key} to hand off: it hears this after its next tool call, and "queue start" closes it once it has`;
+  });
+  return lines.length ? lines : ['no workers are running'];
+});
+
 const pause = (paused, deps) => locked(deps, async (d, state, save) => {
   state.paused = paused;
   save();
@@ -358,4 +393,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')} (for new workers)`];
 });
 
-module.exports = { claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, profile, prompt, liveNames, killWorker, worktree };
+module.exports = { HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, profile, prompt, liveNames, killWorker, worktree };

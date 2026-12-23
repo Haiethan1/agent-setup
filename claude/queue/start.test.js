@@ -199,11 +199,38 @@ async function main() {
     author = OWNER;
     const out = await w.start(undefined, deps);
     assert.deepStrictEqual(killed, ['q-party-games-11'], out.text);
-    assert.deepStrictEqual(launched.map(l => l.key), ['party-games#11', 'party-games#12']);
+    assert.deepStrictEqual(launched.map(l => l.key), ['party-games#11', 'party-games#12'], out.text);
     assert.doesNotMatch(out.text, /#11 was started and has no worker/);
   });
 
   assert.deepStrictEqual([...w.busyNames(JSON.stringify({ terminals: ['done', 'idle', 'working', 'blocked'].map(s => ({ state: 'live', status: s, name: s })) }))], ['working', 'blocked']);
+
+  // 0b. A forced handoff is closed and finished by a new worker. At the 5-hour stop nothing new starts.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    const gh = fakeGh(world);
+    let used = 0, said = false;
+    const { deps, launched, killed } = makeDeps(world, dir, {
+      usage: () => ({ five_hour: { used, resets_at: 1 }, seven_day: { used: 0, resets_at: 1 }, fresh: true }),
+      login: () => (...args) => (/\/comments\?/.test(args[1])
+        ? JSON.stringify([said ? [{ user: { login: OWNER }, body: '<!-- queue-handoff -->', created_at: '2099-01-01T00:00:00Z' }] : []])
+        : gh(...args)),
+    });
+    await w.start(undefined, deps);
+    assert.match((await w.handoff(undefined, deps)).text, /asked party-games#11/);
+    assert.ok(fs.existsSync(w.handoffFlag(dir, 'q-party-games-11')));
+    said = true; used = 95;
+    let out = await w.start(undefined, deps);
+    assert.deepStrictEqual([launched.length, killed.length], [1, 1], out.text);
+    said = false; used = 0;
+    out = await w.start(undefined, deps);
+    assert.deepStrictEqual(launched.map(l => l.key), ['party-games#11', 'party-games#11'], out.text);
+    assert.ok(!fs.existsSync(w.handoffFlag(dir, 'q-party-games-11')));
+  });
+
+  const { due } = require('./worker-usage');
+  const at = (five, week) => ({ five_hour: { used: five }, seven_day: { used: week } });
+  assert.deepStrictEqual([due(at(89, 96)), due(at(90, 0)), due(at(0, 97)), due(null), due(null, true)].map(Boolean), [false, true, true, false, true]);
 
   // 1. Default max_workers is 2; set max_workers 3 allows 3.
   await withDir(async dir => {

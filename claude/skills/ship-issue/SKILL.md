@@ -93,6 +93,15 @@ Only when the task starts with "Queue run". Running this skill by hand works as 
 - Your last step, ready or blocked (but not after a failed preflight): comment on the issue (not the PR). Start it with the line `<!-- queue-done -->`,
   then the report lines and the Claude footer. The next `queue start` closes this session after it, to free the slot.
 
+### Handoff
+
+Only when the hook says "Hand off now". You have little usage left, so do just this:
+
+1. Stop Gemini if it is running, then commit and push the branch, marked "wip" if it does not pass.
+2. Write the note file the message names: done, left, the next step, test results, what you already tried.
+3. Comment on the issue: the line `<!-- queue-handoff -->`, one sentence, the Claude footer. No note text: the
+   repos are public. Then stop. This replaces the `queue-done` step.
+
 ## Report
 
 Three lines or fewer: issue, PR, ready or blocked (and on what).

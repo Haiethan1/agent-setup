@@ -507,6 +507,7 @@ function workers(command, args) {
   const [spec] = args;
   if (command === 'start' && args.length <= 1) return w.start(spec);
   if (command === 'stop' && args.length <= 1) return w.stop(spec);
+  if (command === 'handoff' && args.length <= 1) return w.handoff(spec);
   if ((command === 'pause' || command === 'resume') && !args.length) return w.pause(command === 'pause');
   if (command === 'take' && args.length === 1) return w.take(spec);
   if (command === 'set') return w.set(args);
@@ -530,7 +531,7 @@ if (require.main === module) {
       process.exitCode = ok ? 0 : 1;
     });
   } else if (command !== 'merge' || !spec || extra.length) {
-    console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue start|stop [<repo>#<number>]', 'queue pause|resume',
+    console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue start|stop|handoff [<repo>#<number>]', 'queue pause|resume',
       'queue take <repo>#<number>', 'queue set max_workers 1|2|3', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
     process.exit(1);
   } else {
