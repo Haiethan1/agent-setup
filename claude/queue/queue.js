@@ -393,12 +393,13 @@ function listed(body, heading, where) {
   return [...new Set(numbers)];
 }
 
+const RENAMES = 'renames:timelineItems(last:1,itemTypes:[RENAMED_TITLE_EVENT]){nodes{... on RenamedTitleEvent{createdAt}}}';
 const ISSUE = `number title state stateReason lastEditedAt
   labels(first:50){pageInfo{hasNextPage} nodes{name}} assignees(first:10){pageInfo{hasNextPage} nodes{login}} subIssues{totalCount}
   blockedBy(first:50){pageInfo{hasNextPage} nodes{number state stateReason repository{name}}}
   closedByPullRequestsReferences(first:20,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state}}
   timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name updatedAt}}}}
-  renames:timelineItems(last:1,itemTypes:[RENAMED_TITLE_EVENT]){nodes{... on RenamedTitleEvent{createdAt}}}`;
+  ${RENAMES}`;
 const ROADMAP = 'number title state body author{login} lastEditedAt editor{login} closed:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{actor{login}}}}';
 const PAGED = ['labels', 'assignees', 'blockedBy', 'closedByPullRequestsReferences'];
 
@@ -454,6 +455,23 @@ function ownerLabelled(issue, name) {
   return unchanged && last.actor?.login === OWNER ? last.createdAt : null;
 }
 
+// Whether the title or body changed at or after the approval. An approval time that cannot be read counts as changed.
+function editedSince(issue, approved) {
+  if (Number.isNaN(Date.parse(approved))) return true;
+  return [issue.lastEditedAt, ...issue.renames.nodes.map(e => e.createdAt)].some(t => t && Date.parse(t) >= Date.parse(approved));
+}
+
+// Posted by the owner's account and never changed: others with write access can edit a comment.
+const ownUnedited = c => c.user?.login === OWNER && c.updated_at === c.created_at;
+
+// All a worker is told about its issue: the text the owner approved and the owner's own comments.
+function approvedIssue(run, name, number, approved) {
+  const [issue] = issues(run, name, [number], `title body lastEditedAt ${RENAMES}`);
+  if (editedSince(issue, approved)) refuse('text changed after approval: read it, then remove and add agent:ready');
+  const comments = pages(run, `repos/${OWNER}/${name}/issues/${number}/comments?per_page=100`).flat().filter(ownUnedited);
+  return { title: issue.title, body: issue.body || '', comments };
+}
+
 // Why an issue does not run, or { urgent, handoff } if it does.
 function judge(issue, key, inRelease, state) {
   const no = (status, why) => ({ status, why });
@@ -480,9 +498,7 @@ function judge(issue, key, inRelease, state) {
   if (!approved) return no('Not approved', labels.includes('agent:ready') ? `agent:ready was not added by ${OWNER}, or the label changed since: remove and add it again` : 'needs agent:ready');
   const urgent = Boolean(ownerLabelled(issue, 'bug') && ownerLabelled(issue, 'urgent'));
   if (!inRelease && !urgent) return no('Ready', 'not in the active release, and not an urgent bug');
-  const edited = [issue.lastEditedAt, ...issue.renames.nodes.map(e => e.createdAt)]
-    .filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b)).pop();
-  if (edited && Date.parse(edited) >= Date.parse(approved)) return no('Held', 'text changed after approval: read it, then remove and add agent:ready');
+  if (editedSince(issue, approved)) return no('Held', 'text changed after approval: read it, then remove and add agent:ready');
   const blockers = issue.blockedBy.nodes;
   const named = b => `${b.repository.name}#${b.number}`;
   const stopped = blockers.find(b => b.state !== 'OPEN' && dropped(b));
@@ -593,7 +609,7 @@ async function status({ comment = false } = {}, deps = {}) {
   }
 }
 
-module.exports = { developFailures, ownerLabelled, OWNER, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRepo, status, plan, resume, geminiQuota, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
+module.exports = { approvedIssue, ownUnedited, developFailures, ownerLabelled, OWNER, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRepo, status, plan, resume, geminiQuota, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
 
 // The worker commands, or null if this is not one.
 function workers(command, args) {

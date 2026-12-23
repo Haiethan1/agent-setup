@@ -13,7 +13,7 @@ A Node.js CLI (`claude/queue/queue.js`, linked into `~/.local/bin` by `install.s
 3. Keep `hc`, `claude`, and each repo's quick-check tools on `PATH` (`python3` for `ValorantApp`, `pnpm` for `party-games`).
 4. Use any normal Claude session once so its status line writes usage data under `~/.ai-dashboard` (or `$AI_DASH_DATA`). Without it, `queue start` refuses.
 
-Workers run `claude/queue/preflight.sh` first. It checks that `~/.ssh` is unreadable, the owner's default `gh` login is unreachable, `/usr/bin/security` and `hc` cannot run, and `gh` uses a `github_pat_` token without printing it.
+The queue script runs `claude/queue/preflight.sh` under the worker's sandbox before starting Claude, and starts nothing if it fails; the worker runs it again first. It checks that `~/.ssh` is unreadable, the owner's default `gh` login is unreachable, `/usr/bin/security` and `hc` cannot run, and `gh` uses a `github_pat_` token without printing it.
 
 ## Preparing an existing repo
 
@@ -23,6 +23,8 @@ Workers run `claude/queue/preflight.sh` first. It checks that `~/.ssh` is unread
 - **Busy:** `agent:developing` (added by `queue start`) and `agent:reviewing`.
 - **Hold:** `needs-owner`, `needs-human`, `agent:waiting`, `blocked`, `decision`. The first three also block `queue merge`.
 - **Umbrella:** `umbrella` (or GitHub sub-issues). Umbrella issues are skipped; their sub-issues run instead.
+
+A worker is given only the approved title and body and the owner's own unedited comments, in `~/.claude/queue/workers/q-<repo>-<number>.issue.md`, written as it starts. Everything else is untrusted data to it, so to add an instruction, post a new comment (an edited one is left out).
 
 If an issue's title or body changes after `agent:ready` was added, it is held until `agent:ready` is removed and added again, after the owner approves the new text.
 
@@ -129,7 +131,7 @@ State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/set
 
 - **macOS only:** sandboxing uses `/usr/bin/sandbox-exec` and hides macOS keychain tools; Windows is not set up or tested.
 - **Worker folders:** a worker's shell cannot write its folder's `.claude`, replace the folder or its `.git` file, or redirect git's records, because Claude and git use those outside the sandbox. A folder that no longer matches is not reused. An issue that must change `.claude` ends as blocked.
-- **The sandbox is a list of denials:** anything not listed stays writable, including programs on your `PATH` such as Homebrew's.
+- **The sandbox is a list of denials:** anything not listed stays readable and writable, including programs on your `PATH` such as Homebrew's, `~/.claude/projects` and `~/.gemini/config`. Of the folders beside the queue repos, only git checkouts (and their `-wt` folders) are closed, and only those there when the worker starts. A worker that posts as you can still write a comment that a later worker trusts.
 - **Sandboxing is best-effort:** Claude itself runs outside the sandbox so it can stay signed in via the keychain; only its shell commands and file tools are restricted. `worker-gate.js` blocks direct `queue`, review, label, and issue-edit `gh` calls in Bash, but a script file or `curl` can bypass it.
 - **Hardcoded config:** `OWNER` and the two merging repos live in code.
 - **No automatic merge:** neither `queue start` nor the timer runs `queue merge` when a PR opens.
