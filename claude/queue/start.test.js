@@ -155,6 +155,7 @@ function makeDeps(world, dir, overrides = {}) {
     worktree: (repo, number) => `/tmp/wt/${repo}-${number}`,
     kill: name => { killed.push(name); running.delete(name); },
     busy: () => new Set(),
+    note: key => path.join(dir, `${key}.handoff.md`),
     usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used: 0, resets_at: 1 }, fresh: true }),
     ...overrides,
   };
@@ -224,9 +225,28 @@ async function main() {
     assert.deepStrictEqual([launched.length, killed.length], [1, 1], out.text);
     assert.doesNotMatch(out.text, /has no worker/);
     said = false; used = 0;
+    world.repos['party-games'].issues[11].labels.nodes.push({ name: 'agent:developing' });
+    const status = await require('./queue').status({}, { login: () => gh, log: () => {}, dir });
+    assert.match(status.text, /party-games#11/);
+    assert.doesNotMatch(status.text, /Not running[\s\S]*#11[^\n]*agent:developing/);
     out = await w.start(undefined, deps);
     assert.deepStrictEqual(launched.map(l => l.key), ['party-games#11', 'party-games#11'], out.text);
     assert.ok(!fs.existsSync(w.handoffFlag(dir, 'q-party-games-11')));
+  });
+
+  // Ready and handed off both posted: finished wins, and its note goes.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    const gh = fakeGh(world);
+    const said = m => ({ user: { login: OWNER }, body: m, created_at: '2099-01-01T00:00:00Z' });
+    const { deps, launched } = makeDeps(world, dir, {
+      login: () => (...args) => (/\/comments\?/.test(args[1])
+        ? JSON.stringify([[said('<!-- queue-done -->'), said('<!-- queue-handoff -->')]]) : gh(...args)),
+    });
+    await w.start(undefined, deps);
+    fs.writeFileSync(deps.note('party-games#11'), 'old');
+    await w.start(undefined, deps);
+    assert.deepStrictEqual([launched.length, fs.existsSync(deps.note('party-games#11'))], [1, false]);
   });
 
   // A raised weekly stop never starts a worker that would hand off at once.

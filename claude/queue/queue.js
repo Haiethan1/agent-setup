@@ -474,6 +474,13 @@ function writeComment(run, name, number, body) {
   else run('api', `repos/${repo}/issues/${number}/comments`, '-f', `body=${body}`);
 }
 
+// A handed-off issue runs again although it is labelled as being developed. Sets that up, and returns the keys.
+function resume(state) {
+  const keys = Object.keys(state.workers).filter(k => state.workers[k].handedOff && !state.taken.includes(k));
+  for (const k of keys) state.handoff[k] = state.workers[k].approved;
+  return keys;
+}
+
 // { ok, text }. Any failed read means nothing would run: never a partial plan.
 async function status({ comment = false } = {}, deps = {}) {
   const { login, log, dir } = { ...DEPS, dir: STATE_DIR, ...deps };
@@ -484,6 +491,7 @@ async function status({ comment = false } = {}, deps = {}) {
     const run = login();
     const me = api(run, 'user').login;
     if (me !== OWNER) refuse(`the limited login belongs to ${me}, not ${OWNER}`);
+    resume(state); // in memory only: status saves no state
     const repos = Object.keys(REPOS).map(name => readRepo(run, name, state));
     const result = plan(repos, state);
     const time = new Date().toISOString();
@@ -499,7 +507,7 @@ async function status({ comment = false } = {}, deps = {}) {
   }
 }
 
-module.exports = { OWNER, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRepo, status, plan, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
+module.exports = { OWNER, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRepo, status, plan, resume, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
 
 // The worker commands, or null if this is not one.
 function workers(command, args) {

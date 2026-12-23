@@ -102,7 +102,8 @@ Only when the hook says "Hand off now". You have little usage left, so do just t
 2. Write the note file the message names: branch, PR if any, done, left, the next step, test results, what you
    already tried.
 3. Comment on the issue: the line `<!-- queue-handoff -->`, one sentence, the Claude footer. No note text: the
-   repos are public. Then stop. This replaces the `queue-done` step.
+   repos are public. Then stop. This replaces the `queue-done` step. If you already posted `queue-done`, ignore
+   the message and stop.
 
 ## Report
 

@@ -23,7 +23,7 @@ const reposDir = () => path.dirname(path.dirname(out('git', ['-C', ROOT, 'rev-pa
 
 // The limited login plus what a terminal program needs. git can only reach GitHub over HTTPS with that login.
 function workerEnv(env = process.env, login = q.limitedLogin) {
-  const terminal = Object.fromEntries(Object.entries(env).filter(([k]) => /^(TERM|COLORTERM|TERM_PROGRAM|SHELL)$/.test(k)));
+  const terminal = Object.fromEntries(Object.entries(env).filter(([k]) => /^(TERM|COLORTERM|TERM_PROGRAM|SHELL|AI_DASH_DATA)$/.test(k)));
   const git = [
     ['url.https://github.com/.insteadOf', 'git@github.com:'],
     ['url.https://github.com/.insteadOf', 'ssh://git@github.com/'],
@@ -190,7 +190,7 @@ const busyNames = (hcLs = out('hc', ['ls'])) => new Set(JSON.parse(hcLs).termina
 const FINISHED = '<!-- queue-done -->', HANDED_OFF = '<!-- queue-handoff -->';
 
 // Closes finished workers so they free their slots. The record stays, so the issue is not restarted on its own.
-function closeFinished(run, state, running, { busy, kill, log }, save) {
+function closeFinished(run, state, running, { busy, kill, log, note }, save) {
   const lines = [];
   for (const [key, w] of Object.entries(state.workers)) {
     if (w.finished || w.handedOff || busy().has(w.name)) continue;
@@ -199,9 +199,9 @@ function closeFinished(run, state, running, { busy, kill, log }, save) {
     try {
       const said = q.pages(run, `repos/${q.OWNER}/${repo}/issues/${number}/comments?since=${w.started}&per_page=100`).flat()
         .filter(c => c.user?.login === q.OWNER && Date.parse(c.created_at) >= Date.parse(w.started))
-        .map(c => [FINISHED, HANDED_OFF].find(m => c.body?.startsWith(m))).filter(Boolean).at(-1); // the newest counts
-      if (!said || busy().has(w.name)) continue; // it may have woken during the read
-      how = said === FINISHED ? 'finished' : 'handedOff';
+        .map(c => [FINISHED, HANDED_OFF].find(m => c.body?.startsWith(m))).filter(Boolean);
+      if (!said.length || busy().has(w.name)) continue; // it may have woken during the read
+      how = said.includes(FINISHED) ? 'finished' : 'handedOff'; // a finished issue is never restarted as a handoff
       if (running.has(w.name)) {
         kill(w.name);
         running.delete(w.name);
@@ -210,6 +210,7 @@ function closeFinished(run, state, running, { busy, kill, log }, save) {
         log({ command: 'workers', result: lines.at(-1) }); // a later refusal would drop the line
       }
     } catch (e) { lines.push(`could not close ${w.name}: ${q.firstLine(e)}`); continue; }
+    if (how === 'finished') fs.rmSync(note(key), { force: true }); // a later run must not follow it
     w[how] = true;
     save();
   }
@@ -247,7 +248,7 @@ function launch({ name, cwd, key, repo }) {
     '--', process.execPath, path.join(__dirname, 'queue.js'), 'worker', key]);
 }
 
-const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), busy: () => busyNames(), launch, worktree, kill: killWorker, usage: claudeUsage };
+const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), busy: () => busyNames(), note: notePath, launch, worktree, kill: killWorker, usage: claudeUsage };
 
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -276,7 +277,7 @@ async function locked(deps, work) {
 }
 
 // Fills the free slots once. An issue that was ever started is only started again when named.
-const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log, launch, worktree, dir, usage }, state, save) => {
+const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log, launch, worktree, dir, usage, note }, state, save) => {
   if (state.paused) q.refuse('paused: run "queue resume" first');
   const only = spec && issueOf(spec).key;
   const settings = q.readSettings(dir);
@@ -284,7 +285,7 @@ const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log
   const me = q.api(run, 'user').login;
   if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
   const running = live();
-  const closed = closeFinished(run, state, running, { busy, kill, log }, save);
+  const closed = closeFinished(run, state, running, { busy, kill, log, note }, save);
   const { five_hour: five, seven_day: week, fresh } = readUsage(usage);
   // A raised weekly stop ends with the week it was set in.
   const raised = sameWindow(settings.weekly_stop?.resets_at, week.resets_at) ? settings.weekly_stop.percent : WEEKLY_STOP;
@@ -296,8 +297,7 @@ const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log
     state.taken = state.taken.filter(k => k !== only);
     if (state.workers[only]) state.handoff[only] = state.workers[only].approved; // continue it despite its status label
   }
-  const handed = Object.keys(state.workers).filter(k => state.workers[k].handedOff && !state.taken.includes(k));
-  for (const k of handed) state.handoff[k] = state.workers[k].approved;
+  const handed = q.resume(state);
   const repos = Object.keys(q.REPOS).map(name => q.readRepo(run, name, state));
   const { next, skipped } = q.plan(repos, state);
   for (const k of only ? [only, ...handed] : handed) delete state.handoff[k]; // spent: kept, it would list a running issue as ready
@@ -328,6 +328,10 @@ const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log
     }
     slots.push(name);
     lines.push(`started ${key} in ${name}`);
+  }
+  for (const key of handed) {
+    const why = skipped.find(i => i.key === key)?.why;
+    if (why && !tried.has(key)) lines.push(`${key} was handed off and waits: ${why}`);
   }
   // A record with no worker would otherwise sit unnoticed, with or without its status label.
   for (const [key, w] of Object.entries(state.workers))
