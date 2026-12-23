@@ -69,12 +69,18 @@ function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root =
   const rule = (op, kind, list) => `(deny ${op} ${both(list).map(p => `(${kind} ${JSON.stringify(p)})`).join(' ')})`;
   const herdr = ['.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'].map(n => path.join(home, n));
   const { secret, secretFiles, folders, files } = guarded({ home, root, repos });
+  // Renaming a folder above a protected path would take the protection off it.
+  const above = both([...secret, ...secretFiles, ...folders, ...files]).flatMap(p => {
+    const up = [];
+    for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d)) up.push(d);
+    return up;
+  });
   return [
     '(version 1)', '(allow default)',
     rule('file-read* file-write*', 'subpath', secret),
     rule('file-write*', 'subpath', folders),
     rule('file-read* file-write*', 'literal', secretFiles),
-    rule('file-write*', 'literal', files),
+    rule('file-write*', 'literal', [...files, ...above]),
     rule('process-exec', 'literal', programs),
     ...(sock ? [rule('network-outbound', 'literal', [sock])] : []),
     rule('network-outbound', 'subpath', herdr),
@@ -249,16 +255,31 @@ function worktree(repo, number, { repos = reposDir(), env = workerEnv } = {}) {
   return dir;
 }
 
+// The sandbox keeps .git/config, so git reports failure after it has renamed the branch.
+function renameBranch(git, checkout, from, to) {
+  try { git(checkout, 'branch', '-m', '--', from, to); }
+  catch (e) { try { git(checkout, 'rev-parse', '--verify', '--quiet', `refs/heads/${to}`); } catch { throw e; } }
+}
+
 // "queue retry --fresh": the earlier attempt keeps its folder, uncommitted work, branch and note under other names.
 function setAside(repo, number, { repos = reposDir(), env = workerEnv, note = notePath(`${repo}#${number}`, repos), stamp = Date.now() } = {}) {
   const checkout = path.join(repos, repo), dir = path.join(`${checkout}-wt`, `queue-${number}`), old = `${dir}-old-${stamp}`;
-  if (fs.existsSync(note)) fs.renameSync(note, `${old}.handoff.md`);
-  if (!fs.existsSync(dir)) return;
-  const limited = env();
-  const git = (cwd, ...args) => out('git', ['-C', cwd, '-c', `core.hooksPath=${os.devNull}`, '-c', 'core.fsmonitor=false', ...args], { env: limited });
-  git(checkout, 'worktree', 'move', dir, old);
-  const branch = git(old, 'branch', '--show-current').trim();
-  if (branch) git(old, 'branch', '-m', branch, `${branch}-old-${stamp}`);
+  if (fs.existsSync(dir)) {
+    const limited = env(), sb = profile({ repos });
+    // The worker could write in this folder, so git runs in the worker's sandbox: config found there gains nothing.
+    const git = (cwd, ...args) => out('/usr/bin/sandbox-exec', ['-p', sb, 'git', '-C', cwd, '-c', `core.hooksPath=${os.devNull}`, '-c', 'core.fsmonitor=false', ...args], { env: limited });
+    let branch = '';
+    try { branch = git(dir, 'branch', '--show-current').trim(); } catch { /* damaged: the folder is kept, the branch keeps its name */ }
+    try { git(checkout, 'worktree', 'move', dir, old); }
+    catch { // locked or damaged
+      try { git(checkout, 'worktree', 'unlock', dir); } catch { /* not locked */ }
+      fs.renameSync(dir, old);
+      git(checkout, 'worktree', 'prune');
+    }
+    // A shared branch the worker was left on is not its work.
+    if (branch && !['main', 'master', 'develop'].includes(branch)) renameBranch(git, checkout, branch, `${branch}-old-${stamp}`);
+  }
+  if (fs.existsSync(note)) fs.renameSync(note, `${old}.handoff.md`); // last, so a failure above keeps it in place
 }
 
 // A tab in the repo's Herdr space if the window has one; otherwise the terminal is only in hc.
@@ -282,7 +303,7 @@ async function locked(deps, work) {
   const d = { ...DEPS, ...deps };
   let held, state, save;
   // Saved before it is sent, so a message is not lost with the network or the script.
-  const tell = text => { state.outbox.push(text); save(); d.ping(text); };
+  const tell = text => { state.outbox = [...state.outbox, text].slice(-50); save(); d.ping(text); };
   try {
     held = await q.lock(q.SCRIPT_PORT, 'another queue script is running');
     state = q.readState(d.dir);
@@ -295,7 +316,11 @@ async function locked(deps, work) {
     d.log({ command: 'workers', result: 'refused', reason });
     return { ok: false, text: reason };
   } finally {
-    if (state?.outbox.length) try { state.outbox = await d.send(state.outbox, d.dir); save(); } catch { /* kept for next time */ }
+    // Only the messages are saved here: a refused command may have left other changes in memory.
+    if (state?.outbox.length) try {
+      const outbox = await d.send(state.outbox, d.dir);
+      writeJson(path.join(d.dir, 'state.json'), { ...q.readState(d.dir), outbox });
+    } catch { /* kept for next time */ }
     held?.close();
   }
 }
@@ -356,7 +381,7 @@ const start = (spec, deps, { fresh: startOver = false } = {}) => locked(deps, as
     const name = workerName(key);
     const before = state.workers[key];
     if (before?.failed) continue;
-    if (only ? key !== only : before && !before.handedOff && !again.has(key)) continue;
+    if (only ? key !== only : before && (before.stopped || (!before.handedOff && !again.has(key)))) continue;
     if (running.has(name)) continue;
     // High priority runs on Claude regardless, and so does everything while the owner is using up the week.
     if (low.length && !only && !high && raised === WEEKLY_STOP && (geminiBest || soon)) {
@@ -368,15 +393,16 @@ const start = (spec, deps, { fresh: startOver = false } = {}) => locked(deps, as
     if (need >= FIVE_HOUR_STOP) { lines.push(`${key} waits: 5-hour usage is ${five.used}% and ${slots.length} worker(s) are running (${need}% of ${FIVE_HOUR_STOP}%)`); break; }
     if (slots.filter(n => n.startsWith(`q-${repo.toLowerCase()}-`)).length >= (REPO_CAP[repo] ?? max)) { lines.push(`${key} waits: ${repo} is at its limit`); continue; }
     tried.add(key);
+    const aside = startOver || before?.aside; // still owed if an earlier try failed before it was done
     // Recorded before anything starts, so a crash from here on can never lead to a second worker on its own.
     state.workers[key] = { name, approved, started: new Date().toISOString(), tries: again.has(key) ? before.tries + 1 : 1,
-      ...(low.length && { solo: true }), ...((startOver || (again.has(key) && before.fresh)) && { fresh: true }) };
+      ...(low.length && { solo: true }), ...(aside && { aside: true }), ...((aside || (again.has(key) && before.fresh)) && { fresh: true }) };
     state.lastRepo = repo;
     save();
     try {
       run('api', `repos/${q.OWNER}/${repo}/issues/${number}/labels`, '-f', 'labels[]=agent:developing');
       fs.rmSync(handoffFlag(dir, name), { force: true });
-      if (startOver) setAside(repo, number);
+      if (aside) { setAside(repo, number); delete state.workers[key].aside; save(); }
       launch({ name, key, repo, cwd: worktree(repo, number) });
     } catch (e) {
       // Stop here: whatever failed (Herdr, GitHub, git) would fail for the next issue too and mark it as started.

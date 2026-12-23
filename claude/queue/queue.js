@@ -508,7 +508,7 @@ function writeComment(run, name, number, body) {
 
 // A handed-off issue runs again although it is labelled as being developed. Sets that up, and returns the keys.
 function resume(state) {
-  const keys = Object.keys(state.workers).filter(k => state.workers[k].handedOff && !state.taken.includes(k));
+  const keys = Object.keys(state.workers).filter(k => state.workers[k].handedOff && !state.workers[k].stopped && !state.taken.includes(k));
   for (const k of keys) state.handoff[k] = state.workers[k].approved;
   return keys;
 }

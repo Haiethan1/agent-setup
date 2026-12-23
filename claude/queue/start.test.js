@@ -641,6 +641,7 @@ async function main() {
     assert.ok(sb.includes('"/opt/repos/party-games/.git/hooks"'));
     assert.ok(sb.includes('"/Users/testuser/.claude/settings.json"'));
     assert.ok(sb.includes('(deny file-read* file-write* (literal "/Users/testuser/.claude/queue/discord-webhook")'));
+    assert.ok(sb.includes('(literal "/Users/testuser/.claude")'), 'a folder above a protected path cannot be renamed');
     assert.ok(sb.includes('(deny process-exec'));
     assert.ok(sb.includes('"/usr/bin/security"'));
     assert.ok(sb.includes('"/usr/local/bin/hc"'));
@@ -1026,6 +1027,35 @@ async function main() {
     assert.strictEqual(m.launched.length, 2, 'old record');
   });
 
+  // A failed "--fresh" is still owed, a stopped handoff stays stopped, and a refusal saves only the messages.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const m = makeDeps(world, dir);
+    await w.start(undefined, m.deps);
+    m.running.clear();
+    let calls = 0;
+    const deps = { ...m.deps, setAside: () => { if (++calls === 1) throw new Error('move failed'); } };
+    await w.start('ValorantApp#101', deps, { fresh: true });
+    assert.strictEqual(m.launched.length, 1);
+    await w.start(undefined, deps);
+    assert.deepStrictEqual([calls, m.launched.length], [2, 2], 'set aside before the next launch');
+    assert.strictEqual(readState(dir).workers['ValorantApp#101'].aside, undefined);
+
+    const state = readState(dir);
+    Object.assign(state.workers['ValorantApp#101'], { handedOff: true, stopped: true });
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+    m.running.clear();
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.launched.length, 2, 'stopped after handing off');
+
+    state.taken = ['ValorantApp#101'];
+    state.outbox = ['x'];
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+    world.me = 'someone-else';
+    assert.strictEqual((await w.start('ValorantApp#101', m.deps)).ok, false);
+    assert.deepStrictEqual(readState(dir).taken, ['ValorantApp#101']);
+  });
+
   // Discord: unsent messages are returned, and only a Discord webhook is ever called.
   await withDir(async dir => {
     const { discord } = require('./notify');
@@ -1053,6 +1083,23 @@ async function main() {
     assert.strictEqual(fs.existsSync(wt) || fs.existsSync(note), false);
     assert.strictEqual(fs.readFileSync(`${wt}-old-1/unsaved`, 'utf8'), 'work');
     assert.strictEqual(sh(`${wt}-old-1`, 'branch', '--show-current'), 'agent/7-old-1');
+
+    // A locked worktree left on a shared branch is still set aside, and the branch keeps its name.
+    sh(repo, 'worktree', 'add', '-qb', 'develop', wt);
+    sh(repo, 'worktree', 'lock', wt);
+    w.setAside('party-games', 7, { repos: dir, env: () => process.env, note, stamp: 2 });
+    assert.strictEqual(fs.existsSync(wt), false);
+    assert.strictEqual(sh(repo, 'branch', '--list', 'develop'), 'develop');
+    sh(repo, 'worktree', 'add', '-q', '--detach', wt);
+
+    // The worker's sandbox: git works, and no folder above a protected path can be renamed.
+    const home = path.join(dir, 'home');
+    fs.mkdirSync(path.join(home, '.claude', 'queue'), { recursive: true });
+    const sandboxed = (...a) => require('child_process').spawnSync('/usr/bin/sandbox-exec', ['-p', w.profile({ home, repos: dir }), ...a], { encoding: 'utf8' });
+    const commit = sandboxed('git', '-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'y', '--allow-empty');
+    assert.strictEqual(commit.status, 0, commit.stderr);
+    assert.strictEqual(sandboxed('touch', path.join(home, 'new')).status, 0);
+    for (const p of [path.join(home, '.claude'), path.join(repo, '.git')]) assert.notStrictEqual(sandboxed('mv', p, `${p}2`).status, 0, p);
   });
 
   console.log('ok');
