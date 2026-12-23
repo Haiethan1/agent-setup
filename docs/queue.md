@@ -73,7 +73,7 @@ For `ship-issue` and `shape-repo`, repos are also expected to state commands, na
 
 `install.sh` writes `~/Library/LaunchAgents/com.agent-setup.queue.plist`, which runs `queue tick` every 5 minutes. It loads at your next login, or now with the `launchctl bootstrap` line `install.sh` prints. Re-run `install.sh` after moving `node`, `gh`, `hc`, `claude` or `agy`, because the job keeps the `PATH` it saw.
 
-The timer does nothing until you type `queue start` (with no issue). From then until `queue stop` it closes finished workers, fills free slots, and watches the running ones:
+The timer does nothing until you type `queue start` (with no issue), which arms it even if usage says to wait. From then until `queue stop` it closes finished workers, fills free slots, and watches the running ones:
 
 - **Network:** while GitHub can't be reached nothing starts. Once it answers three times 10 seconds apart, the queue carries on. A worker idle for two checks gets one message telling it to check what finished before repeating a push or PR; you hear about it if it stays idle for 30 minutes, or is waiting on a question.
 - **2 hours:** an issue's working time counts only while the timer sees its worker. At 2 hours the worker is asked to hand off and the issue is held. It is never killed for this.

@@ -221,9 +221,10 @@ function liveNames(hcLs = out('hc', ['ls']), ps = processes()) {
 }
 
 // Terminals whose Claude is working, waiting on a question, or has not said.
-const busyNames = (hcLs = out('hc', ['ls'])) => new Set(JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && !['done', 'idle'].includes(t.status)).map(t => t.name));
+const busyNames = (hcLs = out('hc', ['ls'])) => new Set(JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && !QUIET.includes(t.status)).map(t => t.name));
 
-// Herdr's word for each live terminal: working, blocked, done, idle, or nothing yet.
+// Herdr's word for each live terminal: working, blocked, done, idle, error, or nothing yet.
+const QUIET = ['done', 'idle', 'error']; // Herdr: the turn is over, also when it ended on an API error
 const statuses = (hcLs = out('hc', ['ls'])) => new Map(JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && t.name).map(t => [t.name, t.status]));
 
 // Unknown counts as signed out: nothing new starts until it can be read.
@@ -281,7 +282,7 @@ function watch({ status, claudes, kill, say, boot, now, dir }, state, running, s
     if (Date.parse(w.started) < boot() && !claudes().has(w.name)) { kill(w.name); running.delete(w.name); w.free = true; continue; }
     const at = now();
     // Capped, so sleep, outages and a script that was not running are not counted as work.
-    w.worked = (w.worked || 0) + (w.seen ? Math.min(at - w.seen, 2 * TICK) : 0);
+    const step = w.seen ? Math.min(at - w.seen, 2 * TICK) : 0;
     w.seen = at;
     const is = agents.get(w.name);
     if (is === 'blocked') { // never typed into: the text could answer its question
@@ -289,8 +290,11 @@ function watch({ status, claudes, kill, say, boot, now, dir }, state, running, s
       continue;
     }
     delete w.blocked;
-    const idle = is === 'done' || is === 'idle';
+    w.worked = (w.worked || 0) + step; // waiting for the owner is not work
+    const idle = QUIET.includes(is);
     w.idle = idle ? (w.idle || 0) + 1 : 0;
+    w.busy = idle ? 0 : (w.busy || 0) + 1;
+    if (w.busy >= 2) { delete w.nudged; delete w.stuck; } // back at work: a later silence is a new one
     let message;
     if (w.worked >= LIMIT) {
       if (!w.overtime) {
@@ -304,20 +308,21 @@ function watch({ status, claudes, kill, say, boot, now, dir }, state, running, s
     } else if (w.idle >= 2 && !w.nudged) { w.nudged = true; message = NUDGE; }
     else if (w.idle >= 6 && !w.stuck) { w.stuck = true; tell(`${key}: its worker has been idle for 30 minutes`); }
     save(); // before sending: a send that failed may still have arrived
-    if (message) try { say(w.name, message); } catch { /* the idle message follows */ }
+    // Read again: an earlier worker in this loop can take a while, and this one may now be asking something.
+    if (message) try { if (QUIET.includes(status().get(w.name))) say(w.name, message); } catch { /* the idle message follows */ }
   }
   save();
 }
 
 // GitHub did not answer the timer. Returns what to report.
 function away(e, { now }, state, running, save, tell) {
-  if (/\b401\b|Bad credentials/i.test(`${e.message} ${e.stderr || ''}`)) {
-    if (state.notice !== 'github') { state.notice = 'github'; save(); tell('queue: GitHub refused the worker token, so nothing starts'); }
-    return ['GitHub refused the worker token: nothing starts until it works'];
+  if (e instanceof q.Refused || /\b401\b|Bad credentials/i.test(`${e.message} ${e.stderr || ''}`)) {
+    if (state.notice !== 'github') { state.notice = 'github'; save(); tell('queue: the worker token is missing or refused, so nothing starts'); }
+    return [`the worker token is missing or refused: nothing starts until it works (${q.firstLine(e)})`];
   }
   state.offline ||= new Date(now()).toISOString();
   for (const w of Object.values(state.workers)) {
-    if (!running.has(w.name)) w.free = true; // gone during an outage: its restart does not count as a try
+    if (!running.has(w.name) && w.seen) w.free = true; // gone during an outage: its restart does not count as a try
     for (const k of ['seen', 'idle', 'nudged', 'stuck']) delete w[k];
   }
   save();
@@ -420,7 +425,7 @@ async function locked(deps, work) {
   const tell = text => { state.outbox = [...state.outbox, text].slice(-50); save(); d.ping(text); };
   // The timer logs only what changed since it last ran.
   const report = (entry, text) => {
-    if (d.auto && held) {
+    if (d.auto && held && state) { // no state: it could not be read, so log it every time
       const saved = q.readState(d.dir);
       if ((saved.said || '') === text) return;
       writeJson(path.join(d.dir, 'state.json'), { ...saved, said: text });
@@ -458,11 +463,6 @@ const start = (spec, deps, { fresh: startOver = false } = {}) => locked(deps, as
   const { auto, login, live, busy, kill, log, launch, worktree, setAside, dir, usage, note, gemini, boot } = d;
   if (state.paused && !auto) q.refuse('paused: run "queue resume" first');
   const only = spec && issueOf(spec).key;
-  if (!auto && !only) {
-    state.on = true;
-    for (const w of Object.values(state.workers)) delete w.parked;
-    save();
-  }
   if (auto && !state.on && !Object.values(state.workers).some(w => !w.finished && !w.handedOff && !w.stopped && !w.failed)) return [];
   const settings = q.readSettings(dir);
   const running = live();
@@ -477,17 +477,22 @@ const start = (spec, deps, { fresh: startOver = false } = {}) => locked(deps, as
     return away(e, d, state, running, save, tell);
   }
   delete state.offline;
-  if (state.notice === 'github') delete state.notice;
+  if (state.notice === 'github') { delete state.notice; save(); }
   if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
+  if (!auto && !only) { // armed even if usage refuses below: the timer starts work once it allows
+    state.on = true;
+    for (const w of Object.values(state.workers)) delete w.parked;
+    save();
+  }
   const unread = new Set();
   const closed = closeFinished(run, state, running, { busy, kill, log, note }, save, { tell, unread });
   if (auto) watch(d, state, running, save, tell);
-  if (auto && !state.on) return closed;
+  if (auto && (!state.on || state.paused)) return closed; // the running ones are still watched
   if (!d.signedIn()) {
     if (state.notice !== 'claude') { state.notice = 'claude'; save(); tell('queue: Claude is signed out, so nothing starts'); }
     return [...closed, 'Claude is signed out: nothing starts until you run /login'];
   }
-  if (state.notice === 'claude') delete state.notice;
+  if (state.notice === 'claude') { delete state.notice; save(); }
   const { five_hour: five, seven_day: week, fresh } = readUsage(usage);
   // A raised weekly stop ends with the week it was set in.
   const raised = sameWindow(settings.weekly_stop?.resets_at, week.resets_at) ? settings.weekly_stop.percent : WEEKLY_STOP;
@@ -503,6 +508,14 @@ const start = (spec, deps, { fresh: startOver = false } = {}) => locked(deps, as
     }
   }
   const handed = q.resume(state);
+  // Over its 2 hours and gone without handing off: held, not restarted.
+  for (const [key, w] of Object.entries(state.workers)) {
+    if (only || !w.overtime || w.finished || w.handedOff || w.stopped || w.failed || running.has(w.name) || unread.has(key)) continue;
+    w.failed = true;
+    tell(`${key}: held after 2 hours`);
+    closed.push(`${key} is held: it ran over 2 hours. "queue retry ${key}" gives it 2 more.`);
+    save();
+  }
   // Gone with no last comment, and nobody stopped it: it crashed or never started. Only records that count tries.
   const dead = Object.entries(state.workers).filter(([k, w]) => !only && w.tries && !w.finished && !w.handedOff && !w.stopped && !w.failed && !w.parked
     && !running.has(w.name) && !unread.has(k) && !state.taken.includes(k)).map(([k]) => k);
@@ -592,10 +605,9 @@ function end(keys, { live, kill }, state, save) {
 }
 
 const stop = (spec, deps) => locked(deps, async (d, state, save) => {
+  if (!spec) { state.on = false; save(); } // first: the timer must stop even if Herdr cannot be read
   const running = d.live();
   const keys = spec ? [issueOf(spec).key] : Object.keys(state.workers).filter(k => running.has(workerName(k)));
-  // Stopping everything also keeps a worker that already died from being restarted, and stops the timer starting others.
-  if (!spec) state.on = false;
   if (!spec) for (const w of Object.values(state.workers)) if (!w.finished && !w.handedOff) w.stopped = true;
   save();
   return keys.length ? end(keys, d, state, save) : ['no workers are running'];

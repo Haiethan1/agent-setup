@@ -1092,6 +1092,7 @@ async function main() {
     assert.strictEqual(m.launched.length, 2, 'not held');
     // Found dead during an outage, and after a reboot.
     for (const lose of [async () => { online = false; await w.start(undefined, m.deps); online = true; }, async () => { boot = Date.now() + 1; }]) {
+      await w.start(undefined, m.deps); // seen running
       m.running.clear();
       await lose();
       await w.start(undefined, m.deps);
@@ -1163,6 +1164,27 @@ async function main() {
     assert.strictEqual(record().failed, true);
     assert.strictEqual(m.launched.length, 1, 'held, not continued');
     assert.ok(m.pings.includes('ValorantApp#101: held after 2 hours'));
+  });
+
+  // Stop disarms without Herdr; a turn that ended on an error is quiet; a death after 2 hours holds.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+    const said = [];
+    let is = 'error';
+    const m = makeDeps(world, dir, { auto: true, say: (name, text) => said.push(text), status: () => new Map([['q-valorantapp-101', is]]) });
+    await w.start(undefined, { ...m.deps, auto: false });
+    await w.start(undefined, m.deps);
+    await w.start(undefined, m.deps);
+    assert.strictEqual(said.length, 1);
+    assert.deepStrictEqual([...w.busyNames(JSON.stringify({ terminals: [{ state: 'live', status: 'error', name: 'e' }] }))], []);
+    const state = readState(dir);
+    state.workers['ValorantApp#101'].overtime = true;
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+    m.running.clear();
+    await w.start(undefined, m.deps);
+    assert.deepStrictEqual([m.launched.length, readState(dir).workers['ValorantApp#101'].failed], [1, true]);
+    await w.stop(undefined, { ...m.deps, live: () => { throw new Error('hc is down'); } });
+    assert.strictEqual(readState(dir).on, false);
   });
 
   // A worker's shell cannot plant what Claude or git would run outside the sandbox.
