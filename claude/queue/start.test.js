@@ -154,7 +154,7 @@ function makeDeps(world, dir, overrides = {}) {
     launch: info => { launched.push(info); running.add(info.name); },
     worktree: (repo, number) => `/tmp/wt/${repo}-${number}`,
     kill: name => { killed.push(name); running.delete(name); },
-    done: () => new Set(),
+    busy: () => new Set(),
     usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used: 0, resets_at: 1 }, fresh: true }),
     ...overrides,
   };
@@ -188,9 +188,9 @@ async function main() {
     const gh = fakeGh(world);
     const { deps, launched, killed } = makeDeps(world, dir, {
       running,
-      done: () => new Set(running),
+      busy: () => new Set(),
       login: () => (...args) => (/\/comments\?/.test(args[1])
-        ? JSON.stringify([{ user: { login: author }, body: '<!-- queue-done -->\nready', created_at: '2099-01-01T00:00:00Z' }])
+        ? JSON.stringify([[{ user: { login: author }, body: '<!-- queue-done -->\nready', created_at: '2099-01-01T00:00:00Z' }]])
         : gh(...args)),
     });
     await w.start(undefined, deps);
@@ -203,7 +203,7 @@ async function main() {
     assert.doesNotMatch(out.text, /#11 was started and has no worker/);
   });
 
-  assert.deepStrictEqual([...w.doneNames(JSON.stringify({ terminals: ['done', 'idle', 'working', 'blocked'].map(s => ({ state: 'live', status: s, name: s })) }))], ['done', 'idle']);
+  assert.deepStrictEqual([...w.busyNames(JSON.stringify({ terminals: ['done', 'idle', 'working', 'blocked'].map(s => ({ state: 'live', status: s, name: s })) }))], ['working', 'blocked']);
 
   // 1. Default max_workers is 2; set max_workers 3 allows 3.
   await withDir(async dir => {

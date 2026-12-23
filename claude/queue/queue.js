@@ -499,7 +499,7 @@ async function status({ comment = false } = {}, deps = {}) {
   }
 }
 
-module.exports = { OWNER, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRepo, status, plan, listed, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
+module.exports = { OWNER, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRepo, status, plan, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
 
 // The worker commands, or null if this is not one.
 function workers(command, args) {

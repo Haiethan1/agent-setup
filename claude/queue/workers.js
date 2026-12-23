@@ -96,7 +96,7 @@ function workerSettings(paths = guarded()) {
 function prompt(key) {
   return [
     `Queue run: work on ${q.OWNER}/${key} with the ship-issue skill, to an open reviewed PR. Never merge.`,
-    'Nobody is watching this terminal: if you are blocked, comment on the issue and stop instead of asking here.',
+    'Nobody is watching this terminal: if you are blocked, comment and stop as "Queue runs" says, instead of asking here.',
     `First run: bash ${path.join(__dirname, 'preflight.sh')} . If it does not print PREFLIGHT OK, say what it printed and do nothing else, not even a comment.`,
     `Then read ${path.join(ROOT, 'claude/skills/ship-issue/SKILL.md')} and follow that copy, including "Queue runs". For agy use ${path.join(ROOT, 'claude/skills/antigravity/scripts/agy-hc.sh')}.`,
   ].join(' ');
@@ -170,26 +170,31 @@ function liveNames(hcLs = out('hc', ['ls']), ps = processes()) {
   return new Set([...JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && t.name).map(t => t.name), ...marked(ps).map(p => p.name)]);
 }
 
-// Terminals whose Claude is neither working nor waiting on a question.
-const doneNames = (hcLs = out('hc', ['ls'])) => new Set(JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && ['done', 'idle'].includes(t.status)).map(t => t.name));
+// Terminals whose Claude is working, waiting on a question, or has not said.
+const busyNames = (hcLs = out('hc', ['ls'])) => new Set(JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && !['done', 'idle'].includes(t.status)).map(t => t.name));
 
 // A worker's last step is an issue comment that starts with this. The repos are public, so only the owner's counts.
 const FINISHED = '<!-- queue-done -->';
 
 // Closes finished workers so they free their slots. The record stays, so the issue is not restarted on its own.
-function closeFinished(run, state, running, { done, kill }, save) {
-  const lines = [], idle = done();
+function closeFinished(run, state, running, { busy, kill, log }, save) {
+  const lines = [];
   for (const [key, w] of Object.entries(state.workers)) {
-    if (!running.has(w.name) || !idle.has(w.name)) continue;
+    if (w.finished || busy().has(w.name)) continue;
     const [repo, number] = key.split('#');
-    const said = q.api(run, `repos/${q.OWNER}/${repo}/issues/${number}/comments?since=${w.started}&per_page=100`)
-      .some(c => c.user?.login === q.OWNER && c.body?.startsWith(FINISHED) && Date.parse(c.created_at) >= Date.parse(w.started));
-    if (!said) continue;
-    try { kill(w.name); } catch (e) { lines.push(`could not close ${w.name}: ${q.firstLine(e)}`); continue; }
-    running.delete(w.name);
+    try {
+      const said = q.pages(run, `repos/${q.OWNER}/${repo}/issues/${number}/comments?since=${w.started}&per_page=100`).flat()
+        .some(c => c.user?.login === q.OWNER && c.body?.startsWith(FINISHED) && Date.parse(c.created_at) >= Date.parse(w.started));
+      if (!said || busy().has(w.name)) continue; // it may have woken during the read
+      if (running.has(w.name)) {
+        kill(w.name);
+        running.delete(w.name);
+        lines.push(`closed ${w.name}: it reported ready or blocked on the issue (to ask it something: cd to its worktree, then claude --resume "${repo} #${number}")`);
+        log({ command: 'workers', result: lines.at(-1) }); // a later refusal would drop the line
+      }
+    } catch (e) { lines.push(`could not close ${w.name}: ${q.firstLine(e)}`); continue; }
     w.finished = true;
     save();
-    lines.push(`closed ${w.name}: it reported ready or blocked on the issue (to ask it something: cd to its worktree, then claude --resume "${repo} #${number}")`);
   }
   return lines;
 }
@@ -225,7 +230,7 @@ function launch({ name, cwd, key, repo }) {
     '--', process.execPath, path.join(__dirname, 'queue.js'), 'worker', key]);
 }
 
-const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), done: () => doneNames(), launch, worktree, kill: killWorker, usage: claudeUsage };
+const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), busy: () => busyNames(), launch, worktree, kill: killWorker, usage: claudeUsage };
 
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -254,7 +259,7 @@ async function locked(deps, work) {
 }
 
 // Fills the free slots once. An issue that was ever started is only started again when named.
-const start = (spec, deps) => locked(deps, async ({ login, live, done, kill, launch, worktree, dir, usage }, state, save) => {
+const start = (spec, deps) => locked(deps, async ({ login, live, busy, kill, log, launch, worktree, dir, usage }, state, save) => {
   if (state.paused) q.refuse('paused: run "queue resume" first');
   const only = spec && issueOf(spec).key;
   const settings = q.readSettings(dir);
@@ -267,7 +272,7 @@ const start = (spec, deps) => locked(deps, async ({ login, live, done, kill, lau
   const me = q.api(run, 'user').login;
   if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
   const running = live();
-  const closed = closeFinished(run, state, running, { done, kill }, save);
+  const closed = closeFinished(run, state, running, { busy, kill, log }, save);
   if (only) {
     if (running.has(workerName(only))) q.refuse(`${only} already has a worker (${workerName(only)})`);
     state.taken = state.taken.filter(k => k !== only);
@@ -353,4 +358,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')} (for new workers)`];
 });
 
-module.exports = { claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, doneNames, profile, prompt, liveNames, killWorker, worktree };
+module.exports = { claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, profile, prompt, liveNames, killWorker, worktree };
