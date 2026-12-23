@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // queue merge: the only way agents merge. Six checks, then one merge of exactly the checked commit.
 //   queue merge ValorantApp#123        exit 0 merged, 1 refused, 2 unknown (look at the PR before trying again)
+// queue status: which issues would run, in what order, and why the others would not. It starts nothing.
+//   queue status [--comment]           --comment also updates the queue's own comment on each active release
 // Everything runs with the limited login. Anything that cannot be read means refuse.
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), net = require('net'), os = require('os'), path = require('path');
@@ -11,12 +13,12 @@ const OWNER = 'Haiethan1';
 const OWNER_LABELS = ['needs-owner', 'needs-human', 'agent:waiting'];
 const REPOS = {
   ValorantApp: {
-    port: 47611, admin: false, results: true,
+    port: 47611, roadmap: 179, admin: false, results: true,
     jobs: ['build-and-test', 'linked-issue', 'docker', 'digest-tools', 'test-guard', 'replay'],
     check: [['python3', '-I', 'tools/agent/verify.py', '--tier', 'quick']],
   },
   'party-games': {
-    port: 47612, admin: true, results: false, // --admin only skips the approval nobody can give yet
+    port: 47612, roadmap: 1, admin: true, results: false, // --admin only skips the approval nobody can give yet
     jobs: ['build-and-test', 'branch-and-commit-names', 'linked-issue', 'e2e', 'images'],
     check: [['pnpm', 'install', '--frozen-lockfile'], ['pnpm', 'verify']],
   },
@@ -213,9 +215,9 @@ async function mergeOnce(run, { repo, number, config }, head, wait) {
 }
 
 // One merge per repo at a time. The system releases a port even if the process is killed.
-const lock = port => new Promise((resolve, reject) => {
+const lock = (port, busy = 'another queue merge holds this repo') => new Promise((resolve, reject) => {
   const server = net.createServer();
-  server.once('error', e => reject(new Refused(e.code === 'EADDRINUSE' ? 'another queue merge holds this repo' : `cannot lock: ${e.message}`)));
+  server.once('error', e => reject(new Refused(e.code === 'EADDRINUSE' ? busy : `cannot lock: ${e.message}`)));
   server.listen(port, '127.0.0.1', () => resolve(server));
 });
 
@@ -265,19 +267,236 @@ async function merge(spec, deps = {}) {
   return outcome;
 }
 
-module.exports = { REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
+// ---- queue status ----
+
+const STATE_DIR = path.join(os.homedir(), '.claude', 'queue');
+const SCRIPT_PORT = 47610; // one script at a time
+const HOLD_LABELS = [...OWNER_LABELS, 'blocked', 'decision'];
+const BUSY_LABELS = ['agent:developing', 'agent:reviewing'];
+const MARK = '<!-- queue-status -->';
+
+// A missing file means the defaults. A damaged one means nothing starts.
+function readJson(file, defaults) {
+  let value = {};
+  try { value = JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch (e) { if (e.code !== 'ENOENT') refuse(`cannot read ${file}: ${firstLine(e)}`); }
+  const kind = v => Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v;
+  if (kind(value) !== 'object') refuse(`${file} is damaged`);
+  for (const [key, fallback] of Object.entries(defaults))
+    if (key in value && kind(value[key]) !== kind(fallback)) refuse(`${file} is damaged: ${key}`);
+  return { ...defaults, ...value };
+}
+
+// Keys are like "party-games#143". held: why. handoff: when the script took the issue.
+const readState = dir => readJson(path.join(dir, 'state.json'), { held: {}, taken: [], handoff: {}, lastRepo: '' });
+const readSettings = dir => readJson(path.join(dir, 'settings.json'), { max_workers: 2 });
+
+// The numbers of the list under "## <heading>". A list line that cannot be read stops everything, not just that line.
+function listed(body, heading, where) {
+  const lines = body.split(/\r?\n/);
+  const start = lines.findIndex(l => l.trim() === `## ${heading}`);
+  if (start < 0) refuse(`${where} has no "## ${heading}" list`);
+  const numbers = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line.startsWith('## ')) break;
+    if (!/^\s*\d+\.\s/.test(line)) continue;
+    const match = line.match(/^\s*\d+\.\s+#(\d+)\b/);
+    if (!match) refuse(`${where}: cannot read the list line "${line.trim()}"`);
+    numbers.push(Number(match[1]));
+  }
+  return [...new Set(numbers)];
+}
+
+const ISSUE = `number title state stateReason lastEditedAt
+  labels(first:50){nodes{name}} assignees(first:10){nodes{login}} subIssues{totalCount}
+  blockedBy(first:50){nodes{number state stateReason repository{name}}}
+  closedByPullRequestsReferences(first:20,includeClosedPrs:true){nodes{number state}}
+  timelineItems(last:100,itemTypes:[LABELED_EVENT,RENAMED_TITLE_EVENT]){nodes{__typename
+    ... on LabeledEvent{createdAt actor{login} label{name}} ... on RenamedTitleEvent{createdAt}}}`;
+const ROADMAP = 'number title state body author{login} editor{login}';
+
+function query(run, name, fields) {
+  const answer = JSON.parse(run('api', 'graphql', '-f', `query={repository(owner:"${OWNER}",name:"${name}"){${fields}}}`));
+  if (answer.errors || !answer.data?.repository) refuse(`GitHub could not answer for ${name}`);
+  return answer.data.repository;
+}
+
+function issues(run, name, numbers, fields) {
+  if (!numbers.length) return [];
+  const found = query(run, name, numbers.map(n => `i${n}: issue(number:${n}){${fields}}`).join(' '));
+  return numbers.map(n => found[`i${n}`] || refuse(`cannot read ${name}#${n}`));
+}
+
+// The repos are public and others can push to them, so a roadmap only counts while the owner wrote its text.
+function trusted(issue, where) {
+  if (issue.author?.login !== OWNER || (issue.editor && issue.editor.login !== OWNER)) refuse(`${where} was not written by ${OWNER}`);
+  return issue;
+}
+
+// One repo's active release (the first open one) and every issue that could run or is listed in it.
+function readRepo(run, name, state) {
+  const main = `${name}#${REPOS[name].roadmap}`;
+  const [roadmap] = issues(run, name, [REPOS[name].roadmap], ROADMAP);
+  const releases = issues(run, name, listed(trusted(roadmap, main).body, 'Releases', main), ROADMAP);
+  const open = releases.find(r => r.state === 'OPEN');
+  const release = open && { number: open.number, title: open.title,
+    list: listed(trusted(open, `${name}#${open.number}`).body, 'Up next', `${name}#${open.number}`) };
+  const ready = query(run, name, 'issues(first:100,states:OPEN,labels:["agent:ready"]){totalCount nodes{number}}').issues;
+  if (ready.totalCount > ready.nodes.length) refuse(`${name} has more than 100 issues labelled agent:ready`);
+  const handed = Object.keys(state.handoff).filter(k => k.startsWith(`${name}#`)).map(k => Number(k.split('#')[1]));
+  const numbers = new Set([...(release?.list || []), ...ready.nodes.map(i => i.number), ...handed]);
+  return { name, release, issues: issues(run, name, [...numbers], ISSUE) };
+}
+
+// When the owner's account last added this label, if it is still on. Anyone else's label is ignored.
+function ownerLabelled(issue, name) {
+  if (!issue.labels.nodes.some(l => l.name === name)) return null;
+  const last = issue.timelineItems.nodes.filter(e => e.label?.name === name).pop();
+  return last?.actor?.login === OWNER ? last.createdAt : null;
+}
+
+// Why an issue does not run, or { urgent, handoff } if it does.
+function judge(issue, key, inRelease, state) {
+  const no = (status, why) => ({ status, why });
+  const labels = issue.labels.nodes.map(l => l.name);
+  if (issue.state !== 'OPEN') return no(issue.stateReason === 'NOT_PLANNED' ? 'Cancelled' : 'Merged', 'closed');
+  if (issue.subIssues.totalCount || labels.includes('umbrella')) return no('Umbrella', 'umbrella issue: its sub-issues run, not this');
+  if (state.taken.includes(key)) return no('Taken', 'taken by you');
+  if (Object.hasOwn(state.held, key)) return no('Held', `held: ${state.held[key]}`);
+  const handoff = Object.hasOwn(state.handoff, key) ? state.handoff[key] : null;
+  const approved = [handoff, ownerLabelled(issue, 'agent:ready')].filter(Boolean).sort().pop();
+  const busy = labels.find(l => BUSY_LABELS.includes(l));
+  const waiting = labels.find(l => HOLD_LABELS.includes(l));
+  if (waiting) return no('Waiting for you', `labelled ${waiting}`);
+  if (!handoff && busy) return no(busy === 'agent:reviewing' ? 'Reviewing' : 'Developing', `already labelled ${busy}`);
+  const pr = !handoff && issue.closedByPullRequestsReferences.nodes.find(p => p.state === 'OPEN');
+  if (pr) return no('Reviewing', `has an open PR #${pr.number}`);
+  if (!approved) return no('Not approved', labels.includes('agent:ready') ? `agent:ready was not added by ${OWNER}` : 'needs agent:ready');
+  const urgent = Boolean(ownerLabelled(issue, 'bug') && ownerLabelled(issue, 'urgent'));
+  if (!inRelease && !urgent) return no('Ready', 'not in the active release, and not an urgent bug');
+  const edited = [issue.lastEditedAt, ...issue.timelineItems.nodes.filter(e => e.__typename === 'RenamedTitleEvent').map(e => e.createdAt)]
+    .filter(Boolean).sort().pop();
+  if (edited && edited >= approved) return no('Held', 'text changed after approval: read it, then remove and add agent:ready');
+  const blockers = issue.blockedBy.nodes;
+  const named = b => `${b.repository.name}#${b.number}`;
+  const stopped = blockers.find(b => b.state !== 'OPEN' && b.stateReason === 'NOT_PLANNED');
+  if (stopped) return no('Held', `its blocker ${named(stopped)} was closed as not planned`);
+  const open = blockers.filter(b => b.state === 'OPEN');
+  if (open.length) return no('Blocked', `blocked by ${open.map(named).join(', ')}`);
+  const other = issue.assignees.nodes.find(a => a.login !== OWNER);
+  if (other) return no('Taken', `assigned to ${other.login}`);
+  return { status: 'Ready', urgent, handoff };
+}
+
+// One from each list in turn.
+const alternate = lists => Array.from({ length: Math.max(0, ...lists.map(l => l.length)) }, (_, i) => lists.map(l => l[i]))
+  .flat().filter(Boolean);
+
+// The order: urgent bugs, then handed-off issues, then each release's list, taking turns between repos.
+function plan(repos, state) {
+  const judged = repos.map(({ name, release, issues }) => {
+    const list = release?.list || [];
+    const at = n => list.includes(n) ? list.indexOf(n) : list.length + n;
+    return [...issues].sort((a, b) => at(a.number) - at(b.number)).map(issue => {
+      const key = `${name}#${issue.number}`;
+      return { key, repo: name, number: issue.number, title: issue.title, listed: list.includes(issue.number),
+        ...judge(issue, key, list.includes(issue.number), state) };
+    });
+  });
+  // The repo that started last goes second.
+  const turns = [...judged].sort((a, b) => Number(a[0]?.repo === state.lastRepo) - Number(b[0]?.repo === state.lastRepo));
+  const runnable = turns.map(l => l.filter(i => !i.why));
+  const urgent = alternate(runnable.map(l => l.filter(i => i.urgent)));
+  const handed = runnable.flat().filter(i => !i.urgent && i.handoff).sort((a, b) => a.handoff.localeCompare(b.handoff));
+  const release = alternate(runnable.map(l => l.filter(i => !i.urgent && !i.handoff)));
+  return {
+    next: [...urgent.map(i => ({ ...i, why: 'urgent bug' })), ...handed.map(i => ({ ...i, why: 'handed off' })),
+      ...release.map(i => ({ ...i, why: 'next in the active release' }))],
+    skipped: judged.flat().filter(i => i.why && i.why !== 'closed'),
+    judged: judged.flat(),
+  };
+}
+
+// Titles come from public repos: no control characters in the terminal.
+const clean = text => String(text).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
+
+function report(repos, { next, skipped }, settings) {
+  const line = (i, n) => `  ${n}${i.key}  ${clean(i.why)}  | ${clean(i.title)}`;
+  return [
+    ...repos.map(r => r.release ? `${r.name}: active release #${r.release.number} ${clean(r.release.title)}` : `${r.name}: no open release`),
+    '',
+    next.length ? `Would run, in this order, ${settings.max_workers} at a time (nothing is started):` : 'Nothing would run.',
+    ...next.map((i, n) => line(i, `${n + 1}. `)),
+    ...(skipped.length ? ['', 'Not running:', ...skipped.map(i => line(i, ''))] : []),
+  ].join('\n');
+}
+
+// The table on a release issue. No titles or free text: the repos are public.
+function commentBody(repo, judged, time) {
+  const rows = repo.release.list.map((number, n) => {
+    const issue = repo.issues.find(i => i.number === number);
+    const i = judged.find(j => j.repo === repo.name && j.number === number);
+    const prs = issue.closedByPullRequestsReferences.nodes.filter(p => p.state !== 'CLOSED').map(p => `#${p.number}`);
+    const note = !i.why || i.why === 'closed' || i.status === 'Held' ? '' : i.why;
+    return `| ${n + 1} | #${number} | ${i.status} | ${prs.join(' ')} | ${note} |`;
+  });
+  return [MARK, '| # | Issue | Status | PR | Note |', '| - | - | - | - | - |', ...rows, '', `Updated ${time}.`, '',
+    '🤖 Written by the queue script, automated, not read by a human'].join('\n');
+}
+
+// Creates or edits the queue's own comment only. The roadmap's text is never touched.
+function writeComment(run, name, number, body) {
+  const repo = `${OWNER}/${name}`;
+  const own = pages(run, `repos/${repo}/issues/${number}/comments?per_page=100`).flat()
+    .find(c => c.user?.login === OWNER && c.body?.startsWith(MARK));
+  if (own) run('api', `repos/${repo}/issues/comments/${own.id}`, '-X', 'PATCH', '-f', `body=${body}`);
+  else run('api', `repos/${repo}/issues/${number}/comments`, '-f', `body=${body}`);
+}
+
+// { ok, text }. Any failed read means nothing would run: never a partial plan.
+async function status({ comment = false } = {}, deps = {}) {
+  const { login, log, dir } = { ...DEPS, dir: STATE_DIR, ...deps };
+  let held;
+  try {
+    const settings = readSettings(dir), state = readState(dir);
+    if (comment) held = await lock(SCRIPT_PORT, 'another queue script is running');
+    const run = login();
+    const me = api(run, 'user').login;
+    if (me !== OWNER) refuse(`the limited login belongs to ${me}, not ${OWNER}`);
+    const repos = Object.keys(REPOS).map(name => readRepo(run, name, state));
+    const result = plan(repos, state);
+    const time = new Date().toISOString();
+    if (comment) for (const r of repos) if (r.release) writeComment(run, r.name, r.release.number, commentBody(r, result.judged, time));
+    log({ command: 'status', next: result.next.map(i => i.key), skipped: Object.fromEntries(result.skipped.map(i => [i.key, i.why])) });
+    return { ok: true, text: report(repos, result, settings) };
+  } catch (e) {
+    const reason = e instanceof Refused ? e.message : `could not check: ${firstLine(e)}`;
+    log({ command: 'status', result: 'refused', reason });
+    return { ok: false, text: `nothing would start: ${reason}` };
+  } finally {
+    held?.close();
+  }
+}
+
+module.exports = { status, plan, listed, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
 
 if (require.main === module) {
   const [command, spec, ...extra] = process.argv.slice(2);
-  if (command !== 'merge' || !spec || extra.length) {
-    console.error('usage: queue merge <repo>#<number>');
+  if (command === 'status' && [undefined, '--comment'].includes(spec) && !extra.length) {
+    status({ comment: spec === '--comment' }).then(({ ok, text }) => {
+      console.log(text);
+      process.exitCode = ok ? 0 : 1;
+    });
+  } else if (command !== 'merge' || !spec || extra.length) {
+    console.error('usage: queue merge <repo>#<number>\n       queue status [--comment]');
     process.exit(1);
+  } else {
+    merge(spec).then(({ result, reason }) => {
+      console.log(`${spec}: ${result}: ${reason}`);
+      process.exitCode = { merged: 0, refused: 1, unknown: 2 }[result];
+    }, e => {
+      console.error(`${spec}: unknown: ${firstLine(e)}. Look at the PR before trying again.`);
+      process.exitCode = 2;
+    });
   }
-  merge(spec).then(({ result, reason }) => {
-    console.log(`${spec}: ${result}: ${reason}`);
-    process.exitCode = { merged: 0, refused: 1, unknown: 2 }[result];
-  }, e => {
-    console.error(`${spec}: unknown: ${firstLine(e)}. Look at the PR before trying again.`);
-    process.exitCode = 2;
-  });
 }
