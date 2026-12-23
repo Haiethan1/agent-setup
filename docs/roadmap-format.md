@@ -63,7 +63,7 @@ Agents create most issues, so each repo's `AGENTS.md` carries the planning rules
 - Found by the agent (follow-up, bug, idea): leave it in the backlog and say which release it would fit. Unattended workers do this in their report.
 - If it looks like an urgent prod bug, say so at once and ask the owner to label it.
 - A new release (next minor version, listed on the umbrella) only when the owner agrees. Closing a release is the owner's.
-- Agents never add `urgent` or `agent:ready`.
+- Agents never add `urgent`. They add `agent:ready` only through the owner's `ready-release` skill, after the owner approves the list.
 
 ## Rules that break the queue if missed
 
@@ -76,7 +76,7 @@ Agents create most issues, so each repo's `AGENTS.md` carries the planning rules
 
 ## What makes a work issue run
 
-- It is listed in the active release and **you** added `agent:ready`.
+- It is listed in the active release and `agent:ready` was added with your login (by you, or by `ready-release` once you approve).
 - Edit its title or body afterwards and you must remove and re-add the label.
 - It is skipped if it has sub-issues, an open PR, an open "blocked by" issue, another assignee, or one of the labels `umbrella`, `blocked`, `decision`, `needs-owner`, `needs-human`, `agent:waiting`.
 - Exception: `bug` + `urgent` (both added by you) runs even outside the active release.
