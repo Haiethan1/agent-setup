@@ -58,7 +58,9 @@ function worktreeFiles(repos) {
   const list = dir => { try { return fs.readdirSync(dir).filter(n => !/^queue-\d+(-old-\d+)?$/i.test(n)); } catch { return []; } };
   return Object.keys(q.REPOS).flatMap(r => {
     const records = path.join(repos, r, '.git', 'worktrees'), trees = path.join(repos, `${r}-wt`);
-    return [...list(records).flatMap(n => ['commondir', 'gitdir', 'config.worktree'].map(f => path.join(records, n, f))),
+    // A worktree can be anywhere, so its record says where its ".git" file is.
+    const named = n => { try { return [path.resolve(records, n, fs.readFileSync(path.join(records, n, 'gitdir'), 'utf8').trim())]; } catch { return []; } };
+    return [...list(records).flatMap(n => [...['commondir', 'gitdir', 'config.worktree'].map(f => path.join(records, n, f)), ...named(n).filter(f => fs.existsSync(f))]),
       ...list(trees).map(n => path.join(trees, n, '.git')).filter(f => fs.existsSync(f))];
   });
 }
@@ -555,9 +557,12 @@ const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = repo
   const link = f => { try { return fs.lstatSync(path.join(at, '.git', f)).isSymbolicLink(); } catch { return false; } };
   if (fs.existsSync(path.join(at, '.git', 'commondir')) || ['config', 'config.worktree', 'hooks', 'worktrees'].some(link))
     q.refuse(`${at}: its .git has a "commondir" file, or a linked config, hooks or worktrees folder or file`);
-  // The stored address: "git remote get-url" would apply any url rewrite first.
-  const origin = spawnSync('git', ['-C', at, 'config', '--local', '--get', 'remote.origin.url'], { encoding: 'utf8' }).stdout.trim();
-  if (!new RegExp(`^(https://github\\.com/|git@github\\.com:|ssh://git@github\\.com/)${q.OWNER}/${name}(\\.git)?/?$`, 'i').test(origin)) q.refuse(`${at}: its origin is not github.com/${q.OWNER}/${name}`);
+  // One stored address, and git must use it as is: a second "url" line or a rewrite would fetch something else.
+  const git = (...a) => spawnSync('git', ['-C', at, ...a], { encoding: 'utf8' }).stdout.trim();
+  const stored = git('config', '--local', '--get-all', 'remote.origin.url'), used = git('remote', 'get-url', '--all', 'origin');
+  const ours = new RegExp(`^(https://github\\.com/|git@github\\.com:|ssh://git@github\\.com/)${q.OWNER}/${name}(\\.git)?/?$`, 'i');
+  const origin = stored === used ? stored : '';
+  if (!ours.test(origin)) q.refuse(`${at}: its origin is not github.com/${q.OWNER}/${name}`);
   const run = login(), slug = `repos/${q.OWNER}/${name}`;
   const missing = [];
   const need = (what, read) => { try { if (read() !== false) return; } catch (e) { if (!/HTTP (404|409)/.test(`${e.message} ${e.stderr || ''}`)) throw e; } missing.push(what); };

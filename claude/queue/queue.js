@@ -104,7 +104,7 @@ function highImpact(run, repo, pr, listed, linked) {
   const unlabelled = e => e.event === 'unlabeled' && e.label?.name === 'high-impact' && e.actor?.login !== OWNER;
   // shortcut: GitHub records no event when you delete your own comment, and one for deleting another's is untested.
   // A renamed label is not seen either. If someone else with write access cannot be trusted, never accept Claude alone.
-  const touched = e => e.event === 'comment_deleted' || (e.event === 'renamed' && e.actor?.login !== OWNER) || unlabelled(e);
+  const touched = e => e.event === 'comment_deleted' || (['renamed', 'disconnected'].includes(e.event) && e.actor?.login !== OWNER) || unlabelled(e);
   if (events(pr.number).some(touched)) return true;
   const edits = query(run, name, `pullRequest(number:${pr.number}){userContentEdits(first:100){totalCount nodes{editor{login}}}}`).pullRequest.userContentEdits;
   if (edits.totalCount > edits.nodes.length || edits.nodes.some(n => n.editor?.login !== OWNER)) return true;

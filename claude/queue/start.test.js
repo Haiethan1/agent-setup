@@ -1318,6 +1318,9 @@ async function main() {
     cp.execFileSync('git', ['-C', at, 'remote', 'set-url', 'origin', 'https://example.com/?u=github.com/Haiethan1/toy']);
     assert.ok(/origin/.test((await w.add(at, m.deps)).text));
     cp.execFileSync('git', ['-C', at, 'remote', 'set-url', 'origin', 'git@github.com:Haiethan1/toy.git']);
+    cp.execFileSync('git', ['-C', at, 'config', 'url.https://example.com/.insteadOf', 'git@github.com:']);
+    assert.ok(/origin/.test((await w.add(at, m.deps)).text), 'rewritten');
+    cp.execFileSync('git', ['-C', at, 'config', '--unset', 'url.https://example.com/.insteadOf']);
     fs.writeFileSync(path.join(at, '.git', 'config.worktree'), '[core]\n\tsshCommand = planted\n');
     labels = ['agent:ready', 'agent:developing', 'agent:reviewing', 'agent:waiting', 'needs-owner', 'bug', 'urgent'];
     body = '## Releases\n1. #4\n';
@@ -1407,6 +1410,9 @@ async function main() {
     // Nor redirect the owner's own worktrees, or plant settings beside the checkouts.
     const mine = path.join(`${repo}-wt`, 'mine');
     sh(repo, 'worktree', 'add', '-q', '--detach', mine);
+    const away = path.join(dir, 'elsewhere');
+    sh(repo, 'worktree', 'add', '-q', '--detach', away);
+    assert.ok(w.profile({ home: path.join(dir, 'home'), repos: dir }).includes(JSON.stringify(fs.realpathSync(path.join(away, '.git')))));
     const closed = w.profile({ home: path.join(dir, 'home'), repos: dir });
     for (const p of [path.join(mine, '.git'), path.join(repo, '.git', 'worktrees', 'mine', 'commondir'), path.join(repo, '.git', 'config.worktree')])
       assert.ok(closed.includes(JSON.stringify(p)), p);
