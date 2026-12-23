@@ -74,3 +74,13 @@ fi
 
 echo "OK"
 if [ -d "$backup" ]; then echo "Replaced files are in $backup"; fi
+
+# Hooks check: keep this last so it is not missed. check-registered.test.js runs from this line to the end.
+node "$repo/claude/hooks/check-registered.js" || cat >&2 <<EOF
+
+!!!!!!!!!!  WARNING: HOOKS ARE NOT SET UP  !!!!!!!!!!
+The hook files are linked, but Claude Code only runs hooks listed in ~/.claude/settings.json.
+Until the merge gate is listed there, direct merges and pushes to main are NOT blocked.
+Add the "hooks" block from this file to it, then run install.sh again:
+  $repo/claude/settings.hooks.json
+EOF

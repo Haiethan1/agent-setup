@@ -9,6 +9,8 @@ One copy of the user-level Claude Code and Antigravity setup, for every machine.
 - Shared skills live in `~/.agents/skills` (not in this repo). Antigravity reads them there; the installer links them into Claude.
 - `agy/AGENTS.md` holds the worker rules Antigravity follows everywhere; the installer includes it from `~/.gemini/config/AGENTS.md`. Of `claude/skills`, only `pr-reply` and `shape-repo` are linked for Antigravity; `ship-issue`, `review-pr` and `handoff` need Claude tools.
 - Machine-specific lines (OS, shell) stay in `~/.claude/CLAUDE.md` and `~/.gemini/config/AGENTS.md`, written once by the installer.
-- Not here: `settings.json`, memory, credentials.
+- Not here: `settings.json`, memory, credentials. Hooks only run once `settings.json` lists them: copy the `hooks` block from [claude/settings.hooks.json](claude/settings.hooks.json) into `~/.claude/settings.json`. The installer warns when it is missing.
+
+**The checkout you installed from is the live setup.** `~/.claude/hooks`, the skills and `queue` link into it, and the queue timer runs it every 5 minutes. Keep it on `main` and make changes in a worktree (`git worktree add ../agent-setup-wt/<branch> -b <branch> origin/main`): switching its branch or saving a half-finished edit there changes your merge gate and queue at once.
 
 Whatever the installer replaces is moved to `~/.claude/agent-setup-backup/`, never deleted. Nothing prunes that folder: delete it once you have checked the result. Run the script again after adding a skill.
