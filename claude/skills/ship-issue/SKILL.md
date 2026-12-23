@@ -49,12 +49,16 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
 7. **Fix.** Blocker and major findings must be fixed or answered on the PR with the reason; list unfixed minor
    ones there. A verdict covers only the commit it read, so a push needs a new review. A missing verdict counts
    as changes needed. No agreement after 2 rounds: stop and ask the owner.
-8. **Merge or hand off.** Run `gh pr merge <number> --merge`; the `merge-gate` hook blocks it unless both reviews of the
-   current head are posted and ok. A conflict resolution or any other new commit needs both again. The owner saying
-   "merge it" does not replace a review: get the reviews first, or they merge it themselves. Never work around the hook.
-   Merge only if the repo's merge policy allows it, both verdicts are ok, checks are green (read the guard and replay results too where the repo has them, green CI can hide a difference) and the run
-   didn't say leave open. Use `--admin` only where the policy says so. Never merge or approve someone else's PR or
-   one labelled `needs-human`, never merge into `main`, never change rulesets or checks.
+8. **Merge or hand off.** Merge only if the repo's merge policy allows it and the run didn't say leave open, and only
+   with `queue merge <repo>#<number>` (ValorantApp and party-games). The `merge-gate` hook blocks every direct merge,
+   so in any other repo, hand off. The queue checks the author and pushers, the base, CI, the guard and replay results,
+   both reviews of the current head, owner labels, protected files and the quick check on the PR merged into
+   `develop`, then merges that exact commit. Run it in the background: the quick check can outlast a tool call.
+   - Exit 0: merged. Exit 1: refused; fix what it names (a new commit needs both reviews again) or hand off.
+   - Exit 2: unknown. Look at the PR before anything else; never run it again blind.
+
+   The owner saying "merge it" does not replace a review: get the reviews first, or they merge it themselves. Never work
+   around the hook or the queue, and never change rulesets or checks.
 
 ## Release runs
 

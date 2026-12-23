@@ -53,5 +53,5 @@ and keep it out of any commit, because agy may not read the scratchpad. A diff c
 
 Post each review as a comment via the `pr-reply` skill (automated footer naming the writer), headed
 `## Automated review (Claude <model>)` or `(Gemini)`, naming the commit, after checking it for secrets, host names
-and IPs. Keep that heading, the short commit sha and the reviewer's own `VERDICT:` line exactly: the merge hook
+and IPs. Keep that heading, the short commit sha and the reviewer's own `VERDICT:` line exactly: `queue merge`
 reads them. Reviewing reports findings; it doesn't change the code unless a calling skill says to.
