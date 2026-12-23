@@ -245,6 +245,9 @@ async function main() {
     assert.match(first.text, /ValorantApp#201\s+not in the active release/);
 
     w.repos.ValorantApp.issues[100].state = 'CLOSED';
+    w.repos.ValorantApp.issues[100].closed = { nodes: [{ actor: { login: 'stranger' } }] };
+    assert.match((await runStatus(w)).text, /ValorantApp#100 was not closed by Haiethan1/);
+    w.repos.ValorantApp.issues[100].closed = { nodes: [{ actor: { login: OWNER } }] };
     const second = await runStatus(w);
     assert.strictEqual(second.ok, true);
     assert.match(second.text, /ValorantApp: active release #200 Release 2/);
@@ -480,7 +483,7 @@ async function main() {
       server.close();
     }
   }
-  for (const line of ['1.#5', '- #5', '1) #5', '**1.** #5', '| 1 | #5 |', '#5'])
+  for (const line of ['1.#5', '- #5', '1) #5', '**1.** #5', '| 1 | #5 |', '#5', '1 #5', '1: #5', '**#5**', '[#5](x)', '> 1. #5'])
     assert.throws(() => listed(`## Releases\n${line}\n2. #6`, 'Releases', 'main'), /cannot read the list line/, line);
   assert.deepStrictEqual(listed('## Releases\n1. #5\n\nRelease 1 on #179.', 'Releases', 'main'), [5]);
   {
@@ -508,9 +511,36 @@ async function main() {
     assert.strictEqual((await runStatus(w)).ok, false);
     w.repos.ValorantApp.issues[179].lastEditedAt = null;
     w.repos.ValorantApp.issues[100].state = 'CLOSED';
+    w.repos.ValorantApp.issues[100].closed = { nodes: [{ actor: { login: OWNER } }] };
     const out = await runStatus(w, { comment: true });
     assert.match(out.text, /ValorantApp: no open release/);
     assert.deepStrictEqual(w.createdComments.map(c => c.repo), ['party-games']);
+  }
+
+  // 13. Handoffs run oldest first and need a worker label; a bad date and over 100 ready issues refuse.
+  {
+    const w = makeWorld(w => {
+      for (const n of [101, 102]) addIssue(w, 'ValorantApp', makeIssue(n, { labels: ['agent:developing'] }), { listInRelease: 100 });
+      addIssue(w, 'ValorantApp', makeIssue(103, { prs: [{ number: 77 }] }), { listInRelease: 100 });
+    });
+    const handoff = { 'ValorantApp#101': T4, 'ValorantApp#102': T3, 'ValorantApp#103': T3 };
+    const out = await runStatus(w, { state: { handoff } });
+    assert.deepStrictEqual(wouldRunOrder(out.text), ['ValorantApp#102', 'ValorantApp#101']);
+    assert.match(out.text, /ValorantApp#103\s+has an open PR #77/);
+    assert.match((await runStatus(w, { state: { handoff: { 'ValorantApp#101': 'soon' } } })).text, /state.json is damaged/);
+  }
+  {
+    const w = makeWorld(w => { for (let n = 200; n < 301; n++) addIssue(w, 'ValorantApp', makeIssue(n)); });
+    const gh = fakeGh(w);
+    const run = (...args) => {
+      const out = gh(...args);
+      const answer = JSON.parse(out);
+      const list = answer.data?.repository?.issues;
+      if (list) list.nodes = list.nodes.slice(0, 100);
+      return JSON.stringify(answer);
+    };
+    const out = await status({}, { login: () => run, log: () => {}, dir: path.join(os.tmpdir(), 'queue-status-none') });
+    assert.match(out.text, /more than 100 issues labelled agent:ready/);
   }
 
   console.log('ok');

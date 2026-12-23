@@ -300,7 +300,7 @@ function listed(body, heading, where) {
   const numbers = [];
   for (const line of lines.slice(start + 1)) {
     if (line.startsWith('## ')) break;
-    if (!/^\s*(?:[-*+]\s|[*_~]*\d+[.)]|#\d|\|)/.test(line)) continue;
+    if (!/^\s*(?:[-*+]\s|[*_~]*\d+[.)]|\|)|^\W*(?:\d+\W*)?#\d/.test(line)) continue;
     const match = line.match(/^\s*\d+\.\s+#(\d+)\b/);
     if (!match) refuse(`${where}: cannot read the list line "${line.trim()}"`);
     numbers.push(Number(match[1]));
@@ -314,7 +314,7 @@ const ISSUE = `number title state stateReason lastEditedAt
   closedByPullRequestsReferences(first:20,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state}}
   timelineItems(last:100,itemTypes:[LABELED_EVENT,RENAMED_TITLE_EVENT]){nodes{__typename
     ... on LabeledEvent{createdAt actor{login} label{name}} ... on RenamedTitleEvent{createdAt}}}`;
-const ROADMAP = 'number title state body author{login} lastEditedAt editor{login}';
+const ROADMAP = 'number title state body author{login} lastEditedAt editor{login} closed:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{actor{login}}}}';
 const PAGED = ['labels', 'assignees', 'blockedBy', 'closedByPullRequestsReferences'];
 
 function query(run, name, fields) {
@@ -342,6 +342,9 @@ function readRepo(run, name, state) {
   const [roadmap] = issues(run, name, [REPOS[name].roadmap], ROADMAP);
   const releases = issues(run, name, listed(trusted(roadmap, main).body, 'Releases', main), ROADMAP);
   const open = releases.find(r => r.state === 'OPEN');
+  // The repos have others with write access, and a release they close must not start the next one.
+  for (const r of releases.slice(0, open ? releases.indexOf(open) : releases.length))
+    if (r.closed?.nodes[0]?.actor?.login !== OWNER) refuse(`${name}#${r.number} was not closed by ${OWNER}`);
   const release = open && { number: open.number, title: open.title,
     list: listed(trusted(open, `${name}#${open.number}`).body, 'Up next', `${name}#${open.number}`) };
   const ready = query(run, name, 'issues(first:100,states:OPEN,labels:["agent:ready"]){totalCount nodes{number}}').issues;
@@ -379,16 +382,17 @@ function judge(issue, key, inRelease, state) {
   // status label is still on, so removing the labels stops the issue.
   const handoff = Object.hasOwn(state.handoff, key) ? state.handoff[key] : null;
   if (handoff !== null && Number.isNaN(Date.parse(handoff))) refuse(`state.json is damaged: handoff ${key}`);
-  const approved = ownerLabelled(issue, 'agent:ready') || (busy ? handoff : null);
+  const handed = busy ? handoff : null;
+  const approved = ownerLabelled(issue, 'agent:ready') || handed;
   if (waiting) return no('Waiting for you', `labelled ${waiting}`);
-  if (!handoff && busy) return no(busy === 'agent:reviewing' ? 'Reviewing' : 'Developing', `already labelled ${busy}`);
-  const pr = !handoff && issue.closedByPullRequestsReferences.nodes.find(p => p.state === 'OPEN');
+  if (!handed && busy) return no(busy === 'agent:reviewing' ? 'Reviewing' : 'Developing', `already labelled ${busy}`);
+  const pr = !handed && issue.closedByPullRequestsReferences.nodes.find(p => p.state === 'OPEN');
   if (pr) return no('Reviewing', `has an open PR #${pr.number}`);
   if (!approved) return no('Not approved', labels.includes('agent:ready') ? `agent:ready was not added by ${OWNER}` : 'needs agent:ready');
   const urgent = Boolean(ownerLabelled(issue, 'bug') && ownerLabelled(issue, 'urgent'));
   if (!inRelease && !urgent) return no('Ready', 'not in the active release, and not an urgent bug');
   const edited = [issue.lastEditedAt, ...issue.timelineItems.nodes.filter(e => e.__typename === 'RenamedTitleEvent').map(e => e.createdAt)]
-    .filter(Boolean).sort().pop();
+    .filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b)).pop();
   if (edited && Date.parse(edited) >= Date.parse(approved)) return no('Held', 'text changed after approval: read it, then remove and add agent:ready');
   const blockers = issue.blockedBy.nodes;
   const named = b => `${b.repository.name}#${b.number}`;
@@ -398,7 +402,7 @@ function judge(issue, key, inRelease, state) {
   if (open.length) return no('Blocked', `blocked by ${open.map(named).join(', ')}`);
   const other = issue.assignees.nodes.find(a => a.login !== OWNER);
   if (other) return no('Taken', `assigned to ${other.login}`);
-  return { status: 'Ready', urgent, handoff };
+  return { status: 'Ready', urgent, handoff: handed };
 }
 
 // One from each list in turn.
