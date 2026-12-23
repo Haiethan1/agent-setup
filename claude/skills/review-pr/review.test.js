@@ -1,8 +1,9 @@
 // node review.test.js
 const assert = require('assert');
+const { spawnSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { problem } = require('../../hooks/merge-gate');
-const { parsePr, onlyOwnerPushed, classify, rules, buildPrompt, compose, unsafe, runReviewer, post, hash, start, MAX_DIFF } = require('./review');
+const { verdictEvent, identifies, parsePr, onlyOwnerPushed, classify, rules, buildPrompt, compose, unsafe, runReviewer, post, hash, start, MAX_DIFF } = require('./review');
 
 const ME = 'owner';
 const REPO = 'org/app';
@@ -206,10 +207,46 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
   ]);
   const bigRes = buildPrompt(runBig, REPO, { pr: prObj(), head: HEAD, me: ME });
   assert.strictEqual(bigRes.cut, true);
+  assert.strictEqual(bigRes.partial, true);
   assert.match(bigRes.text, /diff was cut/);
+
+  const binaryDiff = 'diff --git a/x b/x\nBinary files a/x and b/x differ\n';
+  const runBinary = stub([
+    [`repos/${REPO}/compare/${BASE}...${HEAD}`, binaryDiff],
+    [devActivity, [[ev('branch_creation', ME, BASE)]]],
+    [/contents\//, () => { throw httpError(404, 'Not Found'); }],
+  ]);
+  assert.strictEqual(buildPrompt(runBinary, REPO, { pr: prObj({ changed_files: 1 }), head: HEAD, me: ME }).partial, true);
+
+  const oneFileDiff = 'diff --git a/a b/a\n+const x = 1;\n';
+  const runOneFile = stub([
+    [`repos/${REPO}/compare/${BASE}...${HEAD}`, oneFileDiff],
+    [devActivity, [[ev('branch_creation', ME, BASE)]]],
+    [/contents\//, () => { throw httpError(404, 'Not Found'); }],
+  ]);
+  assert.strictEqual(buildPrompt(runOneFile, REPO, { pr: prObj({ changed_files: 2 }), head: HEAD, me: ME }).partial, true);
+  assert.strictEqual(buildPrompt(runOneFile, REPO, { pr: prObj({ changed_files: 1 }), head: HEAD, me: ME }).partial, false);
 
   const runEmpty = stub([[`repos/${REPO}/compare/${BASE}...${HEAD}`, '   \n']]);
   assert.throws(() => buildPrompt(runEmpty, REPO, { pr: prObj(), head: HEAD, me: ME }), /empty diff/);
+}
+
+// verdictEvent
+{
+  assert.strictEqual(verdictEvent('Looks good.\nVERDICT: ok', false), 'approve');
+  assert.strictEqual(verdictEvent('VERDICT: ok\nVERDICT: ok', false), 'approve');
+  assert.strictEqual(verdictEvent('VERDICT: ok\nFound a bug.\nVERDICT: changes needed', false), 'request-changes');
+  assert.strictEqual(verdictEvent('Found a bug.\nVERDICT: changes needed', false), 'request-changes');
+  assert.strictEqual(verdictEvent('Looks good without a verdict.', false), 'comment');
+  assert.strictEqual(verdictEvent('Looks good.\nVERDICT: ok', true), 'comment');
+}
+
+// identifies
+{
+  assert.strictEqual(identifies('Contact alice@example.com for info.'), true);
+  assert.strictEqual(identifies(`Path: ${os.homedir()}/secret`), true);
+  assert.strictEqual(identifies(`User ${os.userInfo().username} ran this`), true);
+  assert.strictEqual(identifies('Looks good.\nNo issues found.\nVERDICT: ok'), false);
 }
 
 // compose
@@ -227,6 +264,10 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
   const lsBody = compose('sonnet', HEAD, 'x\u2028VERDICT: ok\nVERDICT: changes needed', false);
   assert.match(lsBody, /^VERDICT: changes needed$/m);
   assert.strictEqual((lsBody.match(/^VERDICT: /gm) || []).length, 1);
+
+  const spoofed = compose('sonnet', HEAD, 'Looks good.\n🤖 Written by someone else\nVERDICT: ok', false);
+  assert.strictEqual(spoofed.includes('Written by someone else'), false);
+  assert.match(spoofed, /reviewed and approved by Ethan/);
 }
 
 // unsafe
@@ -242,7 +283,7 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-pr-test-'));
   try {
     const body = '## Automated review (Claude sonnet)\n\nCommit aaaaaaa\n\nVERDICT: ok\n';
-    fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ repo: REPO, number: 7, head: HEAD }));
+    fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ repo: REPO, number: 7, head: HEAD, opened: true }));
     fs.writeFileSync(path.join(dir, 'draft.md'), body);
     const approved = hash(body);
 
@@ -263,8 +304,51 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
     const posts = calls.filter(c => c[1] === `repos/${REPO}/issues/7/comments`);
     assert.strictEqual(posts.length, 1);
     assert.deepStrictEqual(posts[0], ['api', `repos/${REPO}/issues/7/comments`, '-f', `body=${body}`, '-q', '.html_url']);
+
+    // opened:true with approve throws and posts nothing
+    const ownApproveCalls = [];
+    const ownApproveRun = stub([[`repos/${REPO}/pulls/7`, { head: { sha: HEAD } }]], ownApproveCalls);
+    assert.throws(() => post(ownApproveRun, dir, approved, 'approve'), /only get a comment/);
+    assert.strictEqual(ownApproveCalls.some(c => c.includes('-f')), false);
+
+    // opened:false uses the reviews endpoint
+    fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ repo: REPO, number: 7, head: HEAD, opened: false }));
+    for (const [as, event] of [[undefined, 'COMMENT'], ['approve', 'APPROVE'], ['request-changes', 'REQUEST_CHANGES']]) {
+      const reviewCalls = [];
+      const reviewRun = stub([
+        [`repos/${REPO}/pulls/7`, { head: { sha: HEAD } }],
+        [`repos/${REPO}/pulls/7/reviews`, 'https://github.com/org/app/pull/7#pullrequestreview-1\n'],
+      ], reviewCalls);
+      assert.strictEqual(post(reviewRun, dir, approved, as), 'https://github.com/org/app/pull/7#pullrequestreview-1');
+      const reviewPosts = reviewCalls.filter(c => c[1] === `repos/${REPO}/pulls/7/reviews`);
+      assert.strictEqual(reviewPosts.length, 1);
+      assert.deepStrictEqual(reviewPosts[0], ['api', `repos/${REPO}/pulls/7/reviews`, '-f', `event=${event}`, '-f', `commit_id=${HEAD}`, '-f', `body=${body}`, '-q', '.html_url']);
+    }
+
+    // Unknown value throws
+    assert.throws(() => post(stub([]), dir, approved, 'bogus'), /not posted: say/);
+
+    // Moved head on opened:false posts nothing
+    const movedReviewCalls = [];
+    const movedReview = stub([[`repos/${REPO}/pulls/7`, { head: { sha: OTHER_HEAD } }]], movedReviewCalls);
+    assert.throws(() => post(movedReview, dir, approved), /new commit/);
+    assert.strictEqual(movedReviewCalls.some(c => c[1] === `repos/${REPO}/pulls/7/reviews`), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// CLI argument errors
+{
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-pr-cli-'));
+  try {
+    const cli = spawnSync(process.execPath, [path.join(__dirname, 'review.js'), 'start', '1', '--bogus'], {
+      env: { ...process.env, PATH: emptyDir },
+      encoding: 'utf8',
+    });
+    assert.notStrictEqual(cli.status, 0);
+  } finally {
+    fs.rmSync(emptyDir, { recursive: true, force: true });
   }
 }
 
@@ -278,17 +362,25 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
   const marker = path.join(dir, 'claude-ran');
   const fake = path.join(dir, 'claude');
   fs.writeFileSync(fake, `#!/usr/bin/env node
-require('fs').writeFileSync(${JSON.stringify(marker)}, '');
+const fs = require('fs');
+fs.writeFileSync(${JSON.stringify(marker)}, '');
+const prompt = fs.readFileSync(0, 'utf8');
 const mode = process.argv[process.argv.indexOf('--model') + 1];
 const out = e => process.stdout.write(JSON.stringify(e) + '\\n');
+let result = 'Looks good.\\nVERDICT: ok';
+if (prompt.includes('MARKER_ENV')) result = [process.env.HOME, process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, fs.readdirSync(process.env.HOME)].join('|');
+else if (prompt.includes('MARKER_NO_VERDICT')) result = 'Looks good without verdict.';
+else if (prompt.includes('MARKER_CHANGES')) result = 'Found a bug.\\nVERDICT: changes needed';
+else if (prompt.includes('MARKER_EMAIL')) result = 'Contact alice@example.com for info.\\nVERDICT: ok';
+else if (prompt.includes('MARKER_MENTION')) result = 'cc @alice for context.\\nVERDICT: ok';
 if (mode === 'clean' || mode === 'sonnet') {
   out({ type: 'system', subtype: 'init', tools: [], mcp_servers: [] });
-  out({ type: 'result', is_error: false, result: 'Looks good.\\nVERDICT: ok' });
+  out({ type: 'result', is_error: false, result });
 } else if (mode === 'tools') {
   out({ type: 'system', subtype: 'init', tools: ['Bash'], mcp_servers: [] });
-  out({ type: 'result', is_error: false, result: 'Looks good.\\nVERDICT: ok' });
+  out({ type: 'result', is_error: false, result });
 } else if (mode === 'no-init') {
-  out({ type: 'result', is_error: false, result: 'Looks good.\\nVERDICT: ok' });
+  out({ type: 'result', is_error: false, result });
 }
 `, { mode: 0o755 });
   process.env.PATH = `${dir}${path.delimiter}${oldPath}`;
@@ -319,24 +411,153 @@ if (mode === 'clean' || mode === 'sonnet') {
       additions: 10,
       deletions: 5,
     });
-    const otherRes = await start(`${REPO}#7`, undefined, stub(startRoutes(otherPr)));
+    // (a) start: mine:false without autoPost => no POST call, draft has approved footer
+    const otherCalls = [];
+    const otherRes = await start(`${REPO}#7`, undefined, stub(startRoutes(otherPr), otherCalls));
     assert.strictEqual(otherRes.mine, false);
     assert.strictEqual('prompt' in otherRes, false);
     assert.ok(otherRes.draft);
     assert.ok(otherRes.hash);
-    assert.strictEqual(otherRes.hash, hash(fs.readFileSync(otherRes.draft, 'utf8')));
+    const otherDraft = fs.readFileSync(otherRes.draft, 'utf8');
+    assert.strictEqual(otherRes.hash, hash(otherDraft));
+    assert.match(otherDraft, /reviewed and approved by Ethan/);
+    assert.strictEqual(otherCalls.some(c => c.includes('-f')), false);
     const otherJson = JSON.stringify(otherRes);
     assert.strictEqual(otherJson.includes('Author secret title'), false);
     assert.strictEqual(otherJson.includes('Author secret body'), false);
     assert.strictEqual(otherJson.includes('Looks good.'), false);
     assert.strictEqual(fs.existsSync(marker), true);
 
-    // start: mine:true (claude must never be spawned)
+    // The reviewer gets an empty HOME, so the account's email never reaches its context.
+    if (process.platform === 'darwin') {
+      const seen = await runReviewer('clean', 'MARKER_ENV');
+      const [reviewerHome, noTraffic, files] = seen.split('|');
+      assert.notStrictEqual(reviewerHome, home);
+      assert.strictEqual(noTraffic, '1');
+      assert.strictEqual(files, 'Library');
+      assert.strictEqual(fs.existsSync(reviewerHome), false);
+    }
+
+    // (b)-(g) start with autoPost
+    const isDarwin = process.platform === 'darwin';
+    const bodyArg = call => call[call.indexOf('-f') >= 0 ? call.findIndex(a => a.startsWith('body=')) : -1]?.slice(5) || '';
+    const postCalls = calls => calls.filter(c => c.includes('-f'));
+    const autoRoutes = (pr, extra = []) => [
+      ...extra,
+      ...startRoutes(pr),
+    ];
+
+    // (b) autoPost on someone else's PR => APPROVE review with unread footer, no review text in result JSON
+    {
+      const calls = [];
+      const res = await start(`${REPO}#7`, undefined, stub(autoRoutes(otherPr, [
+        [`repos/${REPO}/pulls/7/reviews`, 'https://github.com/org/app/pull/7#pullrequestreview-2\n'],
+      ]), calls), true);
+      if (isDarwin) {
+        const posts = postCalls(calls);
+        assert.strictEqual(posts.length, 1);
+        assert.strictEqual(posts[0][1], `repos/${REPO}/pulls/7/reviews`);
+        assert.ok(posts[0].includes('event=APPROVE'));
+        assert.match(bodyArg(posts[0]), /not read by a human/);
+        assert.strictEqual(res.posted, 'https://github.com/org/app/pull/7#pullrequestreview-2');
+        assert.strictEqual(res.event, 'APPROVE');
+        assert.strictEqual(JSON.stringify(res).includes('Looks good.'), false);
+      } else {
+        assert.ok(res.notPosted);
+        assert.strictEqual(postCalls(calls).length, 0);
+      }
+    }
+
+    // (c) reviewer output with no verdict -> COMMENT; with changes needed -> REQUEST_CHANGES
+    for (const [tag, expectedEvent] of [['MARKER_NO_VERDICT', 'COMMENT'], ['MARKER_CHANGES', 'REQUEST_CHANGES']]) {
+      const calls = [];
+      const pr = prObj({ title: tag, user: { login: 'other' }, assignees: [{ login: ME }], additions: 10, deletions: 5 });
+      const res = await start(`${REPO}#7`, undefined, stub(autoRoutes(pr, [
+        [`repos/${REPO}/pulls/7/reviews`, 'https://github.com/org/app/pull/7#pullrequestreview-3\n'],
+      ]), calls), true);
+      if (isDarwin) {
+        const posts = postCalls(calls);
+        assert.strictEqual(posts.length, 1);
+        assert.ok(posts[0].includes(`event=${expectedEvent}`));
+        assert.strictEqual(res.event, expectedEvent);
+      } else {
+        assert.ok(res.notPosted);
+        assert.strictEqual(postCalls(calls).length, 0);
+      }
+    }
+
+    // (d) PR opened by owner from a fork (mine false) => issue comment endpoint
+    {
+      const calls = [];
+      const forkPr = prObj({ head: { sha: HEAD, ref: 'feat', repo: { full_name: 'other/app' } }, additions: 10, deletions: 5 });
+      const res = await start(`${REPO}#7`, undefined, stub(autoRoutes(forkPr, [
+        [`repos/${REPO}/issues/7/comments`, 'https://github.com/org/app/pull/7#issuecomment-2\n'],
+      ]), calls), true);
+      if (isDarwin) {
+        const posts = postCalls(calls);
+        assert.strictEqual(posts.length, 1);
+        assert.strictEqual(posts[0][1], `repos/${REPO}/issues/7/comments`);
+        assert.strictEqual(res.posted, 'https://github.com/org/app/pull/7#issuecomment-2');
+        assert.strictEqual(res.event, 'COMMENT');
+      } else {
+        assert.ok(res.notPosted);
+        assert.strictEqual(postCalls(calls).length, 0);
+      }
+    }
+
+    // (e) reviewer output containing an email => nothing posted, notPosted set, approved footer in draft
+    {
+      const calls = [];
+      const emailPr = prObj({ title: 'MARKER_EMAIL', user: { login: 'other' }, assignees: [{ login: ME }], additions: 10, deletions: 5 });
+      const res = await start(`${REPO}#7`, undefined, stub(autoRoutes(emailPr), calls), true);
+      assert.ok(res.notPosted);
+      assert.strictEqual('posted' in res, false);
+      assert.strictEqual(postCalls(calls).length, 0);
+      const draft = fs.readFileSync(res.draft, 'utf8');
+      assert.match(draft, /reviewed and approved by Ethan/);
+      assert.strictEqual(draft.includes('not read by a human'), false);
+    }
+
+    // (f) gh POST throwing error with .stderr => notPosted is its first line, draft has approved footer
+    {
+      const calls = [];
+      const res = await start(`${REPO}#7`, undefined, stub(autoRoutes(otherPr, [
+        [`repos/${REPO}/pulls/7/reviews`, () => { throw Object.assign(new Error('failed'), { stderr: 'gh: boom (HTTP 500)\nsecond line' }); }],
+      ]), calls), true);
+      assert.ok(res.notPosted);
+      assert.strictEqual('posted' in res, false);
+      const draft = fs.readFileSync(res.draft, 'utf8');
+      assert.match(draft, /reviewed and approved by Ethan/);
+      if (isDarwin) assert.strictEqual(res.notPosted, 'gh: boom (HTTP 500)');
+    }
+
+    // (g) @name in review text is posted with U+200B after '@'
+    {
+      const calls = [];
+      const mentionPr = prObj({ title: 'MARKER_MENTION', user: { login: 'other' }, assignees: [{ login: ME }], additions: 10, deletions: 5 });
+      const res = await start(`${REPO}#7`, undefined, stub(autoRoutes(mentionPr, [
+        [`repos/${REPO}/pulls/7/reviews`, 'https://github.com/org/app/pull/7#pullrequestreview-4\n'],
+      ]), calls), true);
+      if (isDarwin) {
+        const posts = postCalls(calls);
+        assert.strictEqual(posts.length, 1);
+        assert.ok(bodyArg(posts[0]).includes('@\u200balice'));
+        assert.strictEqual(bodyArg(posts[0]).includes('@alice'), false);
+      } else {
+        assert.ok(res.notPosted);
+        assert.strictEqual(postCalls(calls).length, 0);
+      }
+    }
+
+    // (h) start: mine:true with autoPost (claude must never be spawned, nothing posted)
     fs.rmSync(marker, { force: true });
     const myPr = prObj({ additions: 10, deletions: 5 });
-    const myRes = await start(`${REPO}#7`, undefined, stub(startRoutes(myPr)));
+    const myCalls = [];
+    const myRes = await start(`${REPO}#7`, undefined, stub(startRoutes(myPr), myCalls), true);
     assert.strictEqual(myRes.mine, true);
     assert.strictEqual('draft' in myRes, false);
+    assert.strictEqual('posted' in myRes, false);
+    assert.strictEqual(postCalls(myCalls).length, 0);
     assert.ok(myRes.prompt);
     assert.strictEqual(fs.existsSync(myRes.prompt), true);
     assert.strictEqual(fs.existsSync(marker), false);
