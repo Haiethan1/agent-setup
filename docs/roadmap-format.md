@@ -61,6 +61,7 @@ Agents create most issues, so each repo's `AGENTS.md` carries the planning rules
 - Write the problem, then `## Done when`. Where the owner must decide something, make that an item.
 - The owner asked for the work: add it to the upcoming release they name. If they named none, propose one and ask.
 - Found by the agent (follow-up, bug, idea): leave it in the backlog and say which release it would fit. Unattended workers do this in their report.
+- If it looks like an urgent prod bug, say so at once and ask the owner to label it.
 - A new release (next minor version, listed on the umbrella) only when the owner agrees. Closing a release is the owner's.
 - Agents never add `urgent` or `agent:ready`.
 
