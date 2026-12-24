@@ -717,7 +717,9 @@ async function main() {
     const unwritable = [put(home, '.config/agy-otel.env'), put(home, '.agents/skills/a/SKILL.md'), put(home, '.local/share/claude/versions/1'),
       put(home, '.local/share/herdr-core/current/hc'), put(home, '.claude/statusline.js'),
       put(home, '.gemini/config/mcp_config.json'), put(home, '.gemini/config/hooks.json'), put(home, '.gemini/antigravity-cli/bin/tool'),
-      put(home, '.gemini/config/plugins.json'), put(home, '.gemini/config/rules/r.md'), put(home, '.gemini/antigravity-cli/settings.json'), put(elsewhere, 'skill/SKILL.md'), put(elsewhere, 'bin/tool')];
+      put(home, '.gemini/config/plugins.json'), put(home, '.gemini/config/rules/r.md'), put(home, '.gemini/antigravity-cli/settings.json'), put(home, '.gemini/antigravity-cli/hooks.json'),
+      put(home, '.gemini/antigravity-cli/skills/x/SKILL.md'), put(home, '.gemini/skills/x/SKILL.md'), put(home, '.gemini/extensions/x/e.json'),
+      put(home, '.gemini/GEMINI.md'), put(home, '.gemini/AGENTS.md'), put(elsewhere, 'skill/SKILL.md'), put(elsewhere, 'bin/tool')];
     link(path.join(home, '.claude/skills/linked'), path.join(elsewhere, 'skill'));
     link(path.join(home, '.local/bin/tool'), path.join(elsewhere, 'bin/tool'));
     link(path.join(home, '.local/bin/later'), path.join(elsewhere, 'bin/not-yet'));

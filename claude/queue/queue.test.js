@@ -550,6 +550,8 @@ async function main() {
       assert.deepStrictEqual(fs.readdirSync(reviews).filter(n => n.startsWith('gemini-')), []);
       stand(`console.log(JSON.stringify({ status: 'SUCCESS', response: 'it is broken', denied_actions: [{}] }));`);
       assert.strictEqual(await run(), 'it is broken\nVERDICT: changes needed');
+      stand(`console.log(JSON.stringify({ status: 'SUCCESS', response: {}, denied_actions: [{}] }));`);
+      await assert.rejects(run, /tried to use a tool/);
       stand(`console.log(JSON.stringify({ status: 'ERROR', response: '', error: 'quota' })); process.exit(1);`);
       await assert.rejects(run, /quota/);
       // The quota check's agy is isolated the same way.
