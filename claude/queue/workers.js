@@ -1081,4 +1081,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')} (for new workers)`];
 });
 
-module.exports = { UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };
+module.exports = { CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };

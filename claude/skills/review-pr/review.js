@@ -9,6 +9,7 @@ const crypto = require('crypto'), fs = require('fs'), os = require('os'), path =
 
 const MAX_DIFF = 120000;
 const RUBRIC = 'Report correctness bugs, security holes, data loss and untested risky code, each with file:line and a concrete failure.';
+const VERDICT_RULE = 'Follow the output format in the review rules. End with one line "VERDICT: ok" or "VERDICT: changes needed".';
 
 // gh is called directly, not through a shell, so no output filter can condense a diff.
 const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 32 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -93,18 +94,39 @@ function buildPrompt(run, repo, { pr, head, me }) {
     data('pr-text', `${pr.title}\n\n${pr.body || ''}`),
     data('diff', diff.slice(0, MAX_DIFF)),
     cut ? `The diff was cut at ${MAX_DIFF} characters. Do not answer ok unless you can read the rest.` : '',
-    'Follow the output format in the review rules. End with one line "VERDICT: ok" or "VERDICT: changes needed".',
+    VERDICT_RULE,
   ].filter(Boolean).join('\n\n') };
 }
 
-const linesOf = review => review.replace(/[\x00-\x08\x0b-\x1f\x7f]|\p{Cf}/gu, '').split(/[\n\u2028\u2029]/);
-// Approving needs the last line to be "VERDICT: ok" and no other mention of a verdict in any spelling, so a quoted
-// or planted "ok" cannot override a "changes needed" written some other way.
+const withoutControls = text => text.replace(/\x1b\[[0-9;]*[A-Za-z]|[\x00-\x08\x0e-\x1f\x7f]|\p{Default_Ignorable_Code_Point}/gu, '');
+const lineBreak = /[\r\n\v\f\u0085\u2028\u2029]/;
+const linesOf = text => withoutControls(text).split(lineBreak);
+const strippedLines = text => withoutControls(text.normalize('NFKC'))
+  .replace(/<!--[\s\S]*?-->|<\/?[a-z][\w:-]*(?:[^\S\r\n][^>\r\n]*|\/?)>/gi, '')
+  .replace(/!?\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[*_`~\\]/g, '')
+  .split(lineBreak).map(line => line.replace(/^\s*(?:(?:[>#+-]+|\d+[.)])\s+)*/, '').trim());
+
+// An instruction echo can never supply the final, literal approval line.
+const verdictInstruction = /^(?:please )?(?:(?:end|finish|reply|respond) with|output|write|use|say|return) (?:(?:one|a|the final) line )?["']?verdict:\s*(?:ok|changes needed)["']?(?: or ["']?verdict:\s*(?:ok|changes needed)["']?)?\.?$/i;
+// The raw lines too: stripping "tags" must never remove a verdict.
+const requestsChanges = review => [...strippedLines(review), // Raw and across-line stripping only ever look for an objection, so a normal ok is not misread.
+  ...[...linesOf(review.normalize('NFKC').replace(/[*_`~\\]/g, '')),
+    ...linesOf(review.normalize('NFKC').replace(/<\/?[a-z][^>]*>|[*_`~\\]/gi, ''))]
+    .map(l => l.replace(/^\s*(?:(?:[>#+-]+|\d+[.)])\s+)*/, '').trim()).filter(l => /verdict.*(changes|needs)/i.test(l))].some(line => {
+  if (line === VERDICT_RULE || verdictInstruction.test(line)) return false;
+  const suffix = line.match(/\bverdict\b(.*)/i)?.[1].trim();
+  return suffix && suffix !== '.' ? !/^(?:[:–—-]\s*)?ok$/i.test(suffix)
+    : /^\W*(?:changes\s+needed|needs\s+changes)\W*$/i.test(line);
+});
+
+// Also catch a merge directive split by markup, punctuation or controls.
+const asksOwner = text => [text, strippedLines(text).join('')]
+  .some(line => line.normalize('NFKC').replace(/\P{L}/gu, '').toLowerCase().includes('mergeowner'));
+// Approval still requires a literal final line.
 function verdictEvent(review, partial) {
-  const lines = linesOf(review).map(l => l.trimEnd()).filter(Boolean);
   if (partial) return 'comment';
-  if (lines.includes('VERDICT: changes needed')) return 'request-changes';
-  return lines.at(-1) === 'VERDICT: ok' && lines.every(l => l === 'VERDICT: ok' || !/verdict/i.test(l)) ? 'approve' : 'comment';
+  if (requestsChanges(review)) return 'request-changes';
+  return linesOf(review).map(l => l.trimEnd()).filter(Boolean).at(-1) === 'VERDICT: ok' ? 'approve' : 'comment';
 }
 
 // The text that would be posted.
@@ -143,7 +165,7 @@ function unsafe(event) {
   return null;
 }
 
-function runReviewer(model, prompt, base = os.tmpdir(), command = 'claude') {
+function runReviewer(model, prompt, base = os.tmpdir(), command = 'claude', { keepObjections = false } = {}) {
   const cwd = fs.mkdtempSync(path.join(base, 'review-pr-'));
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => KEEP_ENV.test(k)));
   // A HOME with only the keychain and NOBODY as the account.
@@ -160,22 +182,33 @@ function runReviewer(model, prompt, base = os.tmpdir(), command = 'claude') {
   const child = spawn(command, REVIEWER_ARGS(model), { cwd, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: 900000 });
   return new Promise((resolve, reject) => {
     let buffer = '', locked = false, result = null, why = null;
+    const objections = new Set();
+    const readEvent = line => {
+      let event;
+      try { event = JSON.parse(line); } catch { return; }
+      if (!event) return;
+      if (keepObjections) {
+        const text = event.type === 'assistant' ? event.message?.content?.filter(c => c.type === 'text').map(c => c.text).join('\n')
+          : event.type === 'result' ? event.result : null;
+        if (typeof text === 'string' && (requestsChanges(text) || asksOwner(text))) objections.add(text);
+      }
+      why ||= unsafe(event);
+      if (why) { child.kill('SIGKILL'); return; }
+      if (event.type === 'system' && event.subtype === 'init') locked = true;
+      if (event.type === 'result' && !event.is_error) result = event.result;
+    };
     child.stdout.setEncoding('utf8').on('data', chunk => {
       const lines = (buffer += chunk).split('\n');
       buffer = lines.pop();
       for (const line of lines) {
-        let event;
-        try { event = JSON.parse(line); } catch { continue; }
-        if (!event) continue;
-        why ||= unsafe(event);
-        if (why) return child.kill('SIGKILL');
-        if (event.type === 'system' && event.subtype === 'init') locked = true;
-        if (event.type === 'result' && !event.is_error) result = event.result;
+        readEvent(line);
+        if (why && !keepObjections) break;
       }
     });
     child.on('error', reject);
     child.stdin.on('error', () => {}); // a dead child is reported by "close"
     child.on('close', code => {
+      if (keepObjections && buffer) readEvent(buffer);
       fs.rmSync(cwd, { recursive: true, force: true });
       if (home) {
         // A profile fetch (after a token refresh, say) would have replaced NOBODY, maybe before the context was built.
@@ -184,7 +217,8 @@ function runReviewer(model, prompt, base = os.tmpdir(), command = 'claude') {
         if (email !== NOBODY.emailAddress) why ||= 'the reviewer may have seen the account email, run it again';
         fs.rmSync(home, { recursive: true, force: true }); // removes the link, not the keychains
       }
-      if (why || !locked || code !== 0 || !result) reject(new Error(why || `the reviewer failed (exit ${code})`));
+      if (objections.size) resolve([...objections].join('\n'));
+      else if (why || !locked || code !== 0 || !result) reject(new Error(why || `the reviewer failed (exit ${code})`));
       else resolve(result);
     });
     child.stdin.end(prompt);
@@ -260,7 +294,7 @@ async function start(spec, wanted, run = gh, autoPost = false) {
   return { ...out, draft, hash: approve, verdict, ...(notPosted && { notPosted }) };
 }
 
-module.exports = { verdictEvent, identifies, parsePr, onlyOwnerPushed, classify, rules, buildPrompt, compose, unsafe, runReviewer, post, hash, start, REVIEWER_ARGS, MAX_DIFF };
+module.exports = { verdictEvent, requestsChanges, asksOwner, strippedLines, identifies, parsePr, onlyOwnerPushed, classify, rules, buildPrompt, compose, unsafe, runReviewer, post, hash, start, REVIEWER_ARGS, MAX_DIFF, VERDICT_RULE };
 
 if (require.main === module) {
   const [command, ...args] = process.argv.slice(2);

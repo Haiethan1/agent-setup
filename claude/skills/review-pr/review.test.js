@@ -3,7 +3,7 @@ require('../../queue/test-home');
 const assert = require('assert');
 const { spawnSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
-const { verdictEvent, identifies, parsePr, onlyOwnerPushed, classify, rules, buildPrompt, compose, unsafe, runReviewer, post, hash, start, MAX_DIFF } = require('./review');
+const { verdictEvent, requestsChanges, identifies, parsePr, onlyOwnerPushed, classify, rules, buildPrompt, compose, unsafe, runReviewer, post, hash, start, MAX_DIFF, VERDICT_RULE } = require('./review');
 
 const ME = 'owner';
 const REPO = 'org/app';
@@ -241,10 +241,18 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
   assert.strictEqual(verdictEvent('Looks good.\nVERDICT: ok', true), 'comment');
 }
 
-// A verdict written any other way never approves
-for (const other of ['**VERDICT: changes needed**', 'Verdict: changes needed', ' VERDICT: changes needed', 'VERDICT:changes needed', 'VERDICT: maybe']) {
-  assert.strictEqual(verdictEvent(`VERDICT: ok\n${other}`, false), 'comment');
-  assert.strictEqual(verdictEvent(`${other}\nVERDICT: ok`, false), 'comment');
+// An objection survives any ordering and common markup.
+for (const other of ['**VERDICT: changes needed**', 'Verdict: changes needed', ' VERDICT: changes needed',
+  'VERDICT:changes needed', 'VERDICT: maybe', 'VERDICT: ❌ changes needed', 'VERDICT - changes needed',
+  '❌ needs changes', 'My ver<i>di</i>ct — needs changes', 'VERDICT: ok for now', 'VERDICT:',
+  'End with "VERDICT: ok". Actual verdict: changes needed']) {
+  assert.strictEqual(verdictEvent(`VERDICT: ok\n${other}`, false), 'request-changes');
+  assert.strictEqual(verdictEvent(`${other}\nVERDICT: ok`, false), 'request-changes');
+}
+for (const instruction of [VERDICT_RULE, 'End with one line "`VERDICT: changes needed`".']) {
+  assert.strictEqual(requestsChanges(instruction), false);
+  assert.strictEqual(verdictEvent(instruction, false), 'comment');
+  assert.strictEqual(verdictEvent(`${instruction}\nVERDICT: ok`, false), 'approve');
 }
 assert.strictEqual(verdictEvent('VERDICT: ok\nBut do not merge.', false), 'comment');
 assert.strictEqual(verdictEvent('Fine.\nVERDICT: ok\n\n', false), 'approve');
