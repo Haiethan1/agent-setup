@@ -161,7 +161,7 @@ if (args[0] === 'exec') {
     }
     process.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: cfg.message || 'hello from stub' } }) + '\\n');
     process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 12, cached_input_tokens: 4, output_tokens: 7 } }) + '\\n');
-    process.exit(cfg.execExit ?? 0);
+    process.exitCode = cfg.execExit ?? 0; // exit() would cut a long answer off in the pipe
   });
   return;
 }
