@@ -738,6 +738,8 @@ async function main() {
     for (const f of readable) assert.ok(can('cat', f), `unreadable: ${f}`);
     for (const f of [...unwritable, path.join(elsewhere, 'bin/not-yet')]) assert.ok(!can('touch', f), `writable: ${f}`);
     for (const f of writable) assert.ok(can('touch', f), `not writable: ${f}`);
+    // touch on an existing file only moves its time if the rule is missing.
+    for (const f of ['/opt/homebrew/bin/gh', '/opt/homebrew/bin/node']) if (fs.existsSync(f)) assert.ok(!can('touch', f), `writable: ${f}`);
 
     const deny = w.workerSettings(w.guarded({ home, repos }), repos).permissions.deny;
     for (const f of unread.slice(0, 3)) assert.ok(deny.includes(`Read(/${f})`), f);
