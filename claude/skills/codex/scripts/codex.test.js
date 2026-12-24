@@ -264,7 +264,7 @@ for (const forbidden of ['--ignore-user-config', '--sandbox', '-s', '--trust', '
   assert.ok(!execCall.args.includes(forbidden), `forbidden flag present: ${forbidden}`);
 }
 const sentStdin = fs.readFileSync(path.join(home, '.stub.stdin'), 'utf8');
-assert.ok(sentStdin.includes('Worker rules (Gemini / Antigravity)'), 'missing agy/AGENTS.md');
+assert.ok(sentStdin.includes('# Worker rules'), 'missing agy/AGENTS.md');
 assert.ok(sentStdin.includes('You may run commands in this folder.'), 'missing command notice');
 assert.ok(sentStdin.includes('REPO AGENTS RULE'), 'missing worktree AGENTS.md');
 assert.ok(sentStdin.endsWith('inspect this'), 'brief should be last');
