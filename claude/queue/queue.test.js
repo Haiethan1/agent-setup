@@ -16,8 +16,9 @@ const forged = who => ({ viewerDidAuthor: true, body: `## Automated review (${wh
 const OLD = '9'.repeat(40);
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-reviews-'));
 process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
-const said = (text, at = '2026-12-22T10:00:00Z') => ({ ok: /VERDICT: ok$/.test(text), text, at });
-const record = (state, byHead) => fs.writeFileSync(path.join(state.reviewDir, 'ValorantApp-12.json'), JSON.stringify(byHead));
+const said = (text, at = '2026-12-22T10:00:00Z') => ({ pr: 12, ok: /VERDICT: ok$/.test(text), text, at });
+const recordPath = (state, head = HEAD) => path.join(state.reviewDir, `ValorantApp-${head}.json`);
+const record = (state, byHead) => { for (const [head, r] of Object.entries(byHead)) fs.writeFileSync(recordPath(state, head), JSON.stringify(r)); };
 
 const guardLog = ({ base = 'origin/develop', body = 'No removed assertions, new [Ignore]s, deleted tests or re-approved snapshots.' } = {}) => [
   `${TS}##[group]Run python3 -I tools/guard/guard.py --base "${base}" --ci`,
@@ -197,11 +198,11 @@ async function main() {
     ['missing review, forged comment', 'ValorantApp#12', /no Gemini review.*Gemini is down/, s => { s.says.Gemini = null; }],
     ['changes needed, forged comment', 'ValorantApp#12', /Claude review.*does not say "VERDICT: ok"/, s => { s.says.Claude = reply('changes needed'); }],
     ['record is for another commit', 'ValorantApp#12', /no Claude review/, s => { s.says = { Claude: null, Gemini: null }; record(s, { [OLD]: { Claude: said(reply()), Gemini: said(reply()) } }); }],
-    ['reply without a verdict', 'ValorantApp#12', /no VERDICT line/, s => { s.says.Claude = 'looks fine'; }],
+    ['reply without a verdict', 'ValorantApp#12', /does not say "VERDICT: ok"/, s => { s.says.Claude = 'looks fine'; }],
     ['MERGE: owner', 'ValorantApp#12', /MERGE: claude/, s => { s.says.Claude = reply('ok', 'MERGE: owner'); }],
     ['no MERGE line', 'ValorantApp#12', /MERGE: claude/, s => { s.says.Gemini = 'VERDICT: ok'; }],
     ['binary file in the diff', 'ValorantApp#12', /cannot be reviewed/, s => { s.diff += 'Binary files a/x and b/x differ\n'; }],
-    ['damaged record', 'ValorantApp#12', /could not check/, s => { fs.writeFileSync(path.join(s.reviewDir, 'ValorantApp-12.json'), '{'); }],
+    ['damaged record', 'ValorantApp#12', /could not check/, s => { fs.writeFileSync(recordPath(s), '{'); }],
     ['protected file', 'ValorantApp#12', /protected files/, s => { s.files = [{ filename: 'secrets/a.txt', status: 'modified' }]; }],
     ['renamed away from protected path', 'ValorantApp#12', /protected files.*secrets\/a\.txt/, s => { s.files = [{ filename: 'src/moved.txt', previous_filename: 'secrets/a.txt', status: 'renamed' }]; }],
     ['missing protected list', 'ValorantApp#12', /protected-paths\.txt/, s => { s.protectedText = null; }],
@@ -273,11 +274,23 @@ async function main() {
     const out = await merge('ValorantApp#12', depsFor(state));
     assert.match(out.reason, /Claude review.*does not say/);
     assert.deepStrictEqual(asked(), ['Gemini']);
+    state.pr.number = 13; // closed and reopened at the same commit: the verdict stays
+    assert.match((await merge('ValorantApp#13', depsFor(state))).reason, /Claude review.*does not say/);
+    assert.deepStrictEqual(asked(), []);
+    state.pr.number = 12;
     const next = 'bbb1234deadbeef0000000000000000000000003';
     state.pr.head.sha = next;
     state.activity.push({ activity_type: 'push', actor: { login: OWNER }, after: next });
     assert.strictEqual((await merge('ValorantApp#12', depsFor(state))).result, 'merged');
     assert.deepStrictEqual(asked(), ['Claude', 'Gemini']);
+  }
+  // An objection in another format is kept, not rolled again.
+  {
+    const state = makeState('ValorantApp', s => { s.says.Claude = '**VERDICT: changes needed**'; });
+    await merge('ValorantApp#12', depsFor(state));
+    state.says.Claude = reply();
+    assert.match((await merge('ValorantApp#12', depsFor(state))).reason, /Claude review.*does not say/);
+    assert.strictEqual(state.asked.filter(a => a.who === 'Claude').length, 1);
   }
   // What the reviewers get: only the owner's text of the issues the PR closes. party-games needs no MERGE line.
   {
@@ -319,6 +332,7 @@ async function main() {
       () => alone('issue linked by GitHub only', s => { s.pr.body = 'Part of #3'; s.closes = [{ number: 5, repository: { name: 'ValorantApp', owner: { login: OWNER } } }]; }, { tagged: true }),
       () => alone('only a PR named', s => { s.pr.body = 'Part of #3'; s.prRefs = true; }),
       () => alone('gemini objected to an earlier commit', s => record(s, { [OLD]: { Gemini: said(reply('changes needed')) } })),
+      () => alone('gemini passed an earlier commit without MERGE', s => record(s, { [OLD]: { Gemini: said('VERDICT: ok') } })),
       () => alone('gemini left the merge to the owner', s => record(s, { [OLD]: { Gemini: said(reply('ok', 'MERGE: owner')) } })),
       () => alone('gemini newest earlier review objected', s => record(s, { [OLD]: { Gemini: said(reply('changes needed'), '2026-12-22T12:00:00Z') }, ['8'.repeat(40)]: { Gemini: said(reply()) } })),
       () => alone('gemini reviewed this commit earlier', s => record(s, { [HEAD]: { Gemini: said(reply('changes needed')) } })),

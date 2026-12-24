@@ -143,7 +143,7 @@ function unsafe(event) {
   return null;
 }
 
-function runReviewer(model, prompt, base = os.tmpdir()) {
+function runReviewer(model, prompt, base = os.tmpdir(), command = 'claude') {
   const cwd = fs.mkdtempSync(path.join(base, 'review-pr-'));
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => KEEP_ENV.test(k)));
   // A HOME with only the keychain and NOBODY as the account.
@@ -157,7 +157,7 @@ function runReviewer(model, prompt, base = os.tmpdir()) {
       JSON.stringify({ oauthAccount: { ...NOBODY, profileFetchedAt: Date.now() }, hasCompletedOnboarding: true }));
     Object.assign(env, { HOME: home, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' });
   }
-  const child = spawn('claude', REVIEWER_ARGS(model), { cwd, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: 900000 });
+  const child = spawn(command, REVIEWER_ARGS(model), { cwd, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: 900000 });
   return new Promise((resolve, reject) => {
     let buffer = '', locked = false, result = null, why = null;
     child.stdout.setEncoding('utf8').on('data', chunk => {

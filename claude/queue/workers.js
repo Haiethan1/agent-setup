@@ -107,11 +107,14 @@ function guarded({ home = os.homedir(), root = ROOT, repos = reposDir() } = {}) 
     secret: [...at('.ssh', '.config/gh'), ...unrelated(repos, root)],
     secretFiles: [notify.webhookFile(home), ...at('.claude/.credentials.json', '.claude/history.jsonl', '.zsh_history')],
     folders: [...links.folders, ...at('.agents/skills', '.local/share/claude', '.local/share/herdr-core'), ...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.claude/shell-snapshots', '.claude/skills', '.claude/agents', '.claude/commands', '.claude/plugins', '.local/bin', 'Library/LaunchAgents',
+      // Your own agy runs what these name, outside any sandbox, so it could write queue merge's review record.
+      '.gemini/config/plugins', '.gemini/config/skills', '.gemini/antigravity-cli/bin',
       '.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'), root, path.join(repos, 'agent-setup'),
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))],
     // A checkout's config can name programs that the owner's next git command runs. git still works without
     // writing it; only upstream tracking is not recorded.
-    files: [...links.files, ...at('.config/agy-otel.env', '.claude/statusline.js'), ...worktreeFiles(repos),
+    files: [...links.files, ...at('.config/agy-otel.env', '.claude/statusline.js', '.gemini/config/mcp_config.json', '.gemini/config/hooks.json',
+      '.gemini/config/config.json', '.gemini/config/AGENTS.md', '.gemini/GEMINI.md', '.gemini/AGENTS.md'), ...worktreeFiles(repos),
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'config.worktree')),
       ...at('.claude/settings.json', '.claude/settings.local.json', '.claude/CLAUDE.md', '.claude.json',
       '.zshrc', '.zshenv', '.zprofile', '.zlogin', '.bashrc', '.bash_profile', '.profile', '.gitconfig'),

@@ -8,7 +8,7 @@
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), net = require('net'), os = require('os'), path = require('path');
 const { parsePr, onlyOwnerPushed } = require('../skills/review-pr/review');
-const { reviewHead, readRecord, recordFile, REVIEWERS } = require('./reviews');
+const { reviewHead, readRecord, recordFile, lastGemini, agySync, bin, REVIEWERS } = require('./reviews');
 
 const OWNER = 'Haiethan1';
 const OWNER_LABELS = ['needs-owner', 'needs-human', 'agent:waiting'];
@@ -85,9 +85,9 @@ function pathList(run, repo, file, ref) {
 }
 
 // Gemini's two quota windows as [{ left, resets }], or null if unreadable. Costs no tokens.
-function geminiQuota(exec = execFileSync) {
+function geminiQuota(exec = agySync) {
   try {
-    const rows = exec('agy', ['-p', '/quota', '--print-timeout', '60s'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 90000 })
+    const rows = exec(bin('agy'), ['-p', '/quota', '--print-timeout', '60s'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 90000 })
       .split('\n').map(l => l.match(/^Gemini.*?\t(\d+)%\t(\S+)/)).filter(Boolean);
     return rows.length ? rows.map(([, left, resets]) => ({ left: Number(left), resets: Date.parse(resets) })) : null;
   } catch { return null; }
@@ -147,21 +147,21 @@ function checkPeople(run, repo, number, head) {
 const inRepo = (issue, repo) => `${issue.repository?.owner.login}/${issue.repository?.name}` === repo;
 
 // The verdicts queue merge recorded itself (reviews.js). PR comments are not read.
-function checkReviews({ repo, config }, { head, closes }, file, failed, claudeAlone) {
-  const record = readRecord(file);
-  const now = record[head] || {};
+function checkReviews({ repo, number, config }, { head, closes }, dir, failed, claudeAlone) {
+  const file = recordFile(dir, repo, head);
+  const now = readRecord(file);
   const mergeLines = r => r.text.match(/^MERGE:.*$/gm) || [];
-  const claudeMay = r => mergeLines(r).every(l => l.trim() === 'MERGE: claude');
+  const claudeMay = r => !config.results || (mergeLines(r).length > 0 && mergeLines(r).every(l => l.trim() === 'MERGE: claude'));
   // Gemini's review may be missing only while it cannot run one, and only if it has not objected: it has none of
-  // this commit, and its newest one of this PR, if any, is ok.
-  const last = Object.values(record).map(r => r.Gemini).filter(Boolean).sort((x, y) => x.at.localeCompare(y.at)).pop();
+  // this commit, and its newest one of this PR, if any, passed.
+  const last = !now.Gemini && lastGemini(dir, repo, number);
   const silent = !now.Gemini && (!last || (last.ok && claudeMay(last)));
   const required = silent && closes.every(i => inRepo(i, repo)) && claudeAlone(closes.map(i => i.number)) ? ['Claude'] : ['Claude', 'Gemini'];
   for (const who of required) {
     const review = now[who];
     if (!review) refuse(`no ${who} review of head ${head.slice(0, 7)}: ${failed[who] || 'none is recorded'}`);
     if (!review.ok) refuse(`the ${who} review of head ${head.slice(0, 7)} does not say "VERDICT: ok"; read it in ${file}`);
-    if (config.results && !(mergeLines(review).length && claudeMay(review))) refuse(`the ${who} review does not say "MERGE: claude"; read it in ${file}`);
+    if (!claudeMay(review)) refuse(`the ${who} review does not say "MERGE: claude"; read it in ${file}`);
   }
 }
 
@@ -344,12 +344,12 @@ async function merge(spec, deps = {}) {
     const run = login();
     let seen = inspect(run, t);
     if (!seen.merged) {
-      const file = recordFile(reviewDir, t.repo, t.number);
+      const file = recordFile(reviewDir, t.repo, seen.head);
       // Both reviews pass before the quick check, which runs the PR's code.
       const issues = seen.closes.filter(i => inRepo(i, t.repo)).map(i => api(run, `repos/${t.repo}/issues/${i.number}`)).filter(i => i.user?.login === OWNER);
       const { partial, failed = {} } = await reviewHead({ run, ...seen, repo: t.repo, issues, owner: OWNER, file, reviewers });
       if (partial) refuse('part of the change cannot be reviewed (binary, omitted or too long): the owner merges');
-      const judge = at => checkReviews(t, at, file, failed, linked => out() && !highImpact(run, t.repo, at.pr, at.listed, linked));
+      const judge = at => checkReviews(t, at, reviewDir, failed, linked => out() && !highImpact(run, t.repo, at.pr, at.listed, linked));
       judge(seen);
       check({ url: `https://github.com/${t.repo}.git`, head: seen.head, develop: seen.develop, commands: t.config.check });
       const tested = seen;
