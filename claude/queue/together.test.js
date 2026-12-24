@@ -54,6 +54,8 @@ Object.assign(heads, {
   both: branch('both', develop, () => { write('long.txt', long(9).replace('changed', 'other')); write('same.txt', 'two\n'); }),
   topOne: branch('topOne', develop, () => write('same.txt', 'one\n')),
 });
+heads.twice = branch('twice', develop, () => write('long.txt', long(6).replace('changed', 'other').replace('line 9', 'other')));
+heads.onEdit = branch('onEdit', heads.edit, () => write('child.txt', 'z\n'));
 heads.onTwo = branch('onTwo', heads.two, () => write('child.txt', 'y\n'));
 heads.child = branch('child', heads.ref, () => write('child.txt', 'x\n'));
 
@@ -107,6 +109,14 @@ async function main() {
   assert.match(out.text, /conflict: #3 with #1 in/);
   out = await run([pr(1, 'topOne'), pr(2, 'both')], { base: heads.newer });
   assert.match(out.text, /conflict: #2 with develop, #1 in/);
+
+  // Not the renaming PR, not a PR stacked on the culprit; and the culprit even where develop hits the same file.
+  out = await run([pr(1, 'renameOnly'), pr(2, 'old')], { base: heads.newer });
+  assert.match(out.text, /conflict: #2 with develop in/);
+  out = await run([pr(1, 'edit'), pr(2, 'twice')], { base: heads.newer });
+  assert.match(out.text, /conflict: #2 with develop, #1 in/);
+  out = await run([pr(1, 'edit'), pr(2, 'onEdit', 'edit'), pr(3, 'editToo')]);
+  assert.match(out.text, /conflict: #3 with #1 in/);
 
   out = await run([pr(1, 'one'), pr(2, 'two'), pr(3, 'onTwo', 'two')]);
   assert.match(out.text, /#3 left out: it is stacked on #2/);
