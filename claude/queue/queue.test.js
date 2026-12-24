@@ -348,7 +348,10 @@ async function main() {
   const differs = makeState('ValorantApp', s => { s.logs.replay = replayLog({ verdict: 'DIFFERENT: about 1 posts changed.' }); });
   const silent = await merge('ValorantApp#12', depsFor(differs));
   assert.match(silent.reason, /Check before release/, 'replay DIFFERENT without a release note');
-  differs.pr.body = `${differs.pr.body || ''}\n\n## Check before release\nThe recap wording.`;
+  const note = differs.pr.body;
+  differs.pr.body = `${note}\n\n## Check before release\n\n## Other`;
+  assert.match((await merge('ValorantApp#12', depsFor(differs))).reason, /Check before release/, 'bare heading');
+  differs.pr.body = `${note}\n\n## Check before release\nThe recap wording.`;
   const merged = await merge('ValorantApp#12', depsFor(differs));
   assert.strictEqual(merged.result, 'merged', `replay DIFFERENT: ${merged.reason}`);
 

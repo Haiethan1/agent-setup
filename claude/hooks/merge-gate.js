@@ -228,7 +228,7 @@ function walk(command, state = {}, events = []) {
         if (create >= 0) state.switched = { where, branch: a[create + 1] };
         else if (track && rest.length === 1) state.switched = { where, branch: rest[0].replace(/^[^/]*\//, '') };
         else if (rest.length === 1 && !a.includes('--'))
-          state.switched = { where, branch: rest[0], unsure: sub === 'checkout' && rest[0] !== 'main' };
+          state.switched = { where, branch: rest[0], unsure: sub === 'checkout' && !release(rest[0]) };
       } else if (sub === 'branch' && /^-[mM]$/.test(a[0]) && a.length === 2) {
         state.switched = { where, branch: a[1] };
       }

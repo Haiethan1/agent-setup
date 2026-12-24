@@ -190,7 +190,7 @@ function checkResults(run, repo, jobs, body, config) {
   const verdicts = log('replay').filter(l => /^(IDENTICAL|DIFFERENT|SKIPPED)\b/.test(l));
   if (verdicts.length !== 1 || !/^(IDENTICAL|DIFFERENT):/.test(verdicts[0])) refuse(`the replay was skipped or cannot be read (${verdicts.join('; ') || 'no result'})`);
   // The release PR is built from these sections, so a visible change cannot reach the owner unannounced.
-  if (verdicts[0].startsWith('DIFFERENT:') && !/^## Check before release\b/m.test(body || ''))
+  if (verdicts[0].startsWith('DIFFERENT:') && !/^## Check before release[ \t]*\r?\n\s*[^\s#<]/m.test(body || ''))
     refuse('the replay is DIFFERENT and the PR has no "## Check before release" section');
 }
 
