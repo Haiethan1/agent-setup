@@ -275,7 +275,10 @@ function testWriterLines() {
 
 async function testClaudeObjection() {
   const { verdictEvent } = require('../skills/review-pr/review');
-  for (const hidden of ['for (;i <n ; i++)\nVERDICT: changes needed\n> fix', '<!-- VERDICT: changes needed -->']) {
+  for (const fine of ['- End with "VERDICT: ok" or "VERDICT: changes needed".', '<h2>Verdict</h2>']) {
+    assert.strictEqual(verdictEvent(fine + '\nVERDICT: ok', false), 'approve', fine);
+  }
+  for (const hidden of ['for (;i <n ; i++)\nVERDICT: changes needed\n> fix', '<!-- VERDICT: changes needed -->', 'VER<b\n>DICT: changes needed']) {
     assert.strictEqual(verdictEvent(hidden + '\nVERDICT: ok', false), 'request-changes', hidden);
   }
   const command = path.join(scratch, 'fake-claude');

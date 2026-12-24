@@ -3,10 +3,12 @@
 
 const fs = require('fs');
 const path = require('path');
+const net = require('net');
 const { spawn, spawnSync } = require('child_process');
 
 const ALLOWED_ENV_KEYS = ['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'TMPDIR'];
 const QUOTA_TIMEOUT_MS = 20000;
+const MAX_CHECK_OUTPUT = 1024 * 1024;
 const USAGE = 'usage: codex-run.js <read|write> "<prompt>" | codex-run.js quota [--json]';
 
 function getHome() {
@@ -104,7 +106,70 @@ function parseWindow(name, win) {
   };
 }
 
-function quota() {
+// The pipe closes even on SIGKILL. Keep it in the watchdog alone, never in Codex or its tools.
+const WATCH_GROUP = `
+  open(my $life, "<&=3") or die "missing lifetime pipe";
+  my $group = getpgrp();
+  defined(my $watch = fork()) or die "cannot fork watchdog";
+  if (!$watch) {
+    close STDIN; close STDOUT; close STDERR;
+    $SIG{TERM} = 'IGNORE';
+    $SIG{ALRM} = sub { close $life };
+    alarm shift;
+    sysread($life, my $byte, 1);
+    kill 'TERM', -$group;
+    select undef, undef, undef, 0.5;
+    kill 'KILL', -$group;
+    exit;
+  }
+  close $life;
+  shift;
+  exec @ARGV or die "cannot start codex";
+`;
+
+function killGroup(child, signal = 'SIGKILL') {
+  if (child.pid) try { process.kill(-child.pid, signal); } catch {}
+}
+
+function watchedSpawn(command, args, options, seconds, signal) {
+  signal.throwIfAborted();
+  const child = spawn('/usr/bin/perl', ['-e', WATCH_GROUP, String(Math.ceil(seconds) + 6), command, ...args], {
+    ...options, detached: true, stdio: [...options.stdio, 'pipe'],
+  });
+  child.stdio[3].on('error', () => {});
+  const stop = () => {
+    killGroup(child, 'SIGTERM');
+    const timer = setTimeout(() => killGroup(child), 500);
+    child.once('close', () => clearTimeout(timer));
+  };
+  signal.addEventListener('abort', stop, { once: true });
+  child.once('exit', () => killGroup(child));
+  child.once('close', () => {
+    signal.removeEventListener('abort', stop);
+    child.stdio[3].destroy();
+  });
+  return child;
+}
+
+function checkCodex(command, args, options, signal) {
+  if (!signal) return spawnSync(command, args, { ...options, encoding: 'utf8', timeout: 60000 });
+  return new Promise(resolve => {
+    const child = watchedSpawn(command, args, { ...options, stdio: ['ignore', 'pipe', 'ignore'] }, 60, signal);
+    let stdout = '';
+    const timer = setTimeout(() => killGroup(child), 60000);
+    child.stdout.setEncoding('utf8').on('data', chunk => {
+      stdout += chunk;
+      if (stdout.length > MAX_CHECK_OUTPUT) killGroup(child);
+    });
+    child.on('error', () => {});
+    child.on('close', status => {
+      clearTimeout(timer);
+      resolve({ status, stdout });
+    });
+  });
+}
+
+function quota({ signal, cwd } = {}) {
   return new Promise((resolve, reject) => {
     const home = getHome();
     if (!home) {
@@ -115,12 +180,15 @@ function quota() {
     const cleanEnv = buildCleanEnv();
     let settled = false;
     let buf = '';
+    let outputBytes = 0;
     let child;
     let timer;
 
     const cleanup = () => {
       if (timer) clearTimeout(timer);
-      if (child && !child.killed) {
+      if (child && signal) {
+        killGroup(child);
+      } else if (child && !child.killed) {
         try { child.stdin.end(); } catch {}
         try { child.kill('SIGTERM'); } catch {}
         const killTimer = setTimeout(() => {
@@ -139,10 +207,9 @@ function quota() {
     };
 
     try {
-      child = spawn(codexBin, ['app-server'], {
-        env: cleanEnv,
-        stdio: ['pipe', 'pipe', 'ignore'],
-      });
+      const options = { cwd, env: cleanEnv, stdio: ['pipe', 'pipe', 'ignore'] };
+      const args = cwd ? ['app-server', '--disable', 'plugins', '--disable', 'apps'] : ['app-server'];
+      child = signal ? watchedSpawn(codexBin, args, options, 20, signal) : spawn(codexBin, args, options);
     } catch (err) {
       done(err);
       return;
@@ -164,6 +231,7 @@ function quota() {
       } catch {
         return;
       }
+      if (!msg || typeof msg !== 'object') return;
       if (msg.id === 0) {
         if (msg.error) {
           done(new Error(`initialize failed: ${msg.error.message || 'unknown error'}`));
@@ -200,9 +268,15 @@ function quota() {
 
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
+      if (settled) return;
+      outputBytes += Buffer.byteLength(chunk);
+      if (outputBytes > MAX_CHECK_OUTPUT) {
+        done(new Error('codex app-server output exceeds 1 MiB'));
+        return;
+      }
       buf += chunk;
       let nl;
-      while ((nl = buf.indexOf('\n')) !== -1) {
+      while (!settled && (nl = buf.indexOf('\n')) !== -1) {
         const line = buf.slice(0, nl);
         buf = buf.slice(nl + 1);
         handleLine(line);
@@ -210,7 +284,7 @@ function quota() {
     });
 
     child.on('close', (code) => {
-      if (buf.trim()) handleLine(buf);
+      if (!settled && buf.trim()) handleLine(buf);
       if (!settled) {
         done(new Error(`codex app-server exited before replying (code ${code})`));
       }
@@ -280,13 +354,9 @@ function readWorktreeAgentsMd(worktree) {
   }
 }
 
-function runCodexExec({ codexBin, cleanEnv, cwd, timeoutSec, mode, projectsArg, mcpFlags, model, effort, prompt }) {
+function runCodexExec({ codexBin, cleanEnv, cwd, timeoutSec, mode, projectsArg, mcpFlags, model, effort, prompt, signal }) {
   return new Promise((resolve) => {
     const argv = [
-      '-e',
-      'alarm shift; exec @ARGV',
-      String(Math.ceil(timeoutSec) + 10), // later than our own timer, which lets Codex clean up
-      codexBin,
       'exec',
       '-p',
       `worker-${mode}`,
@@ -311,12 +381,10 @@ function runCodexExec({ codexBin, cleanEnv, cwd, timeoutSec, mode, projectsArg, 
 
     let child;
     try {
-      child = spawn('perl', argv, {
-        cwd,
-        env: cleanEnv,
-        detached: true,
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
+      const options = { cwd, env: cleanEnv, detached: true, stdio: ['pipe', 'pipe', 'pipe'] };
+      child = signal
+        ? watchedSpawn(codexBin, argv, options, timeoutSec, signal)
+        : spawn('/usr/bin/perl', ['-e', 'alarm shift; exec @ARGV', String(Math.ceil(timeoutSec) + 10), codexBin, ...argv], options);
     } catch (err) {
       resolve({
         exitCode: 1,
@@ -341,19 +409,12 @@ function runCodexExec({ codexBin, cleanEnv, cwd, timeoutSec, mode, projectsArg, 
     const errorEvents = [];
     const stderrLines = [];
 
-    const killGroup = (sig) => {
-      if (!child.pid) return;
-      try {
-        process.kill(-child.pid, sig);
-      } catch {}
-    };
-
     // Codex runs each command in its own process group, which only Codex can stop: ask it first.
     // shortcut: a wrapper killed outright leaves only the perl alarm, which can orphan a running command.
     let graceTimer;
     const stop = () => {
-      killGroup('SIGTERM');
-      graceTimer ??= setTimeout(() => killGroup('SIGKILL'), 5000);
+      killGroup(child, 'SIGTERM');
+      graceTimer ??= setTimeout(() => killGroup(child), 5000);
     };
 
     const timeoutTimer = setTimeout(() => {
@@ -434,7 +495,7 @@ function runCodexExec({ codexBin, cleanEnv, cwd, timeoutSec, mode, projectsArg, 
       finished = true;
       clearTimeout(timeoutTimer);
       clearTimeout(graceTimer);
-      killGroup('SIGKILL'); // whatever is left in Codex's own group
+      killGroup(child); // whatever is left in Codex's own group
       if (signalled) process.exit(signalled);
       detachSignals();
       if (outBuf.trim()) processLine(outBuf);
@@ -464,7 +525,82 @@ function runCodexExec({ codexBin, cleanEnv, cwd, timeoutSec, mode, projectsArg, 
   });
 }
 
+const globChars = /[*?\[\]]/;
+
+function canonicalPath(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    const parent = path.dirname(p);
+    return parent === p ? p : path.join(canonicalPath(parent), path.basename(p));
+  }
+}
+
+function within(child, parent) {
+  return child === parent || child.startsWith(path.join(parent, path.sep));
+}
+
+function filesystemOverride(mode, deny, readOnly, home, top) {
+  if (!deny.length && !readOnly.length) return [];
+  const profile = `worker-${mode}`;
+  const file = path.resolve(__dirname, '../../../../codex', `${profile}.config.toml`);
+  const key = `permissions.${profile}.filesystem`;
+  const absolute = new Map(), workspace = new Map();
+  let section;
+  for (const raw of fs.readFileSync(file, 'utf8').split('\n')) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line.startsWith('[')) {
+      section = line === `[${key}]` ? absolute : line === `[${key}.":workspace_roots"]` ? workspace : undefined;
+    } else if (section) {
+      const rule = line.match(/^("(?:[^"\\]|\\.)*")\s*=\s*"(read|write|deny)"$/);
+      if (!rule) throw new Error('invalid worker filesystem profile');
+      section.set(JSON.parse(rule[1]), rule[2]);
+    }
+  }
+  if (absolute.get('~/.codex/auth.json') !== 'deny' || workspace.get('**/.env*') !== 'deny') {
+    throw new Error('incomplete worker filesystem profile');
+  }
+  for (const p of deny) {
+    // Codex treats these keys as deny globs. Literal escaping has not been verified.
+    if (globChars.test(p)) throw new Error(`cannot encode literal Codex deny path ${JSON.stringify(p)}`);
+    absolute.set(p, 'deny');
+  }
+  if (mode === 'write') {
+    // Claude can load project settings outside its sandbox. Cover new names on case-insensitive disks too.
+    const claude = '.[cC][lL][aA][uU][dD][eE]';
+    workspace.set(claude, 'deny');
+    workspace.set(`${claude}/**`, 'deny');
+  }
+  const denied = [...absolute].filter(([, access]) => access === 'deny').flatMap(([p]) => {
+    const expanded = p.startsWith('~/') ? path.join(home, p.slice(2)) : path.resolve(p);
+    return [expanded, canonicalPath(expanded)];
+  });
+  const roots = [top, canonicalPath(top)];
+  for (const p of readOnly) {
+    if (absolute.has(p)) continue;
+    const candidates = [path.resolve(p), canonicalPath(path.resolve(p))];
+    if (candidates.some(candidate => denied.some(d => within(candidate, d)))) continue;
+    const workspaceDenied = candidates.some(candidate => roots.some(root => {
+      if (!within(candidate, root)) return false;
+      const parts = path.relative(root, candidate).split(path.sep);
+      return parts.some(part => part.startsWith('.env')) || (mode === 'write' && parts[0].toLowerCase() === '.claude');
+    }));
+    if (workspaceDenied) continue;
+    if (globChars.test(p)) {
+      // The read-only profile grants no write roots. A workspace profile may grant writes here.
+      if (mode === 'read') continue;
+      throw new Error(`cannot encode literal Codex read path ${JSON.stringify(p)}`);
+    }
+    absolute.set(p, 'read');
+  }
+  const entries = rules => [...rules].map(([p, access]) => `${JSON.stringify(p)}=${JSON.stringify(access)}`).join(',');
+  // CLI overrides split keys at dots, including dots inside quotes. Replace the table in one value.
+  return ['-c', `${key}={${entries(absolute)},":workspace_roots"={${entries(workspace)}}}`];
+}
+
 async function run(mode, brief, opts = {}) {
+  const { signal, checkWorktree, deny = [], readOnly = [], beforeExec } = opts;
   const cwd = opts.cwd || process.cwd();
   if ((mode !== 'read' && mode !== 'write') || typeof brief !== 'string' || !brief.trim()) {
     return { exitCode: 2, error: USAGE };
@@ -483,7 +619,7 @@ async function run(mode, brief, opts = {}) {
   const cleanEnv = buildCleanEnv();
 
   // 1. Resolve worktree and main repo; verify config.toml and sandbox isolation.
-  const repo = resolveWorktree(cwd);
+  const repo = opts.repo || resolveWorktree(cwd);
   if (!repo) {
     return { exitCode: 2, error: 'not inside a git worktree' };
   }
@@ -495,29 +631,32 @@ async function run(mode, brief, opts = {}) {
   // Everything Codex does starts at the top: the profiles' ".env" rule only covers what is below its folder.
   const top = repo.worktree;
 
-  const sandboxCheck = spawnSync(
-    codexBin,
-    [
-      'sandbox',
-      '-p',
-      `worker-${mode}`,
-      '--',
-      '/bin/sh',
-      '-c',
-      'test -r . && ! test -r "$HOME/.codex/auth.json"',
-    ],
-    { cwd: top, env: cleanEnv, encoding: 'utf8', timeout: 60000 }
-  );
+  const projectsArg = buildProjectsArg(repo.worktree, repo.mainRepo);
+  const features = ['--disable', 'plugins', '--disable', 'apps', '-c', projectsArg];
+  let permissions;
+  try {
+    permissions = filesystemOverride(mode, deny, readOnly, home, top);
+  } catch (err) {
+    return { exitCode: 5, error: `refused: ${err.message}` };
+  }
+  const check = (args, cwd) => {
+    signal?.throwIfAborted();
+    checkWorktree?.();
+    return checkCodex(codexBin, args, { cwd, env: cleanEnv }, signal);
+  };
+  const sandboxCheck = await check([
+    'sandbox', '-p', `worker-${mode}`, ...features, ...permissions, '--', '/bin/sh', '-c',
+    'test -r . && ! test -r "$HOME/.codex/auth.json"',
+  ], top);
   if (sandboxCheck.error || sandboxCheck.status !== 0) {
     return { exitCode: 5, error: `refused: sandbox check failed for profile worker-${mode}` };
   }
 
   // 2. Disable enabled MCP servers and verify none remain enabled.
-  const projectsArg = buildProjectsArg(repo.worktree, repo.mainRepo);
-  const mcpBaseArgs = ['mcp', 'list', '--json', '--disable', 'plugins', '--disable', 'apps', '-c', projectsArg];
+  const mcpBaseArgs = ['mcp', 'list', '--json', ...features];
   const warnings = [];
 
-  const firstMcp = spawnSync(codexBin, mcpBaseArgs, { cwd: top, env: cleanEnv, encoding: 'utf8', timeout: 60000 });
+  const firstMcp = await check(mcpBaseArgs, top);
   if (firstMcp.error || firstMcp.status !== 0) {
     return { exitCode: 5, error: 'refused: could not list MCP servers' };
   }
@@ -531,14 +670,10 @@ async function run(mode, brief, opts = {}) {
   if (toDisable.length > 0) {
     warnings.push(`disabling MCP servers: ${toDisable.join(', ')}`);
     for (const name of toDisable) {
+      if (!/^[a-zA-Z0-9_-]+$/.test(name)) return { exitCode: 5, error: 'refused: invalid MCP server name' };
       mcpFlags.push('-c', `mcp_servers.${name}.enabled=false`);
     }
-    const secondMcp = spawnSync(codexBin, [...mcpBaseArgs, ...mcpFlags], {
-      cwd: top,
-      env: cleanEnv,
-      encoding: 'utf8',
-      timeout: 60000,
-    });
+    const secondMcp = await check([...mcpBaseArgs, ...mcpFlags], top);
     if (secondMcp.error || secondMcp.status !== 0) {
       return { exitCode: 5, error: 'refused: could not verify MCP servers are disabled' };
     }
@@ -557,7 +692,7 @@ async function run(mode, brief, opts = {}) {
 
   // 3. Quota check.
   try {
-    const q = await quota();
+    const q = await quota({ signal, cwd: opts.quotaCwd });
     for (const win of q.windows) {
       if (win.remaining < minQuota) {
         return {
@@ -568,6 +703,7 @@ async function run(mode, brief, opts = {}) {
       }
     }
   } catch (err) {
+    if (signal) return { exitCode: 4, error: 'refused: could not read Codex quota' };
     warnings.push(`warning: could not read quota (${err.message}); continuing`);
   }
 
@@ -575,6 +711,9 @@ async function run(mode, brief, opts = {}) {
   const agyRules = readAgentSetupRules();
   const prompt = `${agyRules}\n\nYou may run commands in this folder.\n\n${brief}`;
 
+  signal?.throwIfAborted();
+  checkWorktree?.();
+  beforeExec?.();
   const result = await runCodexExec({
     codexBin,
     cleanEnv,
@@ -582,10 +721,11 @@ async function run(mode, brief, opts = {}) {
     timeoutSec,
     mode,
     projectsArg,
-    mcpFlags,
+    mcpFlags: [...permissions, ...mcpFlags],
     model,
     effort,
     prompt,
+    signal,
   });
 
   if (result.exitCode === 0 && result.commands.length === 0) {
@@ -600,19 +740,52 @@ function formatQuotaLine(win) {
   return `${win.label}\t${win.remaining}%\tresets ${reset}`;
 }
 
+async function queueRequest(socket, mode, prompt) {
+  const request = JSON.stringify({ mode, prompt });
+  if (Buffer.byteLength(request) > 200 * 1024) return { exitCode: 2, error: 'Codex request exceeds 200 KB' };
+  const until = Date.now() + 2000;
+  while (true) {
+    try {
+      return await new Promise((resolve, reject) => {
+        const client = net.createConnection(socket);
+        let reply = '';
+        client.on('connect', () => client.write(request + '\n'));
+        client.setEncoding('utf8').on('data', chunk => { reply += chunk; });
+        client.on('error', reject);
+        client.on('close', () => {
+          try { resolve(JSON.parse(reply)); }
+          catch { reject(new Error('helper closed without a reply')); }
+        });
+      });
+    } catch (err) {
+      if (!['ENOENT', 'ECONNREFUSED'].includes(err.code) || Date.now() >= until) {
+        return { exitCode: 1, error: `could not reach the Codex helper: ${err.message}` };
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
-  if (args.length === 1 && args[0] === 'quota' || (args.length === 2 && args[0] === 'quota' && args[1] === '--json')) {
-    const asJson = args[1] === '--json';
+  const worker = Boolean(process.env.QUEUE_WORKER);
+  const socket = process.env.QUEUE_CODEX;
+  if (worker && !socket) {
+    process.stderr.write('Codex is off for this repo\n');
+    process.exitCode = 6;
+    return;
+  }
+  if (args[0] === 'quota' && (args.length === 1 || (args.length === 2 && args[1] === '--json'))) {
     try {
-      const q = await quota();
-      if (asJson) {
-        process.stdout.write(`${JSON.stringify(q, null, 2)}\n`);
-      } else {
-        for (const win of q.windows) {
-          process.stdout.write(`${formatQuotaLine(win)}\n`);
-        }
+      const result = worker ? await queueRequest(socket, 'quota', '') : { exitCode: 0, quota: await quota() };
+      if (result.exitCode !== 0) {
+        process.stderr.write(`${result.error}\n`);
+        process.exitCode = result.exitCode;
+        return;
       }
+      const q = result.quota;
+      if (args[1] === '--json') process.stdout.write(`${JSON.stringify(q, null, 2)}\n`);
+      else for (const win of q.windows) process.stdout.write(`${formatQuotaLine(win)}\n`);
       process.exitCode = 0;
     } catch (err) {
       process.stderr.write(`error: could not read quota: ${err.message}\n`);
@@ -628,24 +801,28 @@ async function main() {
   }
 
   const [mode, rawBrief] = args;
-  const cwd = process.cwd();
-  const repo = resolveWorktree(cwd);
-  if (!repo) {
-    process.stderr.write('error: not inside a git worktree\n');
-    process.exitCode = 2;
-    return;
-  }
+  let res;
+  if (worker) {
+    res = await queueRequest(socket, mode, rawBrief);
+  } else {
+    const cwd = process.cwd();
+    const repo = resolveWorktree(cwd);
+    if (!repo) {
+      process.stderr.write('error: not inside a git worktree\n');
+      process.exitCode = 2;
+      return;
+    }
 
-  // CLI reads worktree AGENTS.md (refusing symlinks outside the worktree).
-  const wtAgents = readWorktreeAgentsMd(repo.worktree);
-  if (!wtAgents.ok) {
-    process.stderr.write(`${wtAgents.error}\n`);
-    process.exitCode = 5;
-    return;
-  }
+    const wtAgents = readWorktreeAgentsMd(repo.worktree);
+    if (!wtAgents.ok) {
+      process.stderr.write(`${wtAgents.error}\n`);
+      process.exitCode = 5;
+      return;
+    }
 
-  const brief = wtAgents.content !== null ? `${wtAgents.content}\n\n${rawBrief}` : rawBrief;
-  const res = await run(mode, brief, { cwd });
+    const brief = wtAgents.content !== null ? `${wtAgents.content}\n\n${rawBrief}` : rawBrief;
+    res = await run(mode, brief, { cwd });
+  }
 
   if (Array.isArray(res.warnings)) {
     for (const w of res.warnings) process.stderr.write(`${w}\n`);

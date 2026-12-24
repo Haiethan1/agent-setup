@@ -109,7 +109,10 @@ const strippedLines = text => withoutControls(text.normalize('NFKC'))
 // An instruction echo can never supply the final, literal approval line.
 const verdictInstruction = /^(?:please )?(?:(?:end|finish|reply|respond) with|output|write|use|say|return) (?:(?:one|a|the final) line )?["']?verdict:\s*(?:ok|changes needed)["']?(?: or ["']?verdict:\s*(?:ok|changes needed)["']?)?\.?$/i;
 // The raw lines too: stripping "tags" must never remove a verdict.
-const requestsChanges = review => [...strippedLines(review), ...linesOf(review.normalize('NFKC').replace(/[*_`~\\]/g, '')).map(l => l.trim())].some(line => {
+const requestsChanges = review => [...strippedLines(review), // Raw and across-line stripping only ever look for an objection, so a normal ok is not misread.
+  ...[...linesOf(review.normalize('NFKC').replace(/[*_`~\\]/g, '')),
+    ...linesOf(review.normalize('NFKC').replace(/<\/?[a-z][^>]*>|[*_`~\\]/gi, ''))]
+    .map(l => l.replace(/^\s*(?:(?:[>#+-]+|\d+[.)])\s+)*/, '').trim()).filter(l => /verdict.*(changes|needs)/i.test(l))].some(line => {
   if (line === VERDICT_RULE || verdictInstruction.test(line)) return false;
   const suffix = line.match(/\bverdict\b(.*)/i)?.[1].trim();
   return suffix && suffix !== '.' ? !/^(?:[:–—-]\s*)?ok$/i.test(suffix)
