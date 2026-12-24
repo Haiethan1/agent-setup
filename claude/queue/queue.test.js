@@ -534,10 +534,10 @@ async function main() {
           forged: can(() => fs.writeFileSync(${JSON.stringify(path.join(reviews, 'forged.json'))}, 'x')),
           own: can(() => fs.writeFileSync(path.join(h, 'own'), 'x')),
           home: h, cwd: process.cwd(), gemini: fs.readdirSync(path.join(h, '.gemini')).sort(),
-          token: 'GH_TOKEN' in process.env, server: process.argv.includes('--no-server') }) }));`);
+          token: 'GH_TOKEN' in process.env, server: process.argv.includes('--no-server'), repo: fs.existsSync('.git/HEAD') }) }));`);
       process.env.GH_TOKEN = 'x';
       const saw = JSON.parse(await run().finally(() => { delete process.env.GH_TOKEN; }));
-      assert.deepStrictEqual([saw.forged, saw.own, saw.token, saw.server], [false, true, false, true]);
+      assert.deepStrictEqual([saw.forged, saw.own, saw.token, saw.server, saw.repo], [false, true, false, true, true]);
       assert.ok(saw.home.startsWith(reviews) && saw.cwd.startsWith(saw.home), saw.home);
       assert.deepStrictEqual(saw.gemini, ['antigravity-cli', 'antigravity-unified-session']);
       assert.strictEqual(fs.existsSync(saw.home), false);
