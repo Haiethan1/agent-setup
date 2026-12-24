@@ -12,6 +12,6 @@ if (!skip && /\.(cs|py|js|ts|jsx|tsx|sh|ps1|sql|go|rs|service|timer)$/i.test(fil
   if (!fs.existsSync(mark)) {
     fs.writeFileSync(mark, '');
     console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
-      permissionDecisionReason: 'New code file. Either delegate the draft to agy (antigravity skill), or tell the user "agy: none, <reason>" and retry this write; the retry will pass.' } }));
+      permissionDecisionReason: 'New code file. Either delegate the draft to agy (antigravity skill), or tell the user "workers: none, <reason>" and retry this write; the retry will pass.' } }));
   }
 }

@@ -1,6 +1,6 @@
 # agent-setup
 
-One copy of the user-level Claude Code and Antigravity setup, for every machine.
+One copy of the user-level Claude Code, Antigravity and Codex setup, for every machine.
 
     bash install.sh
 
@@ -9,8 +9,9 @@ One copy of the user-level Claude Code and Antigravity setup, for every machine.
 - Gemini runs started by the `antigravity` scripts get the limited GitHub login, so they need the [one-time setup](docs/queue.md#one-time-setup) on every machine, queue or not.
 - Shared skills live in `~/.agents/skills` (not in this repo). Antigravity reads them there; the installer links them into Claude.
 - `herdr/mods/agent-board/`: the herdr popup mod (agents and usage limits). The installer links it into `~/.config/herdr-app/mods/` (macOS only). See [its README](herdr/mods/agent-board/README.md).
+- `claude/skills/codex`: Claude's way to hand work and second reviews to OpenAI Codex, sandboxed (`codex-run.js`). `codex/`: the two permission profiles it runs under; the installer links them into `~/.codex` (macOS, if Codex is set up). rtk for Codex is set up by hand: `rtk init -g --codex`, then copy `~/.codex/RTK.md` over its `@` line in `~/.codex/AGENTS.md` (Codex does not expand it), and trust the hook in `/hooks`. Don't add the `sandbox_mode` block rtk suggests: it switches the profiles off.
 - `knowledge/`: lessons that cross repos, one per file, indexed in [knowledge/README.md](knowledge/README.md). `ship-issue` reads the index; agents propose entries by PR and the owner merges.
-- `agy/AGENTS.md` holds the worker rules Antigravity follows everywhere; the installer includes it from `~/.gemini/config/AGENTS.md`. Of `claude/skills`, only `pr-reply` and `shape-repo` are linked for Antigravity; `ship-issue`, `review-pr` and `handoff` need Claude tools.
+- `agy/AGENTS.md` holds the worker rules Antigravity follows everywhere (the Codex wrapper puts them in front of each brief); the installer includes it from `~/.gemini/config/AGENTS.md`. Of `claude/skills`, only `pr-reply` and `shape-repo` are linked for Antigravity; `ship-issue`, `review-pr` and `handoff` need Claude tools.
 - Machine-specific lines (OS, shell) stay in `~/.claude/CLAUDE.md` and `~/.gemini/config/AGENTS.md`, written once by the installer.
 - Not here: `settings.json`, memory, credentials. Hooks only run once `settings.json` lists them: add the entries from [claude/settings.hooks.json](claude/settings.hooks.json) to `~/.claude/settings.json` (if it already has a `hooks` block, add them to its `PreToolUse` list and keep what is there). The installer warns when it is missing.
 
