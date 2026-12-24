@@ -784,6 +784,10 @@ async function main() {
     const snapshot = put(home, '.claude/shell-snapshots/snapshot-zsh-old.sh');
     readable.push(snapshot);
     unwritable.push(snapshot, path.join(path.dirname(snapshot), 'snapshot-zsh-new.sh'));
+    // Claude runs the hook scripts here ahead of a session's commands: same rule, also for a new session's folder.
+    const sessionEnv = put(home, '.claude/session-env/s/sessionstart-hook-0.sh');
+    readable.push(sessionEnv);
+    unwritable.push(sessionEnv, path.join(path.dirname(sessionEnv), 'setup-hook-1.sh'));
 
     // A folder on your PATH, one not there yet, and what a link in one points at.
     const tools = path.join(dir, 'tools');
@@ -801,10 +805,12 @@ async function main() {
     // touch on an existing file only moves its time if the rule is missing.
     for (const f of ['/opt/homebrew/bin/gh', '/opt/homebrew/bin/node']) if (fs.existsSync(f)) assert.ok(!can('touch', f), `writable: ${f}`);
 
+    assert.ok(!can('mkdir', path.join(home, '.claude/session-env/new')), 'a session-env folder can be created');
+
     const deny = w.workerSettings(w.guarded({ home, repos }), repos).permissions.deny;
     for (const f of unread.slice(0, 3)) assert.ok(deny.includes(`Read(/${f})`), f);
     for (const d of ['private', 'private-wt']) assert.ok(deny.includes(`Read(/${path.join(repos, d)}/**)`), d);
-    for (const d of ['.agents/skills', '.claude/shell-snapshots', '.local/share/claude', '.local/share/herdr-core']) assert.ok(deny.includes(`Edit(/${path.join(home, d)}/**)`), d);
+    for (const d of ['.agents/skills', '.claude/shell-snapshots', '.claude/session-env', '.local/share/claude', '.local/share/herdr-core']) assert.ok(deny.includes(`Edit(/${path.join(home, d)}/**)`), d);
     assert.ok(deny.includes(`Edit(/${path.join(elsewhere, 'skill')}/**)`));
     for (const f of [path.join(elsewhere, 'bin/tool'), path.join(home, '.config/agy-otel.env')]) assert.ok(deny.includes(`Edit(/${f})`), f);
   });
