@@ -48,6 +48,8 @@ const cases = {
   ],
   main: [
     'git push origin main',
+    'git push origin master',
+    'git push origin HEAD:refs/heads/master',
     'time git push origin main',
     'git -C ../app push origin main',
     'git push --force-with-lease origin main',

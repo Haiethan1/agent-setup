@@ -155,6 +155,7 @@ async function checkReviews({ repo, number, config }, { head, closes }, dir, fai
   const check = who => {
     const review = now[who];
     if (!review) refuse(`no ${who} review of head ${head.slice(0, 7)}: ${failed[who] || 'none is recorded'}`);
+    if (!review.ok && asksOwner(review.text)) refuse(`the ${who} review of head ${head.slice(0, 7)} marks this the owner's merge (MERGE: owner); read it in ${file}`);
     if (!review.ok) refuse(`the ${who} review of head ${head.slice(0, 7)} does not say "VERDICT: ok"; read it in ${file}`);
     if (!claudeMay(review)) refuse(`the ${who} review does not say "MERGE: claude"; read it in ${file}`);
   };
@@ -172,7 +173,8 @@ async function checkReviews({ repo, number, config }, { head, closes }, dir, fai
 }
 
 // The guard and the replay pass CI whatever they find, so their logs are read.
-function checkResults(run, repo, jobs) {
+// A DIFFERENT replay may merge: the reviews judge it, and the owner checks it before releasing.
+function checkResults(run, repo, jobs, body) {
   const log = name => {
     const text = run('api', `repos/${repo}/actions/jobs/${jobs.get(name)}/logs`, '--allow-escape-sequences');
     const lines = text.split(/\r?\n/).map(l => l.replace(/^\s*\d{4}-\d\d-\d\dT[\d:.]+Z /, ''));
@@ -184,11 +186,14 @@ function checkResults(run, repo, jobs) {
   if (!guard.includes('No removed assertions, new [Ignore]s, deleted tests or re-approved snapshots.') || guard.some(l => /finding\(s\)/.test(l)))
     refuse('the test-weakening guard has findings, or its result cannot be read');
   const verdicts = log('replay').filter(l => /^(IDENTICAL|DIFFERENT|SKIPPED)\b/.test(l));
-  if (verdicts.length !== 1 || !verdicts[0].startsWith('IDENTICAL:')) refuse(`the replay is not IDENTICAL (${verdicts.join('; ') || 'no result'})`);
+  if (verdicts.length !== 1 || !/^(IDENTICAL|DIFFERENT):/.test(verdicts[0])) refuse(`the replay was skipped or cannot be read (${verdicts.join('; ') || 'no result'})`);
+  // The release PR is built from these sections, so a visible change cannot reach the owner unannounced.
+  if (verdicts[0].startsWith('DIFFERENT:') && !/^## Check before release\b/m.test(body || ''))
+    refuse('the replay is DIFFERENT and the PR has no "## Check before release" section');
 }
 
 // The newest pull_request run of every workflow on this commit must be green, with every expected job.
-function checkCi(run, repo, { number, created_at }, head, config) {
+function checkCi(run, repo, { number, created_at, body }, head, config) {
   // Runs belong to a commit, not a PR, so another PR at this head could lend this one its green run.
   const others = pages(run, `repos/${repo}/commits/${head}/pulls?per_page=100`).flat()
     .filter(p => p.number !== number && p.state === 'open' && p.head.sha === head);
@@ -211,7 +216,7 @@ function checkCi(run, repo, { number, created_at }, head, config) {
   }
   const missing = config.jobs.filter(name => !jobs.has(name));
   if (missing.length) refuse(`CI has no successful run of: ${missing.join(', ')}`);
-  if (config.results) checkResults(run, repo, jobs);
+  if (config.results) checkResults(run, repo, jobs, body);
 }
 
 const readPr = (run, repo, number) => api(run, `repos/${repo}/pulls/${number}`);

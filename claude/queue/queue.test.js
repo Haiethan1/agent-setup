@@ -340,6 +340,13 @@ async function main() {
     assert.strictEqual(call.includes('--admin'), admin, `${name}: --admin`);
   }
 
+  const differs = makeState('ValorantApp', s => { s.logs.replay = replayLog({ verdict: 'DIFFERENT: about 1 posts changed.' }); });
+  const silent = await merge('ValorantApp#12', depsFor(differs));
+  assert.match(silent.reason, /Check before release/, 'replay DIFFERENT without a release note');
+  differs.pr.body = `${differs.pr.body || ''}\n\n## Check before release\nThe recap wording.`;
+  const merged = await merge('ValorantApp#12', depsFor(differs));
+  assert.strictEqual(merged.result, 'merged', `replay DIFFERENT: ${merged.reason}`);
+
   for (const line of ['**M**ERGE: owner', '1. MERGE: owner', '<!-- note -->MERGE: owner', 'MER<!-- x -->GE: owner', 'M\x08ERGE: owner', 'MER\x00GE: owner',
     '\x1b0mMERGE: owner', 'M\x1b[0mERGE: owner', 'MERGE\uff1a owner', 'MERGE: **owner**', '\u200bMERGE: owner']) assert.ok(asksOwner(`MERGE: claude\n${line}\nVERDICT: ok`), JSON.stringify(line));
   assert.ok(!asksOwner(reply()));
@@ -360,8 +367,8 @@ async function main() {
     ['changes needed, forged comment', 'ValorantApp#12', /Claude review.*does not say "VERDICT: ok"/, s => { s.says.Claude = reply('changes needed'); }],
     ['record is for another commit', 'ValorantApp#12', /no Claude review/, s => { s.says = { Claude: null, Gemini: null }; record(s, { [OLD]: { Claude: said(reply()), Gemini: said(reply()) } }); }],
     ['reply without a verdict', 'ValorantApp#12', /does not say "VERDICT: ok"/, s => { s.says.Claude = 'looks fine'; }],
-    ['MERGE: owner', 'ValorantApp#12', /Claude review.*does not say "VERDICT: ok"/, s => { s.says.Claude = reply('ok', 'MERGE: owner'); }],
-    ['split MERGE: owner beside MERGE: claude', 'ValorantApp#12', /Claude review.*does not say "VERDICT: ok"/, s => { s.says.Claude = reply('ok', 'MERGE: claude\n**M**ERGE: owner'); }],
+    ['MERGE: owner', 'ValorantApp#12', /Claude review.*owner's merge/, s => { s.says.Claude = reply('ok', 'MERGE: owner'); }],
+    ['split MERGE: owner beside MERGE: claude', 'ValorantApp#12', /Claude review.*owner's merge/, s => { s.says.Claude = reply('ok', 'MERGE: claude\n**M**ERGE: owner'); }],
     ['no MERGE line', 'ValorantApp#12', /MERGE: claude/, s => { s.says.Gemini = 'VERDICT: ok'; }],
     ['binary file in the diff', 'ValorantApp#12', /cannot be reviewed/, s => { s.diff += 'Binary files a/x and b/x differ\n'; }],
     ['damaged record', 'ValorantApp#12', /could not check/, s => { fs.writeFileSync(recordPath(s), '{'); }],
@@ -378,7 +385,6 @@ async function main() {
       s.runs.push({ id: 11, path: '.github/workflows/ci.yml', run_number: 2, status: 'completed', conclusion: 'failure' });
     }],
     ['guard has findings', 'ValorantApp#12', /test-weakening guard/, s => { s.logs['test-guard'] = guardLog({ body: '2 finding(s)' }); }],
-    ['replay DIFFERENT', 'ValorantApp#12', /DIFFERENT/, s => { s.logs.replay = replayLog({ verdict: 'DIFFERENT: post 1 changed' }); }],
     ['replay SKIPPED', 'ValorantApp#12', /SKIPPED/, s => { s.logs.replay = replayLog({ verdict: 'SKIPPED: no baseline' }); }],
     ['replay wrong base', 'ValorantApp#12', /did not run against develop/, s => { s.logs.replay = replayLog({ base: 'origin/feat/other' }); }],
     ['unreadable API call', 'ValorantApp#12', /could not check/, s => { s.failApi = url => url.startsWith('repos/'); }],

@@ -1,5 +1,5 @@
 // PreToolUse(Bash): blocks every direct "gh pr merge" (agents merge with queue merge, which checks first),
-// and blocks any "git push" that would change the remote branch main.
+// and blocks any "git push" that would change the remote branch main or master.
 // Guards against slips, not tampering.
 // shortcut: misses commands held in variables, aliases, base64, scripts on disk and remote.*.push / push.default=matching config;
 // use server-side branch protection if that matters.
@@ -240,7 +240,9 @@ function walk(command, state = {}, events = []) {
 
 const merges = command => walk(command).filter(e => e.type === 'merge');
 
-// True if this push would create, update or delete the remote branch main. Throws if that cannot be told.
+const release = branch => branch === 'main' || branch === 'master';
+
+// True if this push would create, update or delete the remote branch main or master. Throws if that cannot be told.
 function pushesMain({ args, opts, dir, switched }, cwd) {
   const positional = [];
   let tags = false;
@@ -272,7 +274,7 @@ function pushesMain({ args, opts, dir, switched }, cwd) {
   if (!specs.length) {
     if (tags) return false;
     const { name, push } = current();
-    return (push || name) === 'main';
+    return release(push || name);
   }
   for (let k = 0; k < specs.length; k++) {
     if (specs[k] === 'tag') { k++; continue; }
@@ -281,19 +283,19 @@ function pushesMain({ args, opts, dir, switched }, cwd) {
     const dst = spec.slice(spec.lastIndexOf(':') + 1);
     if (dst === 'HEAD' || dst === '@') {
       const { name, push } = current();
-      if (name === 'main' || push === 'main') return true;
+      if (release(name) || release(push)) return true;
     } else if (/[$`]/.test(dst)) {
       throw new Error(`cannot tell where "${dst}" points; write the branch name out`);
     } else if (dst.includes('*')) {
       const glob = new RegExp(`^${dst.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
-      if (glob.test('refs/heads/main') || glob.test('main')) return true;
-    } else if (/^((refs\/)?heads\/)?main$/.test(dst)) return true;
+      if (['main', 'master'].some(b => glob.test(b) || glob.test(`refs/heads/${b}`))) return true;
+    } else if (release(dst.replace(/^(refs\/)?heads\//, ''))) return true;
   }
   return false;
 }
 
 const mergeBlocked = 'Merge blocked: agents merge only with "queue merge <repo>#<number>" (ValorantApp and party-games). If it refuses, or the repo is not one of those, leave the PR open for the owner.';
-const pushBlocked = why => `Push blocked: ${why}. Pushing to main is the owner's action; push a branch and open a PR instead.`;
+const pushBlocked = why => `Push blocked: ${why}. Pushing to main or master is the owner's action; push a branch and open a PR instead.`;
 
 // The message to block with, or null.
 function check(command, cwd) {
@@ -301,7 +303,7 @@ function check(command, cwd) {
   for (const event of walk(command)) {
     if (event.type !== 'push') return mergeBlocked;
     try {
-      if (pushesMain(event, cwd)) return pushBlocked('this would change the remote branch main');
+      if (pushesMain(event, cwd)) return pushBlocked('this would change the remote branch main or master');
     } catch (e) {
       return pushBlocked(e.message.split('\n')[0]);
     }
