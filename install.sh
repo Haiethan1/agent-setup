@@ -72,6 +72,11 @@ EOF
   fi
 fi
 
+# Codex's permission profiles for worker runs, once Codex is set up.
+if [ "$(uname -s)" = Darwin ] && [ -d "$HOME/.codex" ]; then
+  for m in read write; do link "$repo/codex/worker-$m.config.toml" "$HOME/.codex/worker-$m.config.toml" "codex-worker-$m.config.toml"; done
+fi
+
 echo "OK"
 if [ -d "$backup" ]; then echo "Replaced files are in $backup"; fi
 

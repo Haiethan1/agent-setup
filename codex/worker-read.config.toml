@@ -1,0 +1,33 @@
+# Read by codex-run.js through "codex exec -p worker-read". Do not add sandbox_mode: it switches these rules off.
+approval_policy = "never"
+default_permissions = "worker-read"
+[permissions.worker-read]
+extends = ":read-only"
+[permissions.worker-read.filesystem]
+"~/.ssh" = "deny"
+"~/.aws" = "deny"
+"~/.netrc" = "deny"
+"~/.npmrc" = "deny"
+"~/.claude" = "deny"
+"~/.claude.json" = "deny"
+"~/.gemini" = "deny"
+"~/.codex/auth.json" = "deny"
+"~/.codex/config.toml" = "deny"
+"~/.config/gh" = "deny"
+"~/.config/gh-worker" = "deny"
+"~/.config/agy-otel.env" = "deny"
+"~/.config/herdr-app" = "deny"
+"~/.config/herdr-core" = "deny"
+"~/.local/state/herdr-core" = "deny"
+"~/.zsh_history" = "deny"
+"~/Library/Keychains" = "deny"
+[permissions.worker-read.filesystem.":workspace_roots"]
+".claude" = "read"
+".codex" = "read"
+"**/.env*" = "deny"
+[shell_environment_policy]
+ignore_default_excludes = false
+set = { GH_TOKEN = "none" }
+[features]
+plugins = false
+apps = false
