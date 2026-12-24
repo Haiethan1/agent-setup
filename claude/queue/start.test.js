@@ -790,6 +790,12 @@ async function main() {
     readable.push(sessionEnv);
     unwritable.push(sessionEnv, path.join(path.dirname(sessionEnv), 'setup-hook-1.sh'));
 
+    // Codex's settings and login, and what Claude's background daemon starts sessions from.
+    const codexLogin = put(home, '.codex/auth.json');
+    unread.push(codexLogin, put(home, '.claude/daemon/control.key'));
+    unwritable.push(codexLogin, put(home, '.codex/config.toml'), put(home, '.codex/hooks.json'), put(home, '.codex/AGENTS.md'),
+      put(home, '.claude/jobs/pins.json'), put(home, '.claude/daemon/roster.json'), put(home, '.claude/daemon.json'));
+
     // A folder on your PATH, one not there yet, and what a link in one points at.
     const tools = path.join(dir, 'tools');
     unwritable.push(put(elsewhere, 'linked-tool'), put(home, '.claude/rm-guard/s/gh'), path.join(dir, 'later-bin', 'gh'));
@@ -808,10 +814,31 @@ async function main() {
 
     assert.ok(!can('mkdir', path.join(home, '.claude/session-env/new')), 'a session-env folder can be created');
 
+    // Codex's server runs what a client asks: no connecting, though other sockets still work.
+    const net = require('net');
+    for (const [name, open] of [['.codex/app-server-control', false], ['other', true]]) {
+      // A socket path is limited to about 100 characters, so it is named from inside its folder.
+      const at = path.join(home, name);
+      fs.mkdirSync(at, { recursive: true });
+      const server = net.createServer(c => c.end()), cwd = process.cwd();
+      process.chdir(at);
+      await new Promise((ok, no) => server.on('error', no).listen('s', ok));
+      process.chdir(cwd);
+      const connect = command => new Promise(done => spawn(command[0], [...command.slice(1), process.execPath, '-e',
+        "require('net').connect('s').on('connect', () => process.exit(0)).on('error', () => process.exit(1))"], { cwd: at }).on('close', done));
+      assert.strictEqual(await connect(['/usr/bin/env']), 0, `no server: ${name}`);
+      assert.strictEqual(await connect(['/usr/bin/sandbox-exec', '-p', sb]) === 0, open, `socket: ${name}`);
+      server.close();
+    }
+    // The server's other folder is in /private/tmp: checked in the rules, so the real one is not touched.
+    const daemon = `"/private/tmp/codex-daemon-${process.getuid()}"`;
+    assert.ok(sb.split('\n').some(l => l.startsWith('(deny network-outbound') && l.includes(`(subpath ${daemon})`)), 'codex daemon socket');
+    assert.ok(sb.split('\n').some(l => l.startsWith('(deny file-write* (subpath') && l.includes(daemon)), 'codex daemon folder');
+
     const deny = w.workerSettings(w.guarded({ home, repos }), repos).permissions.deny;
-    for (const f of unread.slice(0, 3)) assert.ok(deny.includes(`Read(/${f})`), f);
+    for (const f of [...unread.slice(0, 3), codexLogin, path.join(home, '.claude/daemon/control.key')]) assert.ok(deny.includes(`Read(/${f})`), f);
     for (const d of ['private', 'private-wt']) assert.ok(deny.includes(`Read(/${path.join(repos, d)}/**)`), d);
-    for (const d of ['.agents/skills', '.claude/shell-snapshots', '.claude/session-env', '.local/share/claude', '.local/share/herdr-core']) assert.ok(deny.includes(`Edit(/${path.join(home, d)}/**)`), d);
+    for (const d of ['.agents/skills', '.claude/shell-snapshots', '.claude/session-env', '.local/share/claude', '.local/share/herdr-core', '.codex', '.claude/jobs', '.claude/daemon']) assert.ok(deny.includes(`Edit(/${path.join(home, d)}/**)`), d);
     assert.ok(deny.includes(`Edit(/${path.join(elsewhere, 'skill')}/**)`));
     for (const f of [path.join(elsewhere, 'bin/tool'), path.join(home, '.config/agy-otel.env')]) assert.ok(deny.includes(`Edit(/${f})`), f);
   });
