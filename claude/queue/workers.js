@@ -108,7 +108,7 @@ function guarded({ home = os.homedir(), root = ROOT, repos = reposDir() } = {}) 
     secretFiles: [notify.webhookFile(home), ...at('.claude/.credentials.json', '.claude/history.jsonl', '.zsh_history')],
     folders: [...links.folders, ...at('.agents/skills', '.local/share/claude', '.local/share/herdr-core'), ...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.claude/shell-snapshots', '.claude/skills', '.claude/agents', '.claude/commands', '.claude/plugins', '.local/bin', 'Library/LaunchAgents',
       // Your own agy runs what these name, outside any sandbox, so it could write queue merge's review record.
-      '.gemini/config', '.gemini/antigravity-cli/bin', '.gemini/antigravity-cli/builtin', '.gemini/antigravity-cli/plugins',
+      '.gemini/config', '.gemini/antigravity-cli/bin', '.gemini/antigravity-cli/builtin', '.gemini/antigravity-cli/plugins', '.gemini/antigravity-cli/plugin_cli_shims',
       '.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'), root, path.join(repos, 'agent-setup'),
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))],
     // A checkout's config can name programs that the owner's next git command runs. git still works without
