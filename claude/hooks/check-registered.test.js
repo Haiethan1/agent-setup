@@ -1,5 +1,6 @@
 // node check-registered.test.js
 // Runs only the hooks check at the end of install.sh, never the whole installer.
+require('../queue/test-home');
 const assert = require('assert');
 const { spawnSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');

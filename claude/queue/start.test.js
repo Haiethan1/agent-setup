@@ -1,4 +1,5 @@
 // node claude/queue/start.test.js
+require('./test-home');
 const assert = require('assert');
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
