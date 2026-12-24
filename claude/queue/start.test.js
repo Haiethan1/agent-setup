@@ -304,6 +304,21 @@ async function main() {
     });
   }
 
+  // The latest word wins, and a handoff posted after it does not undo it.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    const gh = fakeGh(world);
+    const said = body => ({ user: { login: OWNER }, body, created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' });
+    const { deps, pings } = makeDeps(world, dir, {
+      busy: () => new Set(),
+      login: () => (...args) => (/\/comments\?/.test(args[1])
+        ? JSON.stringify([['<!-- queue-done: blocked -->', '<!-- queue-done: ready -->', '<!-- queue-handoff -->'].map(said)]) : gh(...args)),
+    });
+    await w.start(undefined, deps);
+    await w.start(undefined, deps);
+    assert.ok(pings.includes('party-games#11: ready'), JSON.stringify(pings));
+  });
+
   // Gemini under 30%: gemini-best waits, mixed waits only if Gemini is back soon, high priority always runs.
   for (const [labels, hours, raise, starts] of [
     [[], 20, false, true], [[], 0.5, false, false],
