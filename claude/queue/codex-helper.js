@@ -2,7 +2,7 @@
 const fs = require('fs'), net = require('net'), path = require('path');
 const { run, quota } = require('../skills/codex/scripts/codex-run');
 
-const CODEX = { repos: ['ValorantApp', 'party-games'], write: false };
+const CODEX = { repos: ['ValorantApp', 'party-games'], write: true };
 const MAX_REQUEST = 200 * 1024;
 const MAX_CONNECTIONS = 8;
 const MIN_QUOTA = 20;
@@ -28,7 +28,7 @@ function request(line) {
   } catch { /* invalid JSON */ }
 }
 
-function serve({ socket, folder, original, mainRepo, issue, audit, deny, readOnly, write, timeout = 600 }) {
+function serve({ socket, folder, original, mainRepo, issue, audit, deny, readOnly, write, timeout = 1800 }) {
   const clients = new Set();
   const quotaCwd = process.cwd();
   let job, stopping = false;

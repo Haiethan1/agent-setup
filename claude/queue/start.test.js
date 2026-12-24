@@ -362,7 +362,7 @@ switch (args[0]) {
         assert.match(refusal.error, error);
       }
       assert.deepStrictEqual(records(), []);
-      assert.strictEqual(probe('write', 'direct stub probe').exitCode, 0);
+      assert.strictEqual(probe('write', 'direct stub probe', { readOnly: [...readOnly, '/opt/none/bin/g['] }).exitCode, 0);
       assert.strictEqual(execs().length, 1);
       const rules = execs()[0].args.find(arg => arg.startsWith('permissions.worker-write.filesystem='));
       assert.ok(rules.includes(`${JSON.stringify(path.dirname(secret))}="deny"`), rules);
@@ -689,7 +689,7 @@ async function main() {
     });
   }
   assert.match(w.prompt('party-games#11', { solo: true }), /do this work yourself/);
-  assert.match(w.prompt('party-games#11', { solo: true, codex: true }), /Gemini is low: use Codex/);
+  assert.match(w.prompt('party-games#11', { solo: true, codex: true }), /Codex writes the code in this run/);
   assert.match(w.prompt('party-games#11'), /codex-run\.js/);
   for (const [label, windows, enabled, starts] of [
     ['', [40, 30], true, true], ['', [40, 29], true, false],

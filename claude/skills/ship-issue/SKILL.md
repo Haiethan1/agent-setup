@@ -46,8 +46,8 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
    a test, don't open secret files, don't commit or push, stop after 3 failed attempts.
    Claude writes the code itself only for auth, secrets, hidden information, money or points, CI and protected paths. A small change is not a reason to write it
    yourself; this overrides the "tiny tasks" exception in the user instructions.
-   Where agy is out of quota, use the `codex` skill (`write`) in the same worktree with the same brief (not in queue
-   runs: workers can't use Codex yet). **One writer per PR** besides Claude: Gemini or Codex, never both. If Gemini
+   Where agy is out of quota, or a queue run says Codex writes, use the `codex` skill (`write`) in the same worktree
+   with the same brief (in queue runs only when the task message names Codex). **One writer per PR** besides Claude: Gemini or Codex, never both. If Gemini
    has already written part of it, don't bring in Codex: the quota rule under "Report" applies.
 4. **Verify.** Claude runs every check `AGENTS.md` asks for, plus end-to-end tests for UI or server changes.
    Confirm a new test fails without the fix. Read the diff against the done-when list and send fixes back to whichever wrote it.
