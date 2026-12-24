@@ -3,7 +3,7 @@ const q = require('./queue');
 
 const CAP = 12;
 const splitLines = text => String(text ?? '').split(/\r\n|[\r\n\u2028\u2029]/);
-const cleanLine = text => String(text ?? '').replace(/[\p{Cc}\p{Cf}]/gu, '');
+const cleanLine = text => String(text ?? '').replace(/\t/g, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '');
 const clean = text => cleanLine(String(text ?? '').replace(/[\r\n\u2028\u2029]+/g, ' '));
 
 function sectionKey(text) {
@@ -28,11 +28,11 @@ function parseHeading(line) {
 
 function extractSections(body) {
   const found = { needs: [], qa: [], deploy: [], limits: [] };
-  let active = null, fence = null;
-  for (const raw of splitLines(String(body ?? '').replace(/^[ \t]*<!--[\s\S]*?-->/gm, ''))) {
+  let active = null, fence = null, comment = false;
+  for (const raw of splitLines(body)) {
     const line = cleanLine(raw);
     const fm = line.match(/^\s*(`{3,}|~{3,})/);
-    if (!fence && fm && (fm[1][0] === '~' || !line.slice(fm[0].length).includes('`'))) {
+    if (!comment && !fence && fm && (fm[1][0] === '~' || !line.slice(fm[0].length).includes('`'))) {
       fence = { ch: fm[1][0], len: fm[1].length };
       if (active) found[active.key].push(line);
       continue;
@@ -40,6 +40,13 @@ function extractSections(body) {
     if (fence) {
       if (new RegExp(`^\\s*${fence.ch}{${fence.len},}\\s*$`).test(line)) fence = null;
       if (active) found[active.key].push(line);
+      continue;
+    }
+    if (comment || /^\s*<!--/.test(line)) {
+      const end = line.indexOf('-->');
+      if (end < 0) { comment = true; continue; }
+      comment = false;
+      if (active) found[active.key].push(line.slice(end + 3));
       continue;
     }
     const h = parseHeading(line);
@@ -134,7 +141,7 @@ function formatPr(run, name, config, { pr, after }) {
   const limitsQuoted = quoteLines(sections.limits);
 
   const lines = [header, `  ${clean(pr.html_url || '')}`];
-  if (!facts.length && !needsQuoted.length) lines.push('  why: nothing marked: queue merge has not been run');
+  if (!facts.length && !needsQuoted.length) lines.push('  why: nothing marked; CI, reviews and past queue merge refusals are not checked here');
   else if (facts.length) lines.push(`  why: ${facts.join('; ')}`, ...needsQuoted);
   else lines.push('  why:', ...needsQuoted);
   lines.push(...(qaQuoted.length ? ['  QA:', ...qaQuoted] : ['  QA: not stated']));

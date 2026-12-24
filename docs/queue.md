@@ -99,7 +99,7 @@ If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` a
 - `queue set weekly_stop 90..100 --until-reset` — raise the weekly Claude usage stop limit until the current week resets (workers still hand off at 97%, so 98–100 act as 97).
 - `queue worker <repo>#<number>` — internal entrypoint run inside the worker's `hc` terminal.
 - `queue together <repo>` — merge every open queue PR into `develop` in a throwaway clone and run the repo's quick check, to catch PRs that pass alone but not together (`0` they pass, `1` a conflict or failure, naming the PRs, `2` could not check). Included: your non-draft PRs, pushed only by you, onto `develop` or stacked on an included one, in number order (a stacked PR after its base). A conflicting PR is left out and the rest are checked. Git and the check run in the worker sandbox without a login; GitHub is only read. It holds the repo's merge lock, so no `queue merge` runs beside it. Nothing runs it for you, and it is not a condition of `queue merge`. The sandbox limits below apply.
-- `queue waiting` — print one merge-day summary of open PRs in queue repos (merge order including stacks, why each waits, QA, deploy steps, known limits). Terminal only; nothing is sent to Discord, and it covers queue repos only.
+- `queue waiting` — print one merge-day summary of open PRs in queue repos (merge order including stacks, why each waits, QA, deploy steps, known limits). CI, reviews and past `queue merge` refusals are not checked here. Terminal only; nothing is sent to Discord, and it covers queue repos only.
 - `queue merge <repo>#<number>` — run all checks and the quick check, then merge that exact commit (`0` merged, `1` refused, `2` unknown).
 
 ## Web page

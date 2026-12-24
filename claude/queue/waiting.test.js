@@ -193,8 +193,8 @@ async function main() {
     assert.match(out.text, /    \| \*\*Limit:\*\* single region only/);
     assert.match(out.text, new RegExp(`https://github\\.com/${OWNER}/${repoName}/pull/30`));
     assert.doesNotMatch(out.text, /check table|Generated with|example\.invalid/);
-    // PR 31: missing says "not stated" and no facts says "nothing marked: queue merge has not been run"
-    assert.match(out.text, /nothing marked: queue merge has not been run/);
+    // PR 31: missing says "not stated" and no facts says the exact fallback why line
+    assert.match(out.text, /why: nothing marked; CI, reviews and past queue merge refusals are not checked here/);
     assert.match(out.text, /not stated/);
   }
 
@@ -354,6 +354,28 @@ async function main() {
     const res = extractSections(body);
     assert.deepStrictEqual(res.needs, []);
     assert.deepStrictEqual(res.qa, ['', 'visible qa', 'mid <!-- kept --> text']);
+  }
+
+  // 13. HTML comment markers inside code fences do not hide sections between them.
+  {
+    const body = [
+      '```html',
+      '<!--',
+      '```',
+      '## Needs the owner',
+      'still here',
+      '```html',
+      '-->',
+      '```',
+    ].join('\n');
+    const res = extractSections(body);
+    assert.deepStrictEqual(res.needs, ['still here', '```html', '-->', '```']);
+  }
+
+  // 14. Tabs are replaced with a space before stripping control characters.
+  {
+    const res = extractSections('## QA\na\tb\x07c');
+    assert.deepStrictEqual(res.qa, ['a bc']);
   }
 
   console.log('waiting: ok');
