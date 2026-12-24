@@ -379,6 +379,9 @@ function closeFinished(run, state, running, { busy, claudes, boot, kill, log, no
   return lines;
 }
 
+const BUILD_DIRS = /(^|\/)(bin|obj|node_modules|dist|coverage|__pycache__|\.vitest|\.vs|playwright-report|test-results|\.stryker-tmp|StrykerOutput)\//;
+const GIT_OPS = ['rebase-merge', 'rebase-apply', 'sequencer', 'MERGE_HEAD', 'MERGE_AUTOSTASH', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG'];
+
 // Removes busy labels and the queue's own worktree once a PR merges and its issue closes.
 function tidy(run, state, running, { repos = reposDir(), env = workerEnv, log }, save, tell) {
   const lines = [];
@@ -428,21 +431,31 @@ function tidy(run, state, running, { repos = reposDir(), env = workerEnv, log },
           checkReused(git, checkout, dir);
           headOid = git(dir, 'rev-parse', 'HEAD').trim();
           branch = git(dir, 'branch', '--show-current').trim();
+          const gitDir = git(dir, 'rev-parse', '--absolute-git-dir').trim();
+          if (GIT_OPS.some(f => fs.existsSync(path.join(gitDir, f)))) {
+            keep('a git operation is in progress'); continue;
+          }
           if (git(dir, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none').trim()) {
             keep('uncommitted or untracked files'); continue;
           }
           if (git(dir, 'ls-files', '-v').split('\n').some(line => /^[a-zS]/.test(line))) {
             keep('hidden changes'); continue;
           }
+          const ignored = git(dir, 'status', '--porcelain', '--ignored=matching', '--untracked-files=all')
+            .split('\n').filter(l => l.startsWith('!! ')).map(l => l.slice(3))
+            .find(p => !BUILD_DIRS.test(p));
+          if (ignored) { keep(`ignored files: ${ignored}`); continue; }
           git(checkout, 'fetch', '--quiet', 'origin', 'develop');
           for (const p of merged) git(checkout, 'fetch', '--quiet', 'origin', `pull/${p.number}/head`);
-          if (merged.every(p => git(dir, 'rev-list', '--count', 'HEAD', '--not', p.headRefOid, 'origin/develop').trim() !== '0')) {
+          const oids = [...new Set([headOid, ...git(dir, 'log', '-g', '--format=%H', 'HEAD').split('\n').filter(Boolean)])];
+          if (git(dir, 'rev-list', '--count', ...oids, '--not', ...merged.map(p => p.headRefOid), 'origin/develop').trim() !== '0') {
             keep('unpushed commits'); continue;
           }
-          git(checkout, 'worktree', 'remove', dir);
         } catch (e) {
           keep(q.firstLine(e)); continue;
         }
+        try { git(checkout, 'worktree', 'remove', dir); }
+        catch (e) { keep(`removal failed, some files may be gone: ${q.firstLine(e)}`); continue; }
         emit(`removed ${dir}`);
         if (branch && !['main', 'master', 'develop'].includes(branch) && merged.some(p => p.headRefName === branch)) {
           try { git(checkout, 'update-ref', '-d', `refs/heads/${branch}`, headOid); } catch { /* ignored */ }

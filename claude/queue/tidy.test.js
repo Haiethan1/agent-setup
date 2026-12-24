@@ -28,7 +28,7 @@ function setupRepo(repos, repo = REPO) {
   git(origin, 'symbolic-ref', 'HEAD', 'refs/heads/develop');
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'clone', '-q', origin, checkout]);
   git(checkout, 'checkout', '-qb', 'develop');
-  fs.writeFileSync(path.join(checkout, '.gitignore'), 'build/\n');
+  fs.writeFileSync(path.join(checkout, '.gitignore'), 'bin/\n*.db\n');
   fs.writeFileSync(path.join(checkout, 'README.md'), 'init\n');
   git(checkout, 'add', '.gitignore', 'README.md');
   git(checkout, 'commit', '-qm', 'init');
@@ -105,9 +105,9 @@ async function main() {
     const repos = path.join(dir, 'repos');
     const setup = setupRepo(repos);
     const { wt, headOid, branch, pr } = makeMergedWorktree({ repos, ...setup }, 11, { mergeIntoDevelop: true });
-    // Ignored build output must not block removal.
-    fs.mkdirSync(path.join(wt, 'build'));
-    fs.writeFileSync(path.join(wt, 'build', 'out.js'), 'built');
+    // Ignored bin/ build output must not block removal.
+    fs.mkdirSync(path.join(wt, 'bin'));
+    fs.writeFileSync(path.join(wt, 'bin', 'out.js'), 'built');
     // Unrelated worktree and -old- folder must be left untouched.
     const otherWt = path.join(repos, `${REPO}-wt`, 'mine');
     const oldWt = path.join(repos, `${REPO}-wt`, 'queue-11-old-1');
@@ -324,6 +324,123 @@ async function main() {
     assert.ok(lines.some(l => l.includes('23') && l.includes('boom 23')), lines.join('\n'));
     assert.strictEqual(fs.existsSync(wt24.wt), false, 'second record still cleaned');
     assert.strictEqual(state.workers[`${REPO}#24`].cleaned, true);
+  });
+
+  // 10. Git operation in progress (paused rebase --autostash with uncommitted edit) -> kept.
+  await withDir(async dir => {
+    const repos = path.join(dir, 'repos');
+    const setup = setupRepo(repos);
+    const { wt, headOid, branch, pr } = makeMergedWorktree({ repos, ...setup }, 25);
+    // Create a conflict commit on develop so rebase pauses.
+    fs.writeFileSync(path.join(wt, 'README.md'), 'branch edit\n');
+    git(wt, 'add', 'README.md');
+    git(wt, 'commit', '-qm', 'branch conflict');
+    const conflictOid = git(wt, 'rev-parse', 'HEAD');
+    git(wt, 'push', '-q', 'origin', `HEAD:refs/pull/${pr}/head`);
+    fs.writeFileSync(path.join(setup.checkout, 'README.md'), 'develop edit\n');
+    git(setup.checkout, 'add', 'README.md');
+    git(setup.checkout, 'commit', '-qm', 'develop conflict');
+    git(setup.checkout, 'push', '-q', 'origin', 'develop');
+    git(wt, 'fetch', '-q', 'origin', 'develop');
+    // Uncommitted edit saved by --autostash while rebase pauses on conflict.
+    fs.writeFileSync(path.join(wt, 'f25.txt'), 'autostashed edit\n');
+    try { git(wt, 'rebase', '--autostash', 'origin/develop'); } catch { /* expected conflict */ }
+
+    const key = `${REPO}#25`;
+    const state = { taken: [], workers: { [key]: { name: 'q-party-games-25', started: T1, finished: true } } };
+    const gh = fakeGh({
+      [key]: makeIssueData({ labels: ['agent:developing'], prs: [{ number: pr, state: 'MERGED', headRefName: branch, headRefOid: conflictOid }] }),
+    });
+    const lines = w.tidy(gh.run, state, new Set(), { repos, env: () => process.env, log: () => {} }, () => {}, () => {});
+    assert.strictEqual(fs.existsSync(wt), true, 'worktree with rebase in progress must be kept');
+    assert.ok(!state.workers[key].cleaned);
+    assert.ok(lines.some(l => l.includes('a git operation is in progress')), lines.join('\n'));
+    try { git(wt, 'rebase', '--abort'); } catch {}
+  });
+
+  // 11. Unpushed commit in HEAD reflog: branch -> detached origin/develop.
+  await withDir(async dir => {
+    const repos = path.join(dir, 'repos');
+    const setup = setupRepo(repos);
+    const { wt, headOid, branch, pr } = makeMergedWorktree({ repos, ...setup }, 26, { mergeIntoDevelop: true });
+    fs.writeFileSync(path.join(wt, 'lost.txt'), 'unpushed\n');
+    git(wt, 'add', 'lost.txt');
+    git(wt, 'commit', '-qm', 'unpushed on branch');
+    git(wt, 'checkout', '-q', '--detach', 'origin/develop');
+
+    const key = `${REPO}#26`;
+    const state = { taken: [], workers: { [key]: { name: 'q-party-games-26', started: T1, finished: true } } };
+    const gh = fakeGh({
+      [key]: makeIssueData({ labels: ['agent:developing'], prs: [{ number: pr, state: 'MERGED', headRefName: branch, headRefOid: headOid }] }),
+    });
+    const lines = w.tidy(gh.run, state, new Set(), { repos, env: () => process.env, log: () => {} }, () => {}, () => {});
+    assert.strictEqual(fs.existsSync(wt), true, 'worktree with unpushed commit in reflog must be kept');
+    assert.ok(!state.workers[key].cleaned);
+    assert.ok(lines.some(l => /unpushed/i.test(l)), lines.join('\n'));
+  });
+
+  // 12. Unpushed commit in HEAD reflog: detached HEAD commit -> switch back to branch.
+  await withDir(async dir => {
+    const repos = path.join(dir, 'repos');
+    const setup = setupRepo(repos);
+    const { wt, headOid, branch, pr } = makeMergedWorktree({ repos, ...setup }, 27, { mergeIntoDevelop: true });
+    git(wt, 'checkout', '-q', '--detach', 'HEAD');
+    fs.writeFileSync(path.join(wt, 'detached.txt'), 'unpushed\n');
+    git(wt, 'add', 'detached.txt');
+    git(wt, 'commit', '-qm', 'unpushed on detached HEAD');
+    git(wt, 'checkout', '-q', branch);
+
+    const key = `${REPO}#27`;
+    const state = { taken: [], workers: { [key]: { name: 'q-party-games-27', started: T1, finished: true } } };
+    const gh = fakeGh({
+      [key]: makeIssueData({ labels: ['agent:developing'], prs: [{ number: pr, state: 'MERGED', headRefName: branch, headRefOid: headOid }] }),
+    });
+    const lines = w.tidy(gh.run, state, new Set(), { repos, env: () => process.env, log: () => {} }, () => {}, () => {});
+    assert.strictEqual(fs.existsSync(wt), true, 'worktree with detached unpushed commit in reflog must be kept');
+    assert.ok(!state.workers[key].cleaned);
+    assert.ok(lines.some(l => /unpushed/i.test(l)), lines.join('\n'));
+  });
+
+  // 13. git worktree remove failure reports "removal failed, some files may be gone: ...".
+  await withDir(async dir => {
+    const repos = path.join(dir, 'repos');
+    const setup = setupRepo(repos);
+    const { wt, headOid, branch, pr } = makeMergedWorktree({ repos, ...setup }, 28, { mergeIntoDevelop: true });
+    const binDir = path.join(wt, 'bin');
+    fs.mkdirSync(binDir);
+    fs.writeFileSync(path.join(binDir, 'locked.out'), 'x');
+    fs.chmodSync(binDir, 0o555);
+    try {
+      const key = `${REPO}#28`;
+      const state = { taken: [], workers: { [key]: { name: 'q-party-games-28', started: T1, finished: true } } };
+      const gh = fakeGh({
+        [key]: makeIssueData({ labels: ['agent:developing'], prs: [{ number: pr, state: 'MERGED', headRefName: branch, headRefOid: headOid }] }),
+      });
+      const lines = w.tidy(gh.run, state, new Set(), { repos, env: () => process.env, log: () => {} }, () => {}, () => {});
+      assert.strictEqual(fs.existsSync(wt), true, 'worktree must be kept on remove failure');
+      assert.ok(!state.workers[key].cleaned);
+      assert.ok(lines.some(l => l.includes('removal failed, some files may be gone: ')), lines.join('\n'));
+    } finally {
+      fs.chmodSync(binDir, 0o755);
+    }
+  });
+
+  // 14. Ignored *.db file outside build folders keeps the folder.
+  await withDir(async dir => {
+    const repos = path.join(dir, 'repos');
+    const setup = setupRepo(repos);
+    const { wt, headOid, branch, pr } = makeMergedWorktree({ repos, ...setup }, 29, { mergeIntoDevelop: true });
+    fs.writeFileSync(path.join(wt, 'local.db'), 'sqlite');
+
+    const key = `${REPO}#29`;
+    const state = { taken: [], workers: { [key]: { name: 'q-party-games-29', started: T1, finished: true } } };
+    const gh = fakeGh({
+      [key]: makeIssueData({ labels: ['agent:developing'], prs: [{ number: pr, state: 'MERGED', headRefName: branch, headRefOid: headOid }] }),
+    });
+    const lines = w.tidy(gh.run, state, new Set(), { repos, env: () => process.env, log: () => {} }, () => {}, () => {});
+    assert.strictEqual(fs.existsSync(wt), true, 'worktree with ignored *.db must be kept');
+    assert.ok(!state.workers[key].cleaned);
+    assert.ok(lines.some(l => l.includes('ignored files: local.db')), lines.join('\n'));
   });
 
   console.log('ok');
