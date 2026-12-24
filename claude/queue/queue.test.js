@@ -3,7 +3,7 @@ const assert = require('assert');
 const { execFileSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { REPOS, Refused, limitedLogin, globs, quickCheck, lock, merge } = require('./queue');
-const { runGemini } = require('./reviews');
+const { runGemini, agySync } = require('./reviews');
 
 const OWNER = 'Haiethan1';
 const HEAD = 'abc1234deadbeef0000000000000000000000001';
@@ -538,6 +538,11 @@ async function main() {
       await assert.rejects(run, /tried to use a tool/);
       stand(`console.log(JSON.stringify({ status: 'ERROR', response: '', error: 'quota' })); process.exit(1);`);
       await assert.rejects(run, /quota/);
+      // The quota check's agy is isolated the same way.
+      stand(`let wrote = true; try { fs.writeFileSync(${JSON.stringify(path.join(reviews, 'forged.json'))}, 'x'); } catch { wrote = false; }
+        console.log(JSON.stringify([wrote, process.env.HOME, process.argv.includes('--no-server')]));`);
+      const [wrote, seenHome, noServer] = JSON.parse(agySync(fake, ['-p', '/quota'], { encoding: 'utf8' }, { home, base: reviews }));
+      assert.deepStrictEqual([wrote, seenHome.startsWith(reviews), noServer, fs.existsSync(seenHome)], [false, true, true, false]);
     }
 
     // 6. limitedLogin, lock, globs.

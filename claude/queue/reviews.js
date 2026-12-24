@@ -33,8 +33,8 @@ function isolate(base, real = os.homedir()) {
 }
 
 // execFileSync for a short agy command, such as the quota.
-function agySync(command, args, options) {
-  const box = isolate(path.join(os.homedir(), '.claude', 'queue', 'tmp'));
+function agySync(command, args, options, { home = os.homedir(), base = path.join(home, '.claude', 'queue', 'tmp') } = {}) {
+  const box = isolate(base, home);
   try { return execFileSync('/usr/bin/sandbox-exec', box.argv(command, args), { ...options, ...box.options }); }
   finally { box.remove(); }
 }
