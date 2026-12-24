@@ -17,6 +17,8 @@ function isolate(base, real = os.homedir()) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(base, 'gemini-')));
   const cwd = path.join(home, 'work');
   fs.mkdirSync(cwd);
+  // agy takes rules (AGENTS.md, .agents) from the git repo around its folder, and workers can make ~ or ~/.claude one.
+  execFileSync('/usr/bin/git', ['init', '-q', '--template=', cwd], { env: {} });
   fs.mkdirSync(path.join(home, path.dirname(TOKEN)), { recursive: true });
   fs.symlinkSync(path.join(real, TOKEN), path.join(home, TOKEN)); // the sandbox hides the keychain, so agy reads this
   fs.writeFileSync(path.join(home, '.gemini', 'antigravity-unified-session'), ''); // without it agy ignores the token
