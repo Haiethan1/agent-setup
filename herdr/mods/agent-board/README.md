@@ -1,7 +1,7 @@
 # Agent board (herdr popup mod)
 
 Lists running agents and shows usage limits for Claude, Gemini and Codex. `install.sh` links this folder to
-`~/.config/herdr-app/mods/agent-board` (macOS only). `gpui-kit.d.ts` is rewritten by gpui-shell, so it is ignored.
+`~/.config/herdr-app/mods/agent-board` on macOS and Windows. `gpui-kit.d.ts` is rewritten by gpui-shell, so it is ignored.
 The code is the mod as it ran when it moved here. `limits.cjs` and the "Today" line also read the AI dashboard's data.
 
 ## The Codex row
@@ -10,7 +10,7 @@ All in `main.js`:
 
 | Step | Where |
 | --- | --- |
-| Run the command | `fetchCodex`: `node ~/.claude/skills/codex/scripts/codex-run.js quota --json` (`~` is `home()`) |
+| Run the command | `fetchCodex`: `node ~/.claude/skills/codex/scripts/codex-run.js quota --json` (`~` is `home()`); on Windows, the same through `hc exec --on macmini` |
 | Parse | `parseCodexOutput` |
 | Draw | `renderQuotaSection` calls `renderProviderRow(t, onRight, "Codex", this.codex)`, and adds "Codex checked … ago" |
 
@@ -38,19 +38,20 @@ All in `main.js`:
 - On failure: exit code 1, `error: could not read quota: …` on stderr, nothing on stdout. It gives up after 20 seconds.
 - It needs `node`, `HOME`, and Codex installed at `~/.local/bin/codex` and signed in.
 
-## Porting to the Windows popup (not tested)
+## Windows
 
-Codex quota is per account, so any machine signed in to the same account gives the same numbers. Over the SSH
-session the Windows popup already uses for usage, run this on such a machine (`<host>` is its SSH name):
+One copy of the mod runs on both machines. Development happens on the Mac mini, so on Windows two readings come from it
+through `hc exec --on macmini`:
 
-```
-ssh <host> 'node "$HOME/.claude/skills/codex/scripts/codex-run.js" quota --json'
-```
+- **Codex** (`fetchCodex` in `main.js`): Codex is only signed in on the Mac. Do not copy `~/.codex` to Windows.
+- **Claude** (`limits.cjs`): the Mac's status line files are read as well as the local ones.
 
-- `$HOME` must expand on the remote machine. When spawning `ssh` with an argument list, pass the whole remote
-  command as one argument, without the outer single quotes (`cmd.exe` does not treat them as quotes).
-- A non-interactive SSH shell may not have `node` on `PATH`. Check with `ssh <host> 'command -v node'`;
-  if it prints nothing, use node's full path in the command.
-- Parse stdout like `parseCodexOutput`. On a non-zero exit or bad JSON, hide the row.
-- A call can take 20 seconds: run it in the background and only on refresh.
-- Do not copy `~/.codex` or any sign-in file to the Windows machine. Only the JSON crosses the SSH session.
+If the Mac is asleep, the Codex row is hidden and Claude shows local readings only.
+
+## Moving to a new machine
+
+1. Install herdr and open it once, so `~/.config/herdr-app` exists. Then run `install.sh`: it links the mod and copies
+   `herdr/layouts/cozy.json` if there is none. After changing the layout in herdr, copy it back here by hand.
+2. Pick the `cozy` layout in herdr. It is what places the popup on the right edge.
+3. New Windows PC: add the Mac in herdr under the name `macmini` (`hc machine add`; `hc machine ls` shows it).
+4. New Mac: keep the name `macmini`, or change it in `main.js` and `limits.cjs`. Codex must be installed and signed in on it.

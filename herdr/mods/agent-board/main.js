@@ -353,7 +353,11 @@ export default class AgentBoard extends View {
     this.codexFetching = true;
     cx.spawn(async (asyncCx) => {
       try {
-        const res = await exec("node", [`${home()}/.claude/skills/codex/scripts/codex-run.js`, "quota", "--json"]);
+        // Codex is only signed in on the Mac mini, so Windows asks it.
+        // shortcut: one hardcoded machine, change it here and in limits.cjs if the Mac is replaced.
+        const res = /^[A-Za-z]:/.test(home())
+          ? await hc(["exec", "--on", "macmini", "node ~/.claude/skills/codex/scripts/codex-run.js quota --json"])
+          : await exec("node", [`${home()}/.claude/skills/codex/scripts/codex-run.js`, "quota", "--json"]);
         this.codex = res.code === 0 ? parseCodexOutput(res.stdout) : null;
         this.codexAt = this.codex ? Date.now() : null;
       } catch {
