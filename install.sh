@@ -77,10 +77,11 @@ if [ "$(uname -s)" = Darwin ] && [ -d "$HOME/.codex" ]; then
   for m in read write; do link "$repo/codex/worker-$m.config.toml" "$HOME/.codex/worker-$m.config.toml" "codex-worker-$m.config.toml"; done
 fi
 
-# The herdr popup mod (agent board).
-if [ "$(uname -s)" = Darwin ] && [ -d "$HOME/.config/herdr-app" ]; then
-  mkdir -p "$HOME/.config/herdr-app/mods"
+# The herdr popup mod (agent board), and the layout that shows it. The layout is copied, not linked: herdr may rewrite it.
+if [ -d "$HOME/.config/herdr-app" ]; then
+  mkdir -p "$HOME/.config/herdr-app/mods" "$HOME/.config/herdr-app/layouts"
   link "$repo/herdr/mods/agent-board" "$HOME/.config/herdr-app/mods/agent-board" herdr-agent-board
+  [ -e "$HOME/.config/herdr-app/layouts/cozy.json" ] || cp "$repo/herdr/layouts/cozy.json" "$HOME/.config/herdr-app/layouts/cozy.json"
 fi
 
 echo "OK"

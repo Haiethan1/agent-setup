@@ -16,6 +16,18 @@ try {
     if (j && j.rate_limits && now - j.written_at <= MAX_AGE) cands.push({ at: j.written_at, w: j.rate_limits });
   }
 } catch {}
+// On Windows, sessions on the Mac mini count too: it writes the same files, and limits are account-wide.
+// shortcut: one hardcoded machine, loop over `hc machine ls` if another one runs Claude.
+if (process.platform === "win32") try {
+  const out = require("child_process").execFileSync("hc", ["exec", "--on", "macmini",
+    'cd ~/.ai-dashboard/claude-limits && for f in $(ls -t | grep "json$" | head -20); do cat "$f"; echo; done'],
+    { encoding: "utf8", timeout: 5000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+  for (const line of out.split("\n")) {
+    let j = null;
+    try { j = JSON.parse(line); } catch {}
+    if (j && j.rate_limits && now - j.written_at <= MAX_AGE) cands.push({ at: j.written_at, w: j.rate_limits });
+  }
+} catch {} // Mac asleep or unreachable: local readings only
 const api = readJson(path.join(base, "state", "claude-api-limits.json"));
 if (api && api.windows && now - api.fetched_at <= MAX_AGE) cands.push({ at: api.fetched_at, w: api.windows });
 

@@ -17,36 +17,12 @@ import {
   notify,
 } from "herdr";
 
-const QUOTA_POLL_MS = 5 * 60 * 1000;
 const TICK_MS = 60 * 1000;
 
 function fmtClock(ms) {
   const d = new Date(ms);
   const h = d.getHours() % 12 || 12;
   return `${h}:${String(d.getMinutes()).padStart(2, "0")} ${d.getHours() >= 12 ? "PM" : "AM"}`;
-}
-
-function fmtTokens(n) {
-  if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
-  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
-  if (n >= 1e3) return `${Math.round(n / 1e3)}K`;
-  return String(n);
-}
-
-// Today's line from the AI dashboard's /api/summary (same cost formula as its tiles).
-function parseSpend(summary) {
-  const d = new Date();
-  const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  const day = summary?.history?.[key];
-  if (!day) return { claudeCost: 0, geminiTokens: 0, geminiCost: 0 };
-  const costOf = (u) => ["input", "cacheWrite", "cacheRead", "output"].reduce((s, k) => s + (u[`cost_${k}`] || 0), 0);
-  let claudeCost = 0, geminiTokens = 0, geminiCost = 0;
-  for (const u of Object.values(day.claude ?? {})) claudeCost += costOf(u);
-  for (const u of Object.values(day.agy ?? {})) {
-    geminiTokens += (u.input || 0) + (u.output || 0) + (u.thinking || 0);
-    geminiCost += costOf(u);
-  }
-  return { claudeCost, geminiTokens, geminiCost };
 }
 
 function parseLimitsOut(stdout) {
@@ -230,9 +206,6 @@ export default class AgentBoard extends View {
     this.claude = null;
     this.claudeFetching = false;
     this.pace = {};
-    this.spend = null;
-    this.spendFetching = false;
-    this.lastSpend = 0;
     this.quotaTask = null;
     this.quotaFetching = false;
     this.lastQuotaFetch = 0;
@@ -267,40 +240,20 @@ export default class AgentBoard extends View {
     if (checking() || !window()?.visible) return;
     if (!this.quotaTask || this.quotaTask.is_done()) {
       this.fetchClaude(cx);
-      this.fetchSpend(cx);
       this.quotaTask = cx.timer.every(TICK_MS, (tickCx) => {
         if (!window()?.visible) {
           this.stopQuotaPoll();
           return;
         }
         this.fetchClaude(tickCx);
-        if (Date.now() - (this.lastSpend ?? 0) >= QUOTA_POLL_MS) this.fetchSpend(tickCx);
       });
     }
-  }
-
-  fetchSpend(cx) {
-    if (this.spendFetching || checking() || !window()?.visible) return;
-    this.spendFetching = true;
-    this.lastSpend = Date.now();
-    cx.spawn(async (asyncCx) => {
-      try {
-        const res = await fetch("http://127.0.0.1:4317/api/summary");
-        this.spend = res.ok ? parseSpend(await res.json()) : null;
-      } catch {
-        this.spend = null; // dashboard server not running: hide the line
-      } finally {
-        this.spendFetching = false;
-        asyncCx.notify();
-      }
-    });
   }
 
   refreshNow(cx) {
     this.fetchClaude(cx);
     this.fetchQuota(cx);
     this.fetchCodex(cx);
-    this.fetchSpend(cx);
     cx.notify();
   }
 
@@ -353,7 +306,11 @@ export default class AgentBoard extends View {
     this.codexFetching = true;
     cx.spawn(async (asyncCx) => {
       try {
-        const res = await exec("node", [`${home()}/.claude/skills/codex/scripts/codex-run.js`, "quota", "--json"]);
+        // Codex is only signed in on the Mac mini, so Windows asks it.
+        // shortcut: one hardcoded machine, change it here and in limits.cjs if the Mac is replaced.
+        const res = /^[A-Za-z]:/.test(home())
+          ? await hc(["exec", "--on", "macmini", "node ~/.claude/skills/codex/scripts/codex-run.js quota --json"])
+          : await exec("node", [`${home()}/.claude/skills/codex/scripts/codex-run.js`, "quota", "--json"]);
         this.codex = res.code === 0 ? parseCodexOutput(res.stdout) : null;
         this.codexAt = this.codex ? Date.now() : null;
       } catch {
@@ -532,22 +489,11 @@ export default class AgentBoard extends View {
       const eta = this.pace?.[key];
       if (eta && eta > now) notes.push(`At this pace, ${label}'s 5-hour limit runs out ~${fmtClock(eta)}`);
     }
-    let spendText = null;
-    if (this.spend && (this.spend.claudeCost > 0 || this.spend.geminiTokens > 0)) {
-      const parts = [];
-      if (this.spend.claudeCost > 0) parts.push(`Claude ≈ $${this.spend.claudeCost.toFixed(2)}`);
-      if (this.spend.geminiCost > 0) parts.push(`Gemini ≈ $${this.spend.geminiCost.toFixed(2)}`);
-      else if (this.spend.geminiTokens > 0) parts.push(`Gemini ${fmtTokens(this.spend.geminiTokens)} tokens`);
-      spendText = `Today · ${parts.join(" · ")}`;
-    }
     return v_flex()
       .pb(8)
       .gap(6)
       .children(rows)
       .children(notes.map((n) => this.railRow(onRight, div().px(12).text_size(11).font_semibold().text_color(t.working).child(n), null)))
-      .when(Boolean(spendText), (el) =>
-        el.child(this.railRow(onRight, div().px(12).text_size(11).text_color(t.muted).child(spendText), null)),
-      )
       .when(ages.length > 0, (el) =>
         el.child(this.railRow(onRight, div().px(12).text_size(10.5).text_color(t.dim).child(ages.join(" · ")), null)),
       );
