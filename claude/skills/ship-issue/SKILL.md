@@ -50,7 +50,7 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
    Confirm a new test fails without the fix. Read the diff against the done-when list and send fixes back to agy.
    Stuck after 3 rounds: stop and report.
 5. **PR.** Commit, push and open it against the integration branch, with the issue link, what was verified,
-   the verdict, anything skipped, and screenshots for UI changes.
+   the verdict, anything skipped, and screenshots for UI changes. Use the headings `## Needs the owner`, `## QA`, `## Deploy steps`, `## Known limits` (only those that apply), which `queue waiting` reads.
 6. **Review** with the `review-pr` skill, passing the pushed head commit: two fresh reviewers, both posted on the PR.
    If it says the PR isn't the owner's alone, it saves a draft instead: hand off, the run can't merge it.
 7. **Fix.** Blocker and major findings must be fixed or answered on the PR with the reason; list unfixed minor
