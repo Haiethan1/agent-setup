@@ -256,7 +256,7 @@ assert.deepStrictEqual(execCall.args, [
   '-c', expectedProjects,
   '-c', 'mcp_servers.alpha.enabled=false',
   '-c', 'mcp_servers.gamma.enabled=false',
-  '-m', 'gpt-6.2-sol',
+  '-m', 'gpt-6.1-terra',
   '--effort', 'medium',
   '-',
 ]);

@@ -28,7 +28,7 @@ function buildCleanEnv() {
 }
 
 function getSettings(opts = {}) {
-  const model = opts.model ?? process.env.CODEX_MODEL ?? 'gpt-6.2-sol';
+  const model = opts.model ?? process.env.CODEX_MODEL ?? 'gpt-6.1-terra';
   const effort = opts.effort ?? process.env.CODEX_EFFORT ?? 'medium';
   const timeoutRaw = opts.timeout ?? process.env.CODEX_TIMEOUT ?? '600';
   const minQuotaRaw = opts.minQuota ?? process.env.CODEX_MIN_QUOTA ?? '3';
