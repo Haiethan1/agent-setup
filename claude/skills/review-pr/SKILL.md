@@ -52,9 +52,9 @@ and keep it out of any commit, because agy may not read the scratchpad. A diff c
 - **Gemini:** `agy-run.sh read` in the review worktree with the same prompt, same output rules.
 
 If agy can't run (exit 4), post the Claude review alone, say Gemini was out, and use no other model in its
-place. `queue merge` decides whether one review is enough.
+place. (`queue merge` runs its own reviews and decides for itself whether one is enough.)
 
 Post each review as a comment via the `pr-reply` skill (automated footer naming the writer), headed
 `## Automated review (Claude <model>)` or `(Gemini)`, naming the commit, after checking it for secrets, host names
-and IPs. Keep that heading, the short commit sha and the reviewer's own `VERDICT:` line exactly: `queue merge`
-reads them. Reviewing reports findings; it doesn't change the code unless a calling skill says to.
+and IPs. Keep the reviewer's own `VERDICT:` line exactly. These comments are for people: `queue merge` does not read
+them, it reviews the head again itself. Reviewing reports findings; it doesn't change the code unless a calling skill says to.

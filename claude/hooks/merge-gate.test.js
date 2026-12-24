@@ -2,21 +2,7 @@
 const assert = require('assert');
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
-const { merges, problem, check } = require('./merge-gate');
-
-const head = 'abc1234ffff';
-const rev = (who, sha, verdict, mine = true) =>
-  ({ viewerDidAuthor: mine, body: `## Automated review (${who})\n\nCommit ${sha}\n\nVERDICT: ${verdict}\n\nfooter` });
-const c = rev('Claude sonnet', 'abc1234', 'ok'), g = rev('Gemini', 'abc1234', 'ok');
-
-assert.strictEqual(problem([c, g], head), null);
-assert.match(problem([c, { ...g, includesCreatedEdit: true }], head), /edited/);
-assert.match(problem([c, g, { viewerDidAuthor: true, includesCreatedEdit: true, body: 'heading removed' }], head), /edited/);
-assert.strictEqual(problem([c, g, { viewerDidAuthor: false, includesCreatedEdit: true, body: 'x' }], head), null);
-assert.match(problem([c], head), /Gemini/);                                        // one review only
-assert.match(problem([c, rev('Gemini', '999999f', 'ok')], head), /Gemini/);        // reviewed an older commit
-assert.match(problem([c, g, rev('Gemini', 'abc1234', 'changes needed')], head), /Gemini/); // latest wins
-assert.match(problem([c, rev('Gemini', 'abc1234', 'ok', false)], head), /Gemini/); // someone else's comment
+const { merges, check } = require('./merge-gate');
 
 assert.strictEqual(merges('gh pr merge 1; rtk gh -R o/r pr merge 2; gh --repo=o/r pr merge 3').length, 3);
 assert.strictEqual(merges('grep "gh pr merge" SKILL.md').length, 0);

@@ -292,21 +292,6 @@ function pushesMain({ args, opts, dir, switched }, cwd) {
   return false;
 }
 
-// The reviewer's last review comment, if any.
-const latestReview = (comments, who) => comments.filter(c => c.viewerDidAuthor && c.body.startsWith(`## Automated review (${who}`)).pop();
-
-// Why this head has not passed review, or null. The latest review per reviewer wins, and all its verdict lines must be ok. Used by queue merge.
-function problem(comments, head, required = ['Claude', 'Gemini']) {
-  // Others with write access can edit the owner's comments, even a review's heading away, so any edit counts.
-  if (comments.some(c => c.viewerDidAuthor && c.includesCreatedEdit)) return 'a comment of yours on this PR was edited: read it, delete it, and review again';
-  const bad = required.filter(who => {
-    const last = latestReview(comments, who);
-    const verdicts = last ? last.body.match(/^VERDICT: .*$/gm) : null;
-    return !(last && last.body.includes(head.slice(0, 7)) && verdicts && verdicts.every(v => v.trim() === 'VERDICT: ok'));
-  });
-  return bad.length ? `no "VERDICT: ok" review of head ${head.slice(0, 7)} from: ${bad.join(', ')}` : null;
-}
-
 const mergeBlocked = 'Merge blocked: agents merge only with "queue merge <repo>#<number>" (ValorantApp and party-games). If it refuses, or the repo is not one of those, leave the PR open for the owner.';
 const pushBlocked = why => `Push blocked: ${why}. Pushing to main is the owner's action; push a branch and open a PR instead.`;
 
@@ -324,7 +309,7 @@ function check(command, cwd) {
   return null;
 }
 
-module.exports = { merges, problem, latestReview, check, scan, unwrap };
+module.exports = { merges, check, scan, unwrap };
 
 if (require.main === module) {
   let why;

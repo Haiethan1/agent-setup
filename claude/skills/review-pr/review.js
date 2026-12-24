@@ -107,7 +107,7 @@ function verdictEvent(review, partial) {
   return lines.at(-1) === 'VERDICT: ok' && lines.every(l => l === 'VERDICT: ok' || !/verdict/i.test(l)) ? 'approve' : 'comment';
 }
 
-// The text that would be posted. The heading, short sha and VERDICT line are what merge-gate.js reads.
+// The text that would be posted.
 function compose(model, head, review, partial, footer = APPROVED) {
   const lines = linesOf(review).filter(l => !/🤖 Written by|Written by (Claude|Gemini)/i.test(l)); // the footer is ours to write
   const ok = verdictEvent(review, partial) === 'approve';
@@ -143,14 +143,14 @@ function unsafe(event) {
   return null;
 }
 
-function runReviewer(model, prompt) {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'review-pr-'));
+function runReviewer(model, prompt, base = os.tmpdir()) {
+  const cwd = fs.mkdtempSync(path.join(base, 'review-pr-'));
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => KEEP_ENV.test(k)));
   // A HOME with only the keychain and NOBODY as the account.
   // shortcut: macOS only; elsewhere --post is refused until the same is tested there.
   let home = null;
   if (process.platform === 'darwin') {
-    home = fs.mkdtempSync(path.join(os.tmpdir(), 'review-pr-home-'));
+    home = fs.mkdtempSync(path.join(base, 'review-pr-home-'));
     fs.mkdirSync(path.join(home, 'Library'));
     fs.symlinkSync(path.join(os.homedir(), 'Library', 'Keychains'), path.join(home, 'Library', 'Keychains'));
     fs.writeFileSync(path.join(home, '.claude.json'),
@@ -214,7 +214,7 @@ function post(run, dir, approved, as = 'comment') {
   if (now.head.sha !== head) throw new Error('not posted: the PR has a new commit, review it again');
   // A new base changes what merges without changing the head.
   if (base && now.base.ref !== base) throw new Error('not posted: the PR base changed, review it again');
-  // GitHub does not let you approve your own PR, and merge-gate.js looks for its reviews among the comments.
+  // GitHub does not let you approve your own PR.
   if (opened !== false && as !== 'comment') throw new Error('not posted: your own PR can only get a comment');
   const to = opened !== false ? [`repos/${repo}/issues/${number}/comments`]
     : [`repos/${repo}/pulls/${number}/reviews`, '-f', `event=${EVENTS[as]}`, '-f', `commit_id=${head}`];
