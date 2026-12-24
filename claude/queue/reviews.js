@@ -4,8 +4,8 @@ const { execFileSync, spawn } = require('child_process');
 const crypto = require('crypto'), fs = require('fs'), os = require('os'), path = require('path');
 const { buildPrompt, runReviewer, verdictEvent } = require('../skills/review-pr/review');
 
-// By full path where installed there: workers can write other folders on PATH, not ~/.local/bin.
-const bin = name => { const file = path.join(os.homedir(), '.local', 'bin', name); return fs.existsSync(file) ? file : name; };
+// By full path, never PATH: workers can write other folders on it, not ~/.local/bin.
+const bin = name => path.join(os.homedir(), '.local', 'bin', name);
 const GEMINI_MODEL = 'gemini-helium-medium';
 const TOKEN = path.join('.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified');
 
@@ -53,8 +53,11 @@ function runGemini(prompt, base, { home, command = bin('agy') } = {}) {
       box.remove();
       let reply;
       try { reply = JSON.parse(out); } catch {}
-      if (code === 0 && reply?.status === 'SUCCESS' && !reply.denied_actions?.length && reply.response) return resolve(reply.response);
-      reject(new Error(reply?.denied_actions?.length ? 'Gemini tried to use a tool'
+      // A tool attempt voids an "ok". Anything else it said still counts, so an objection is not rolled again.
+      const tried = Boolean(reply?.denied_actions?.length);
+      if (code === 0 && reply?.status === 'SUCCESS' && reply.response && !(tried && verdictEvent(reply.response, false) === 'approve'))
+        return resolve(tried ? `${reply.response}\nVERDICT: changes needed` : reply.response);
+      reject(new Error(tried ? 'Gemini tried to use a tool'
         : `Gemini failed (exit ${code}): ${reply?.error || err.trim().split('\n')[0]}`));
     });
   });

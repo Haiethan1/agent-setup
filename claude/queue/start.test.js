@@ -715,7 +715,8 @@ async function main() {
     const readable = [put(repos, 'agent-setup/.git/HEAD'), put(repos, 'ValorantApp/.git/HEAD'), put(repos, 'ValorantApp-wt/queue-1/code'), put(repos, 'plain/notes')];
     const unwritable = [put(home, '.config/agy-otel.env'), put(home, '.agents/skills/a/SKILL.md'), put(home, '.local/share/claude/versions/1'),
       put(home, '.local/share/herdr-core/current/hc'), put(home, '.claude/statusline.js'),
-      put(home, '.gemini/config/mcp_config.json'), put(home, '.gemini/config/hooks.json'), put(home, '.gemini/antigravity-cli/bin/tool'), put(elsewhere, 'skill/SKILL.md'), put(elsewhere, 'bin/tool')];
+      put(home, '.gemini/config/mcp_config.json'), put(home, '.gemini/config/hooks.json'), put(home, '.gemini/antigravity-cli/bin/tool'),
+      put(home, '.gemini/config/plugins.json'), put(home, '.gemini/config/rules/r.md'), put(home, '.gemini/antigravity-cli/settings.json'), put(elsewhere, 'skill/SKILL.md'), put(elsewhere, 'bin/tool')];
     link(path.join(home, '.claude/skills/linked'), path.join(elsewhere, 'skill'));
     link(path.join(home, '.local/bin/tool'), path.join(elsewhere, 'bin/tool'));
     link(path.join(home, '.local/bin/later'), path.join(elsewhere, 'bin/not-yet'));

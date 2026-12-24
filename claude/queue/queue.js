@@ -150,7 +150,8 @@ const inRepo = (issue, repo) => `${issue.repository?.owner.login}/${issue.reposi
 function checkReviews({ repo, number, config }, { head, closes }, dir, failed, claudeAlone) {
   const file = recordFile(dir, repo, head);
   const now = readRecord(file);
-  const mergeLines = r => r.text.match(/^MERGE:.*$/gm) || [];
+  // Invisible characters and markup must not hide a "MERGE: owner".
+  const mergeLines = r => r.text.replace(/\p{Cf}/gu, '').split(/[\r\n\u{2028}\u{2029}]/u).filter(l => /^\W*MERGE\W*:/i.test(l));
   const claudeMay = r => !config.results || (mergeLines(r).length > 0 && mergeLines(r).every(l => l.trim() === 'MERGE: claude'));
   // Gemini's review may be missing only while it cannot run one, and only if it has not objected: it has none of
   // this commit, and its newest one of this PR, if any, passed.

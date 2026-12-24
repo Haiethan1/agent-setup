@@ -333,6 +333,7 @@ async function main() {
       () => alone('only a PR named', s => { s.pr.body = 'Part of #3'; s.prRefs = true; }),
       () => alone('gemini objected to an earlier commit', s => record(s, { [OLD]: { Gemini: said(reply('changes needed')) } })),
       () => alone('gemini passed an earlier commit without MERGE', s => record(s, { [OLD]: { Gemini: said('VERDICT: ok') } })),
+      () => alone('a second, hidden MERGE line', s => record(s, { [OLD]: { Gemini: said('MERGE: claude\n \u{200b}MERGE: owner\nVERDICT: ok') } })),
       () => alone('gemini left the merge to the owner', s => record(s, { [OLD]: { Gemini: said(reply('ok', 'MERGE: owner')) } })),
       () => alone('gemini newest earlier review objected', s => record(s, { [OLD]: { Gemini: said(reply('changes needed'), '2026-12-22T12:00:00Z') }, ['8'.repeat(40)]: { Gemini: said(reply()) } })),
       () => alone('gemini reviewed this commit earlier', s => record(s, { [HEAD]: { Gemini: said(reply('changes needed')) } })),
@@ -536,6 +537,8 @@ async function main() {
       assert.strictEqual(fs.existsSync(saw.home), false);
       stand(`console.log(JSON.stringify({ status: 'SUCCESS', response: 'VERDICT: ok', denied_actions: [{}] }));`);
       await assert.rejects(run, /tried to use a tool/);
+      stand(`console.log(JSON.stringify({ status: 'SUCCESS', response: 'it is broken', denied_actions: [{}] }));`);
+      assert.strictEqual(await run(), 'it is broken\nVERDICT: changes needed');
       stand(`console.log(JSON.stringify({ status: 'ERROR', response: '', error: 'quota' })); process.exit(1);`);
       await assert.rejects(run, /quota/);
       // The quota check's agy is isolated the same way.
