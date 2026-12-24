@@ -4,7 +4,7 @@ const assert = require('assert');
 const { execFileSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { REPOS, Refused, limitedLogin, globs, quickCheck, lock, merge } = require('./queue');
-const { runGemini, agySync, asksOwner } = require('./reviews');
+const { runGemini, runCodex, agySync, asksOwner, secondReviewers } = require('./reviews');
 
 const OWNER = 'Haiethan1';
 const HEAD = 'abc1234deadbeef0000000000000000000000001';
@@ -41,6 +41,7 @@ function makeState(name = 'ValorantApp', mutate = () => {}) {
     develop: DEVELOP,
     pr: {
       number: 12,
+      body: 'Written by: Codex',
       created_at: '2026-12-22T09:00:00Z',
       state: 'open',
       draft: false,
@@ -159,9 +160,10 @@ const depsFor = (state, extra = {}) => ({
   check: () => {},
   wait: async () => {},
   log: () => {},
-  geminiOut: () => false,
+  quotas: { Gemini: () => null, Codex: () => null },
+  codexLogDir: path.join(state.reviewDir, 'codex'),
   reviewDir: state.reviewDir,
-  reviewers: Object.fromEntries(['Claude', 'Gemini'].map(who => [who, async (prompt, opts) => {
+  reviewers: Object.fromEntries(['Claude', 'Gemini', 'Codex'].map(who => [who, async (prompt, opts) => {
     state.asked.push({ who, prompt, ...opts });
     if (state.says[who] === null) throw new Error(`${who} is down`);
     return state.says[who];
@@ -169,7 +171,67 @@ const depsFor = (state, extra = {}) => ({
   ...extra,
 });
 
+async function testCodex() {
+  const base = fs.mkdtempSync(path.join(scratch, 'codex-'));
+  const command = path.join(scratch, 'fake-codex');
+  const seen = path.join(scratch, 'codex-argv.json');
+  const stub = (events, { exit = 0, sandbox = 0, mcp = false } = {}) => fs.writeFileSync(command, `#!${process.execPath}
+const fs = require('fs');
+const args = process.argv.slice(2);
+const off = args.includes('mcp_servers."extra".enabled=false');
+if (args[0] === 'sandbox') process.exit(${sandbox});
+if (args[0] === 'mcp') {
+  console.log(JSON.stringify(off && !${mcp} ? [] : [{ name: 'extra', enabled: true }]));
+  process.exit(0);
+}
+fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({
+  args, prompt: fs.readFileSync(0, 'utf8'), cwd: process.cwd(), files: fs.readdirSync('.'), env: Object.keys(process.env)
+}));
+process.stdout.write(${JSON.stringify(events.map(e => JSON.stringify(e)).join('\n'))});
+process.exitCode = ${exit};
+`, { mode: 0o755 });
+  const message = text => ({ type: 'item.completed', item: { type: 'agent_message', text } });
+  const complete = { type: 'turn.completed' };
+  const run = () => runCodex('review this diff', base, { command });
+  stub([message(reply()), complete]);
+  process.env.QUEUE_CODEX_TEST_SECRET = 'fixture';
+  try { assert.strictEqual(await run(), reply()); }
+  finally { delete process.env.QUEUE_CODEX_TEST_SECRET; }
+  const { args, prompt, cwd, files, env } = JSON.parse(fs.readFileSync(seen, 'utf8'));
+  assert.deepStrictEqual(args.slice(0, 8), ['exec', '-p', 'worker-read', '--ephemeral', '--json', '--no-subagents', '--web-search', 'disabled']);
+  assert.deepStrictEqual(args.flatMap((arg, i) => arg === '--disable' ? [args[i + 1]] : []), [
+    'plugins', 'apps', 'shell_tool', 'unified_exec', 'image_generation', 'view_image', 'tool_suggest', 'sleep_tool',
+    'goals', 'computer_use', 'browser_use', 'in_app_browser', 'multi_agent', 'hooks', 'memories', 'skill_mcp_dependency_install',
+  ]);
+  assert.ok(args.includes(`projects={${JSON.stringify(cwd)}={trust_level="untrusted"}}`));
+  assert.ok(args.includes('mcp_servers."extra".enabled=false'));
+  assert.strictEqual(args.at(-1), '-');
+  assert.strictEqual(prompt, 'review this diff');
+  assert.deepStrictEqual(files, ['.git']);
+  assert.ok(cwd.startsWith(fs.realpathSync(base) + path.sep));
+  assert.ok(['QUEUE_CODEX_TEST_SECRET', 'GH_TOKEN', 'GITHUB_TOKEN'].every(k => !env.includes(k)));
+  for (const type of ['tool_call', 'command_execution', 'mcp_tool_call']) {
+    const tool = { type: 'item.started', item: { type } };
+    stub([tool, message(reply()), complete]);
+    await assert.rejects(run, /tried to use a tool/);
+    stub([tool, message(reply('changes needed')), message(reply())], { exit: 1 });
+    assert.match(await run(), /VERDICT: changes needed$/);
+    stub([tool, message('a bug'), complete]);
+    assert.strictEqual(await run(), 'a bug\nVERDICT: changes needed');
+    stub([tool, message(reply('ok', 'MERGE: owner')), complete]);
+    assert.match(await run(), /VERDICT: changes needed$/);
+  }
+  stub([message(reply())]);
+  await assert.rejects(run, /completed review/);
+  stub([complete], { sandbox: 1 });
+  await assert.rejects(run, /sandbox check failed/);
+  stub([complete], { mcp: true });
+  await assert.rejects(run, /MCP servers could not be disabled/);
+  assert.deepStrictEqual(fs.readdirSync(base), []);
+}
+
 async function main() {
+  await testCodex();
   // 1. Happy paths: ValorantApp (no --admin) and party-games (--admin).
   for (const [name, admin] of [['ValorantApp', false], ['party-games', true]]) {
     const state = makeState(name);
@@ -312,10 +374,105 @@ async function main() {
     assert.strictEqual(state.asked[0].model, 'sonnet');
   }
 
+  // Pick one independent second reviewer, using both quota windows and the saved verdict.
+  {
+    const log = (s, contents) => {
+      const dir = path.join(s.reviewDir, 'codex');
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'q-valorantapp-5.jsonl'), contents);
+    };
+    const job = (issue, mode = 'write') => JSON.stringify({ time: '2026-12-22T09:00:00Z', issue, mode }) + '\n';
+    const quota = (...windows) => () => windows.map(left => ({ left }));
+    const issue = { number: 5, repository: { name: 'ValorantApp', owner: { login: OWNER } } };
+    for (const [label, body, expected, reason, setup = () => {}, gemini = quota(40, 30), codex = quota(50, 30)] of [
+      ['no author line', '', ['Codex']],
+      ['Gemini wrote', 'Written by: Gemini', ['Codex']],
+      ['Codex wrote', 'Written by: Codex', ['Gemini']],
+      ['Claude wrote, tie', 'Written by: Claude', ['Gemini']],
+      ['compare lower window', 'Written by: Claude', ['Codex'], null, undefined, quota(90, 30), quota(60, 50)],
+      ['Codex quota below 3%', 'Written by: Claude', ['Gemini'], null, undefined, quota(5), quota(90, 2)],
+      ['Gemini quota below 3%, Codex at 3%', 'Written by: Claude', ['Codex'], null, undefined, quota(2, 90), quota(3)],
+      ['unreadable quota available', 'Written by: Claude', ['Codex'], null, undefined, quota(2), () => null],
+      ['fallback on failure', 'Written by: Claude', ['Gemini', 'Codex'], null, s => { s.says.Gemini = null; }],
+      ['fallback on empty reply', 'Written by: Claude', ['Gemini', 'Codex'], null, s => { s.says.Gemini = ''; }],
+      ['no fallback on objection', 'Written by: Claude', ['Gemini'], /Gemini review.*does not say/, s => { s.says.Gemini = 'needs a fix'; }],
+      ['keep saved approval despite quota', 'Written by: Claude', [], null, s => record(s, { [HEAD]: { Codex: said(reply()) } }), quota(99), quota(0)],
+      ['keep saved objection despite quota', 'Written by: Claude', [], /Codex review.*does not say/, s => record(s, { [HEAD]: { Codex: said(reply('changes needed')) } }), quota(99), quota(0)],
+      ['both named writers', 'Written by: Codex\nWritten by: Gemini', [], /owner merges/],
+      ['both writers by default and log', 'Part of #5', [], /owner merges/, s => log(s, job('ValorantApp#5'))],
+      ['write for issue in PR text', 'Written by: Claude\nPart of https://github.com/Haiethan1/ValorantApp/issues/5', ['Gemini'], null,
+        s => log(s, job('ValorantApp#5')), quota(10), quota(90)],
+      ['write for issue linked by GitHub', 'Written by: Claude', ['Gemini'], null,
+        s => { s.closes = [issue]; log(s, job('ValorantApp#5')); }, quota(10), quota(90)],
+      ['write for issue in title', 'Written by: Claude', ['Gemini'], null,
+        s => { s.pr.title = 'Fix #5'; log(s, job('ValorantApp#5')); }, quota(10), quota(90)],
+      ['unrelated write and linked read', 'Written by: Gemini\nPart of #5', ['Codex'], null,
+        s => log(s, job('party-games#5') + job('ValorantApp#5', 'read'))],
+      ['malformed JSON', 'Written by: Gemini', [], /owner merges/, s => log(s, '{')],
+      ['malformed log record', 'Written by: Gemini', [], /owner merges/, s => log(s, '{"mode":"write"}')],
+      ['unreadable log', 'Written by: Gemini', [], /owner merges/, s => {
+        log(s, '');
+        const file = path.join(s.reviewDir, 'codex', 'q-valorantapp-5.jsonl');
+        fs.unlinkSync(file);
+        fs.mkdirSync(file);
+      }],
+      ['Codex approval cannot cover new author info', 'Written by: Codex', [], /Codex review is ineligible/, s => record(s, { [HEAD]: { Codex: said(reply()) } })],
+    ]) {
+      const s = makeState('ValorantApp', s => {
+        s.pr.body = body;
+        s.says.Codex = reply();
+        setup(s);
+      });
+      const out = await merge('ValorantApp#12', depsFor(s, { quotas: { Gemini: gemini, Codex: codex } }));
+      assert.deepStrictEqual(s.asked.filter(a => a.who !== 'Claude').map(a => a.who), expected, label);
+      assert.strictEqual(out.result, reason ? 'refused' : 'merged', `${label}: ${out.reason}`);
+      assert.strictEqual(s.merges.length, reason ? 0 : 1, label);
+      if (reason) assert.match(out.reason, reason, label);
+    }
+    const outside = `${OWNER}/outside`;
+    assert.deepStrictEqual(secondReviewers(outside, { body: 'Written by: Gemini' }, [], scratch), ['Gemini']);
+
+    const edited = makeState('ValorantApp', s => {
+      s.pr.body = 'Written by: Gemini';
+      s.says.Codex = reply();
+      s.closes = [issue];
+    });
+    const editedResult = await merge('ValorantApp#12', depsFor(edited, { check: () => log(edited, job('ValorantApp#5')) }));
+    assert.match(editedResult.reason, /owner merges/);
+    assert.strictEqual(edited.merges.length, 0);
+
+    for (const [label, gemini, codex, history, result] of [
+      ['only Codex allowed and out', quota(99), quota(2), {}, 'merged'],
+      ['both allowed and out', quota(1), quota(2), {}, 'merged'],
+      ['allowed Codex unreadable', quota(1), () => null, {}, 'refused'],
+      ['newest second review is a Codex objection', quota(1), quota(2), {
+        [OLD]: { Codex: said(reply('changes needed'), '2026-12-22T12:00:00Z') },
+        ['8'.repeat(40)]: { Gemini: said(reply()) },
+      }, 'refused'],
+      ['newest second review is a Codex approval', quota(1), quota(2), {
+        [OLD]: { Codex: said(reply(), '2026-12-22T12:00:00Z') },
+        ['8'.repeat(40)]: { Gemini: said(reply('changes needed')) },
+      }, 'merged'],
+    ]) {
+      const s = makeState('ValorantApp', s => {
+        s.pr.body = `Closes #5\nWritten by: ${label.startsWith('only Codex') ? 'Gemini' : 'Claude'}`;
+        s.says.Codex = null;
+        record(s, history);
+      });
+      const out = await merge('ValorantApp#12', depsFor(s, { quotas: { Gemini: gemini, Codex: codex } }));
+      assert.strictEqual(out.result, result, `${label}: ${out.reason}`);
+    }
+  }
+
   // Gemini out: one Claude review is enough, unless the work is high-impact or Gemini did post on this commit.
   {
     const alone = (label, mutate, { out = true, tagged = false } = {}) => {
-      const state = makeState('ValorantApp', s => { s.says.Gemini = null; s.pr.body = 'Closes #5'; mutate(s); });
+      const state = makeState('ValorantApp', s => {
+        s.says.Gemini = null;
+        s.pr.body = 'Closes #5';
+        mutate(s);
+        s.pr.body += '\nWritten by: Codex';
+      });
       const gh = fakeGh(state);
       const issue = n => JSON.stringify({ user: { login: OWNER }, labels: tagged && n === '5' ? [{ name: 'high-impact' }] : [], ...(state.prRefs && { pull_request: {} }) });
       const login = () => (...args) => {
@@ -323,7 +480,8 @@ async function main() {
         if (n) return issue(n);
         return gh(...args);
       };
-      return merge('ValorantApp#12', depsFor(state, { login, geminiOut: () => out })).then(r => [label, r]);
+      const quotas = { Gemini: () => [{ left: out ? 2 : 3 }], Codex: () => null };
+      return merge('ValorantApp#12', depsFor(state, { login, quotas })).then(r => [label, r]);
     };
     const [, merged] = await alone('normal', () => {});
     assert.strictEqual(merged.result, 'merged', merged.reason);
@@ -348,7 +506,7 @@ async function main() {
       () => alone('someone else renamed it', s => { s.events = [{ event: 'renamed', actor: { login: 'other' } }]; }),
       () => alone('another repo named', s => { s.pr.body = 'Closes #3\nPart of x/y#4'; }),
       () => alone('closes an issue elsewhere', s => { s.closes = [{ number: 5, repository: { name: 'other', owner: { login: OWNER } } }]; }),
-      () => alone('gemini said no', s => { s.says.Gemini = reply('changes needed'); }),
+      () => alone('gemini said no', s => { s.says.Gemini = reply('changes needed'); }, { out: false }),
     ]) {
       const [label, r] = await run();
       assert.strictEqual(r.result, 'refused', label);

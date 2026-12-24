@@ -9,6 +9,7 @@ const notify = require('./notify');
 const report = require('./report');
 
 const ROOT = path.resolve(__dirname, '..', '..'); // this copy of agent-setup
+const CODEX = { repos: ['ValorantApp', 'party-games'], write: false };
 const MAX_WORKERS = 3;
 const UI_PORT = 47620; // the owner's status page (ui.js): workers can neither reach it nor answer in its place
 const uiToken = home => path.join(home, '.claude', 'queue', 'ui-token');
@@ -1037,4 +1038,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')} (for new workers)`];
 });
 
-module.exports = { UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };
+module.exports = { CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };
