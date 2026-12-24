@@ -29,6 +29,8 @@ fs.mkdirSync(repo);
 git('init', '-q', '-b', 'develop');
 write('target.txt', 'ok\n');
 write('same.txt', 'base\n');
+write('a.txt', 'base\n');
+write('b.txt', 'base\n');
 const long = changed => Array.from({ length: 12 }, (_, i) => (changed === i ? 'changed' : `line ${i}`)).join('\n') + '\n';
 write('long.txt', long());
 git('add', '.');
@@ -58,6 +60,11 @@ heads.twice = branch('twice', develop, () => write('long.txt', long(6).replace('
 heads.onEdit = branch('onEdit', heads.edit, () => write('child.txt', 'z\n'));
 heads.onTwo = branch('onTwo', heads.two, () => write('child.txt', 'y\n'));
 heads.child = branch('child', heads.ref, () => write('child.txt', 'x\n'));
+heads.devA = branch('devA', develop, () => write('a.txt', 'dev\n'));
+heads.pr1B = branch('pr1B', heads.devA, () => write('b.txt', 'one\n'));
+heads.pr2AB = branch('pr2AB', develop, () => { write('a.txt', 'two\n'); write('b.txt', 'two\n'); });
+heads.stackA = branch('stackA', develop, () => write('a.txt', 'one\n'));
+heads.stackB = branch('stackB', heads.stackA, () => write('b.txt', 'one\n'));
 
 const pr = (number, ref, base = 'develop', extra = {}) => ({ number, draft: false, user: { login: 'Haiethan1' },
   head: { ref, sha: heads[ref], repo: { full_name: 'Haiethan1/ValorantApp' } }, base: { ref: base }, ...extra });
@@ -117,6 +124,12 @@ async function main() {
   assert.match(out.text, /conflict: #2 with develop, #1 in/);
   out = await run([pr(1, 'edit'), pr(2, 'onEdit', 'edit'), pr(3, 'editToo')]);
   assert.match(out.text, /conflict: #3 with #1 in/);
+
+  // A PR that conflicts with develop (or an earlier PR's base) in one file and with that PR in another names both.
+  out = await run([pr(1, 'pr1B'), pr(2, 'pr2AB')], { base: heads.devA });
+  assert.match(out.text, /conflict: #2 with develop, #1 in/);
+  out = await run([pr(1, 'stackA'), pr(2, 'stackB', 'stackA'), pr(3, 'pr2AB')]);
+  assert.match(out.text, /conflict: #3 with #1, #2 in/);
 
   out = await run([pr(1, 'one'), pr(2, 'two'), pr(3, 'onTwo', 'two')]);
   assert.match(out.text, /#3 left out: it is stacked on #2/);

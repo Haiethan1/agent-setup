@@ -61,11 +61,10 @@ function mergeable(target, prs) {
   return inClone(target, ({ git, must }) => {
     const merged = [], conflicts = [];
     const unmerged = () => must('diff', '--name-only', '--diff-filter=U');
-    const clashes = (base, head) => {
-      must('checkout', '--quiet', '--detach', base);
-      if (git(...merge(head)).status === 0) return false;
-      must('merge', '--abort');
-      return true;
+    const clashes = (base, head, fork) => {
+      const r = git('merge-tree', '--write-tree', '--quiet', ...(fork ? [`--merge-base=${fork}`] : []), base, head);
+      if (r.status === 0 || r.status === 1) return r.status === 1;
+      q.refuse(`git merge-tree failed: ${why(r)}`);
     };
     for (const pr of prs) {
       if (pr.on && !merged.some(m => m.number === pr.on)) { conflicts.push(`#${pr.number} left out: it is stacked on #${pr.on}`); continue; }
@@ -78,14 +77,12 @@ function mergeable(target, prs) {
       if (!files.length) q.refuse(`could not merge #${pr.number}: ${why(r)}`);
       must('merge', '--abort');
       // File names cannot tell which side it conflicts with (renames, shared files), so try the merges.
-      const [at] = must('rev-parse', 'HEAD');
       const own = clashes(target.develop, pr.head);
-      // A partner: this PR merges onto where that one started, but not onto its head. So only its own commits count.
+      // Use where m started as the merge base so only m's own commits are checked against pr.
       const partners = merged.filter(m => {
         const [fork] = must('merge-base', merged.find(x => x.number === m.on)?.head || target.develop, m.head);
-        return !clashes(fork, pr.head) && clashes(m.head, pr.head);
+        return clashes(m.head, pr.head, fork);
       });
-      must('checkout', '--quiet', '--detach', at);
       // No single partner and develop is fine: it takes several of them together.
       const sides = [...(own ? ['develop'] : []), ...(partners.length || own ? partners : merged).map(p => `#${p.number}`)];
       conflicts.push(`conflict: #${pr.number} with ${sides.join(', ')} in ${files.slice(0, 5).join(', ')}`);
