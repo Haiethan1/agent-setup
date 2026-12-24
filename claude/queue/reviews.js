@@ -41,27 +41,35 @@ function agySync(command, args, options, { home = os.homedir(), base = path.join
 
 function runGemini(prompt, base, { home, command = bin('agy') } = {}) {
   const box = isolate(base, home);
-  const child = spawn('/usr/bin/sandbox-exec', box.argv(command, ['-p', prompt, '--model', GEMINI_MODEL, '--sandbox',
-    '--disable-slash-commands', '--output-format', 'json', '--print-timeout', '900s']),
-  { ...box.options, stdio: ['ignore', 'pipe', 'pipe'], timeout: 960000 });
+  let child;
+  try {
+    child = spawn('/usr/bin/sandbox-exec', box.argv(command, ['-p', prompt, '--model', GEMINI_MODEL, '--sandbox',
+      '--disable-slash-commands', '--output-format', 'json', '--print-timeout', '900s']),
+    { ...box.options, stdio: ['ignore', 'pipe', 'pipe'], timeout: 960000 });
+  } catch (e) { box.remove(); return Promise.reject(e); } // an over-long prompt throws here (E2BIG)
   return new Promise((resolve, reject) => {
     let out = '', err = '';
     child.stdout.setEncoding('utf8').on('data', d => { out += d; });
     child.stderr.setEncoding('utf8').on('data', d => { err += d; });
-    child.on('error', reject);
+    child.on('error', e => { box.remove(); reject(e); });
     child.on('close', code => {
       box.remove();
       let reply;
       try { reply = JSON.parse(out); } catch {}
       // A tool attempt voids an "ok". Anything else it said still counts, so an objection is not rolled again.
       const tried = Boolean(reply?.denied_actions?.length);
-      if (code === 0 && reply?.status === 'SUCCESS' && reply.response && !(tried && verdictEvent(reply.response, false) === 'approve'))
+      if (code === 0 && reply?.status === 'SUCCESS' && reply.response && !(tried && verdictEvent(reply.response, false) === 'approve' && !asksOwner(reply.response)))
         return resolve(tried ? `${reply.response}\nVERDICT: changes needed` : reply.response);
       reject(new Error(tried ? 'Gemini tried to use a tool'
         : `Gemini failed (exit ${code}): ${reply?.error || err.trim().split('\n')[0]}`));
     });
   });
 }
+
+// Whether a reply mentions "MERGE: owner" however it is dressed up: only its letters count, so markup, numbering,
+// wide or control characters cannot split it. A false match only leaves the merge to the owner.
+const asksOwner = text => [text, text.replace(/\x1b\[[0-9;]*[A-Za-z]|<[^>]*>/g, '')]
+  .some(t => t.normalize('NFKC').replace(/\P{L}/gu, '').toLowerCase().includes('mergeowner'));
 
 const REVIEWERS = {
   Claude: (prompt, { base, model }) => runReviewer(model, prompt, base, bin('claude')),
@@ -114,4 +122,4 @@ async function reviewHead({ run, repo, pr, head, develop, listed, issues, owner,
   return { failed };
 }
 
-module.exports = { reviewHead, readRecord, recordFile, lastGemini, runGemini, agySync, bin, REVIEWERS };
+module.exports = { reviewHead, readRecord, recordFile, lastGemini, runGemini, asksOwner, agySync, bin, REVIEWERS };

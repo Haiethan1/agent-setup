@@ -8,7 +8,7 @@
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), net = require('net'), os = require('os'), path = require('path');
 const { parsePr, onlyOwnerPushed } = require('../skills/review-pr/review');
-const { reviewHead, readRecord, recordFile, lastGemini, agySync, bin, REVIEWERS } = require('./reviews');
+const { reviewHead, readRecord, recordFile, lastGemini, asksOwner, agySync, bin, REVIEWERS } = require('./reviews');
 
 const OWNER = 'Haiethan1';
 const OWNER_LABELS = ['needs-owner', 'needs-human', 'agent:waiting'];
@@ -152,7 +152,7 @@ function checkReviews({ repo, number, config }, { head, closes }, dir, failed, c
   const now = readRecord(file);
   // Invisible characters and markup must not hide a "MERGE: owner".
   const mergeLines = r => r.text.replace(/\p{Cf}/gu, '').split(/[\r\n\u{2028}\u{2029}]/u).filter(l => /^\W*MERGE\W*:/i.test(l));
-  const claudeMay = r => !config.results || (mergeLines(r).length > 0 && mergeLines(r).every(l => l.trim() === 'MERGE: claude'));
+  const claudeMay = r => !config.results || (mergeLines(r).length > 0 && mergeLines(r).every(l => l.trim() === 'MERGE: claude') && !asksOwner(r.text));
   // Gemini's review may be missing only while it cannot run one, and only if it has not objected: it has none of
   // this commit, and its newest one of this PR, if any, passed.
   const last = !now.Gemini && lastGemini(dir, repo, number);

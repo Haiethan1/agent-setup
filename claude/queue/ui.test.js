@@ -135,6 +135,24 @@ async function main() {
   require('child_process').execFileSync('/usr/bin/mkfifo', [ref]);
   assert.strictEqual(ui.branchOf('party-games#7', home), null);
 
+  // problem(): why the posted reviews of a head are not all ok.
+  {
+    const { problem } = ui;
+    const head = 'abc1234ffff';
+    const rev = (who, sha, verdict, mine = true) =>
+      ({ viewerDidAuthor: mine, body: `## Automated review (${who})\n\nCommit ${sha}\n\nVERDICT: ${verdict}\n\nfooter` });
+    const c = rev('Claude sonnet', 'abc1234', 'ok'), g = rev('Gemini', 'abc1234', 'ok');
+
+    assert.strictEqual(problem([c, g], head), null);
+    assert.match(problem([c, { ...g, includesCreatedEdit: true }], head), /edited/);
+    assert.match(problem([c, g, { viewerDidAuthor: true, includesCreatedEdit: true, body: 'heading removed' }], head), /edited/);
+    assert.strictEqual(problem([c, g, { viewerDidAuthor: false, includesCreatedEdit: true, body: 'x' }], head), null);
+    assert.match(problem([c], head), /Gemini/);                                        // one review only
+    assert.match(problem([c, rev('Gemini', '999999f', 'ok')], head), /Gemini/);        // reviewed an older commit
+    assert.match(problem([c, g, rev('Gemini', 'abc1234', 'changes needed')], head), /Gemini/); // latest wins
+    assert.match(problem([c, rev('Gemini', 'abc1234', 'ok', false)], head), /Gemini/); // someone else's comment
+  }
+
   // Stages.
   const head = 'abcdef1234';
   const review = (who, verdict) => ({ viewerDidAuthor: true, body: `## Automated review (${who})\n${head.slice(0, 7)}\nVERDICT: ${verdict}` });

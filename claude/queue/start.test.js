@@ -721,6 +721,11 @@ async function main() {
     link(path.join(home, '.claude/skills/linked'), path.join(elsewhere, 'skill'));
     link(path.join(home, '.local/bin/tool'), path.join(elsewhere, 'bin/tool'));
     link(path.join(home, '.local/bin/later'), path.join(elsewhere, 'bin/not-yet'));
+    for (const d of ['config', 'config/rules', 'antigravity-cli/bin', 'antigravity-cli/builtin', 'antigravity-cli/plugins', 'antigravity-cli/plugin_cli_shims']) {
+      const target = put(elsewhere, 'dotfiles', d, 'f');
+      link(path.join(home, '.gemini', d, 'linked'), target);
+      unwritable.push(target);
+    }
     const writable = [put(home, '.local/share/other/cache'), put(elsewhere, 'bin/neighbour')];
     // Other sessions source these into their shell: no changing one, no adding one, still readable.
     const snapshot = put(home, '.claude/shell-snapshots/snapshot-zsh-old.sh');

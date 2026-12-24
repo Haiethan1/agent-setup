@@ -4,7 +4,7 @@ const assert = require('assert');
 const { execFileSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { REPOS, Refused, limitedLogin, globs, quickCheck, lock, merge } = require('./queue');
-const { runGemini, agySync } = require('./reviews');
+const { runGemini, agySync, asksOwner } = require('./reviews');
 
 const OWNER = 'Haiethan1';
 const HEAD = 'abc1234deadbeef0000000000000000000000001';
@@ -184,6 +184,10 @@ async function main() {
     assert.strictEqual(call.includes('--admin'), admin, `${name}: --admin`);
   }
 
+  for (const line of ['**M**ERGE: owner', '1. MERGE: owner', '<!-- note -->MERGE: owner', 'MER<!-- x -->GE: owner', 'M\x08ERGE: owner', 'MER\x00GE: owner',
+    '\x1b0mMERGE: owner', 'M\x1b[0mERGE: owner', 'MERGE\uff1a owner', 'MERGE: **owner**', '\u200bMERGE: owner']) assert.ok(asksOwner(`MERGE: claude\n${line}\nVERDICT: ok`), JSON.stringify(line));
+  assert.ok(!asksOwner(reply()));
+
   // 2. Refused cases with NO merge call.
   const refusedCases = [
     ['contributor PR', 'ValorantApp#12', /contributors/, s => { s.pr.user.login = 'someone'; }],
@@ -201,6 +205,7 @@ async function main() {
     ['record is for another commit', 'ValorantApp#12', /no Claude review/, s => { s.says = { Claude: null, Gemini: null }; record(s, { [OLD]: { Claude: said(reply()), Gemini: said(reply()) } }); }],
     ['reply without a verdict', 'ValorantApp#12', /does not say "VERDICT: ok"/, s => { s.says.Claude = 'looks fine'; }],
     ['MERGE: owner', 'ValorantApp#12', /MERGE: claude/, s => { s.says.Claude = reply('ok', 'MERGE: owner'); }],
+    ['split MERGE: owner beside MERGE: claude', 'ValorantApp#12', /MERGE: claude/, s => { s.says.Claude = reply('ok', 'MERGE: claude\n**M**ERGE: owner'); }],
     ['no MERGE line', 'ValorantApp#12', /MERGE: claude/, s => { s.says.Gemini = 'VERDICT: ok'; }],
     ['binary file in the diff', 'ValorantApp#12', /cannot be reviewed/, s => { s.diff += 'Binary files a/x and b/x differ\n'; }],
     ['damaged record', 'ValorantApp#12', /could not check/, s => { fs.writeFileSync(recordPath(s), '{'); }],
@@ -538,6 +543,11 @@ async function main() {
       assert.strictEqual(fs.existsSync(saw.home), false);
       stand(`console.log(JSON.stringify({ status: 'SUCCESS', response: 'VERDICT: ok', denied_actions: [{}] }));`);
       await assert.rejects(run, /tried to use a tool/);
+      stand(`console.log(JSON.stringify({ status: 'SUCCESS', response: 'MERGE: owner\\nVERDICT: ok', denied_actions: [{}] }));`);
+      assert.strictEqual(await run(), 'MERGE: owner\nVERDICT: ok\nVERDICT: changes needed');
+      // A prompt too long to pass leaves no HOME behind.
+      await assert.rejects(runGemini('x'.repeat(2 << 20), reviews, { home, command: fake }), /E2BIG/);
+      assert.deepStrictEqual(fs.readdirSync(reviews).filter(n => n.startsWith('gemini-')), []);
       stand(`console.log(JSON.stringify({ status: 'SUCCESS', response: 'it is broken', denied_actions: [{}] }));`);
       assert.strictEqual(await run(), 'it is broken\nVERDICT: changes needed');
       stand(`console.log(JSON.stringify({ status: 'ERROR', response: '', error: 'quota' })); process.exit(1);`);

@@ -188,7 +188,7 @@ function oldWorkers(names, dir = q.STATE_DIR, port = w.UI_PORT) {
   });
 }
 
-module.exports = { token, stage, workerRows, branchOf, server, oldWorkers };
+module.exports = { token, stage, workerRows, branchOf, server, oldWorkers, problem };
 
 if (!isMainThread && workerData?.rows) parentPort.postMessage(workerRows(workerData.rows));
 

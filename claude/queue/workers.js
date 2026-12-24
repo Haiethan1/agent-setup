@@ -80,10 +80,14 @@ function unrelated(repos, root) {
     .filter(d => !needed.some(k => `${k}${path.sep}`.startsWith(`${real(d)}${path.sep}`)));
 }
 
+// Your own agy runs what these name, outside any sandbox, so it could write queue merge's review record.
+const AGY_FOLDERS = ['config', 'antigravity-cli/bin', 'antigravity-cli/builtin', 'antigravity-cli/plugins', 'antigravity-cli/plugin_cli_shims'].map(n => `.gemini/${n}`);
+
 // Links in these folders point at files you later run or load, so their targets are protected too.
 function linkTargets(home) {
   const folders = [], files = [];
-  for (const dir of ['.claude/skills', '.claude/agents', '.claude/commands', '.local/bin', '.agents/skills', '.gemini/config/skills', '.gemini/config/plugins'].map(n => path.join(home, n))) {
+  for (const dir of ['.claude/skills', '.claude/agents', '.claude/commands', '.local/bin', '.agents/skills',
+    ...AGY_FOLDERS, '.gemini/config/rules', '.gemini/config/skills', '.gemini/config/plugins'].map(n => path.join(home, n))) {
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
     for (const entry of entries.filter(x => x.isSymbolicLink())) {
@@ -109,8 +113,7 @@ function guarded({ home = os.homedir(), root = ROOT, repos = reposDir() } = {}) 
     secret: [...at('.ssh', '.config/gh'), ...unrelated(repos, root)],
     secretFiles: [notify.webhookFile(home), ...at('.claude/.credentials.json', '.claude/history.jsonl', '.zsh_history')],
     folders: [...links.folders, ...at('.agents/skills', '.local/share/claude', '.local/share/herdr-core'), ...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.claude/shell-snapshots', '.claude/skills', '.claude/agents', '.claude/commands', '.claude/plugins', '.local/bin', 'Library/LaunchAgents',
-      // Your own agy runs what these name, outside any sandbox, so it could write queue merge's review record.
-      '.gemini/config', '.gemini/antigravity-cli/bin', '.gemini/antigravity-cli/builtin', '.gemini/antigravity-cli/plugins', '.gemini/antigravity-cli/plugin_cli_shims',
+      ...AGY_FOLDERS,
       '.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'), root, path.join(repos, 'agent-setup'),
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))],
     // A checkout's config can name programs that the owner's next git command runs. git still works without
