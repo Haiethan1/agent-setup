@@ -207,6 +207,13 @@ fs.mkdirSync(nonGit, { recursive: true });
 // 1. Usage errors (exit 2)
 const home = makeHome('home1', STUB_CODE);
 const env = makeEnv(home);
+// Queue workers must not start Codex directly while the helper is unavailable.
+for (const args of [['read', 'hello'], ['write', 'hello'], ['quota'], ['quota', '--json']]) {
+  const r = runCli(args, mainRepo, makeEnv(home, { QUEUE_WORKER: 'test#1' }));
+  assert.strictEqual(r.status, 6);
+  assert.match(r.stderr, /Codex is off for this repo/);
+}
+assert.ok(!fs.existsSync(path.join(home, '.stub.log')), 'worker started codex');
 for (const badArgs of [[], ['read'], ['bad', 'hi'], ['read', 'hi', 'extra'], ['quota', '--bad'], ['quota', 'x', 'y']]) {
   const r = runCli(badArgs, mainRepo, env);
   assert.strictEqual(r.status, 2, `expected exit 2 for ${JSON.stringify(badArgs)}, got ${r.status}`);
