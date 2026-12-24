@@ -75,7 +75,8 @@ function configSetsSandboxMode(home) {
   if (!stat.isFile() && !stat.isSymbolicLink()) return true;
   try {
     const content = fs.readFileSync(configPath, 'utf8');
-    return /^\s*sandbox_mode\s*=/m.test(content);
+    // Any line that is not a comment: the key can be quoted, dotted or inside an inline table.
+    return /^(?!\s*#).*sandbox_mode/m.test(content);
   } catch {
     return true;
   }
@@ -197,8 +198,9 @@ function quota() {
       }
     };
 
+    child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
-      buf += chunk.toString('utf8');
+      buf += chunk;
       let nl;
       while ((nl = buf.indexOf('\n')) !== -1) {
         const line = buf.slice(0, nl);
@@ -395,8 +397,11 @@ function runCodexExec({ codexBin, cleanEnv, cwd, timeoutSec, mode, projectsArg, 
       }
     };
 
+    child.stdout.setEncoding('utf8'); // a character can be split between two chunks
+    child.stderr.setEncoding('utf8');
+
     child.stdout.on('data', (chunk) => {
-      outBuf += chunk.toString('utf8');
+      outBuf += chunk;
       let nl;
       while ((nl = outBuf.indexOf('\n')) !== -1) {
         const line = outBuf.slice(0, nl);
@@ -406,7 +411,7 @@ function runCodexExec({ codexBin, cleanEnv, cwd, timeoutSec, mode, projectsArg, 
     });
 
     child.stderr.on('data', (chunk) => {
-      errBuf += chunk.toString('utf8');
+      errBuf += chunk;
       let nl;
       while ((nl = errBuf.indexOf('\n')) !== -1) {
         const line = errBuf.slice(0, nl);
@@ -478,6 +483,9 @@ async function run(mode, brief, opts = {}) {
     return { exitCode: 5, error: 'refused: ~/.codex/config.toml sets sandbox_mode' };
   }
 
+  // Everything Codex does starts at the top: the profiles' ".env" rule only covers what is below its folder.
+  const top = repo.worktree;
+
   const sandboxCheck = spawnSync(
     codexBin,
     [
@@ -489,7 +497,7 @@ async function run(mode, brief, opts = {}) {
       '-c',
       'test -r . && ! test -r "$HOME/.codex/auth.json"',
     ],
-    { cwd, env: cleanEnv, encoding: 'utf8', timeout: 60000 }
+    { cwd: top, env: cleanEnv, encoding: 'utf8', timeout: 60000 }
   );
   if (sandboxCheck.error || sandboxCheck.status !== 0) {
     return { exitCode: 5, error: `refused: sandbox check failed for profile worker-${mode}` };
@@ -500,7 +508,7 @@ async function run(mode, brief, opts = {}) {
   const mcpBaseArgs = ['mcp', 'list', '--json', '--disable', 'plugins', '--disable', 'apps', '-c', projectsArg];
   const warnings = [];
 
-  const firstMcp = spawnSync(codexBin, mcpBaseArgs, { cwd, env: cleanEnv, encoding: 'utf8', timeout: 60000 });
+  const firstMcp = spawnSync(codexBin, mcpBaseArgs, { cwd: top, env: cleanEnv, encoding: 'utf8', timeout: 60000 });
   if (firstMcp.error || firstMcp.status !== 0) {
     return { exitCode: 5, error: 'refused: could not list MCP servers' };
   }
@@ -517,7 +525,7 @@ async function run(mode, brief, opts = {}) {
       mcpFlags.push('-c', `mcp_servers.${name}.enabled=false`);
     }
     const secondMcp = spawnSync(codexBin, [...mcpBaseArgs, ...mcpFlags], {
-      cwd,
+      cwd: top,
       env: cleanEnv,
       encoding: 'utf8',
       timeout: 60000,
@@ -561,7 +569,7 @@ async function run(mode, brief, opts = {}) {
   const result = await runCodexExec({
     codexBin,
     cleanEnv,
-    cwd,
+    cwd: top,
     timeoutSec,
     mode,
     projectsArg,

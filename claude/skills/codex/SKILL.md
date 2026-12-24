@@ -45,4 +45,5 @@ Env settings:
 - Make prompts self-contained with goal, paths, constraints, and expected output.
 - Name any skill the brief needs (Codex has no conversation context).
 - The wrapper prepends `agy/AGENTS.md` (and the worktree's `AGENTS.md` when invoked from CLI).
+- From a linked worktree Codex can still read the main checkout, `.env` files included: don't use it where those hold real secrets.
 - Check `git diff --stat` and run/verify tests yourself before committing.

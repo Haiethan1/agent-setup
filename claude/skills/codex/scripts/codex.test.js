@@ -279,6 +279,14 @@ assert.ok(wtExec.args.includes('high'));
 const wtProjects = `projects={${JSON.stringify(wtDir)}={trust_level="untrusted"},${JSON.stringify(mainRepo)}={trust_level="untrusted"}}`;
 assert.ok(wtExec.args.includes(wtProjects), `unexpected projects arg: ${wtExec.args.join(' ')}`);
 
+// From a subfolder, Codex still starts at the top, so the profiles' .env rule covers the whole repo.
+fs.mkdirSync(path.join(wtDir, 'sub'));
+setStubCfg(home, { mcpServers: [{ name: 'alpha', enabled: true }], message: '—'.repeat(100000) });
+r = runCli(['read', 'hi'], path.join(wtDir, 'sub'), env);
+assert.strictEqual(r.status, 0, r.stderr);
+assert.strictEqual(r.stdout.trim(), '—'.repeat(100000), 'non-ASCII text split between chunks');
+for (const call of readStubLog(home).filter((x) => x.args[0] !== 'app-server')) assert.strictEqual(call.cwd, wtDir, call.args[0]);
+
 // 4. Safety refusals (exit 5)
 // 4a. HOME/.codex/config.toml sets sandbox_mode
 const homeCfg = makeHome('home-cfg', STUB_CODE);
@@ -287,6 +295,9 @@ r = runCli(['read', 'hi'], mainRepo, makeEnv(homeCfg));
 assert.strictEqual(r.status, 5, r.stderr);
 assert.ok(!r.stderr.includes('SECRET_CANARY'), 'must never print config.toml contents');
 assert.ok(!r.stdout.includes('SECRET_CANARY'), 'must never print config.toml contents');
+
+fs.writeFileSync(path.join(homeCfg, '.codex', 'config.toml'), 'profiles = { a = { "sandbox_mode" = "read-only" } }\n');
+assert.strictEqual(runCli(['read', 'hi'], mainRepo, makeEnv(homeCfg)).status, 5);
 
 // 4b. sandbox check fails
 setStubCfg(home, { sandboxExit: 1 });
