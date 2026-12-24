@@ -1,4 +1,5 @@
 // node merge-gate.test.js
+require('../queue/test-home');
 const assert = require('assert');
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');

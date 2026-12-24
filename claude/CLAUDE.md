@@ -32,8 +32,8 @@
   `antigravity` skill says what they do.
 - Claude stays responsible for planning, reviewing delegated output, and final answers.
 - **herdr (`hc`) is the transport, agy is the worker.** The herdr-core skill says to prefer hc over
-  your own sub-agent tool. Read that as: run Gemini workers in hc terminals via the `gemini`
-  template when they should be visible or interactive (see the antigravity skill). It does not
+  your own sub-agent tool. Read that as: run Gemini workers in hc terminals with `agy-tab.sh`
+  when they should be visible or interactive (see the antigravity skill). It does not
   mean spawning Claude subagents in hc in place of agy delegation. Also use hc for slow
   builds/tests so the session stays reachable.
 

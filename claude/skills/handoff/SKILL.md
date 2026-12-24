@@ -18,6 +18,8 @@ Don't summarize from memory of the conversation alone; check what's actually tru
 - Issues created or edited this session, and anything labelled `needs-owner` if the repo uses it.
 - Still-running work: REPL `running()`, background shell tasks, agy/hc jobs. Either finish them, or list them as
   "still running" with where their output will land.
+- Terminals this session started (`hc ls --all`, parent is `$HC_TERMINAL_ID`): once their results are recorded,
+  `hc kill <t>; hc rm <t>`. List other sessions' idle agents for the user; don't close them.
 - Uncommitted or uncommitted-and-unpushed work in any worktree. **Don't commit or push just to tidy up** unless the
   user asks: list it instead.
 

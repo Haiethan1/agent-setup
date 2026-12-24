@@ -1,3 +1,4 @@
+require('./test-home');
 // node claude/queue/ui.test.js. Never runs the real queue CLI or touches ~/.claude/queue.
 const assert = require('assert');
 const { spawn } = require('child_process');
