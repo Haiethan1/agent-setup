@@ -81,7 +81,7 @@ function unrelated(repos, root) {
 }
 
 // Your own agy runs what these name, outside any sandbox, so it could write queue merge's review record.
-const AGY_FOLDERS = ['config', 'antigravity-cli/bin', 'antigravity-cli/builtin', 'antigravity-cli/plugins', 'antigravity-cli/plugin_cli_shims'].map(n => `.gemini/${n}`);
+const AGY_FOLDERS = ['config', 'skills', 'extensions', 'antigravity-cli/skills', 'antigravity-cli/bin', 'antigravity-cli/builtin', 'antigravity-cli/plugins', 'antigravity-cli/plugin_cli_shims'].map(n => `.gemini/${n}`);
 
 // Links in these folders point at files you later run or load, so their targets are protected too.
 function linkTargets(home) {
@@ -124,7 +124,7 @@ function guarded({ home = os.homedir(), root = ROOT, repos = reposDir(), env = p
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))],
     // A checkout's config can name programs that the owner's next git command runs. git still works without
     // writing it; only upstream tracking is not recorded.
-    files: [...links.files, ...at('.config/agy-otel.env', '.claude/statusline.js', '.gemini/antigravity-cli/settings.json', '.gemini/GEMINI.md', '.gemini/AGENTS.md'), ...worktreeFiles(repos),
+    files: [...links.files, ...at('.config/agy-otel.env', '.claude/statusline.js', '.gemini/antigravity-cli/settings.json', '.gemini/antigravity-cli/hooks.json', '.gemini/GEMINI.md', '.gemini/AGENTS.md'), ...worktreeFiles(repos),
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'config.worktree')),
       ...at('.claude/settings.json', '.claude/settings.local.json', '.claude/CLAUDE.md', '.claude.json',
       '.zshrc', '.zshenv', '.zprofile', '.zlogin', '.bashrc', '.bash_profile', '.profile', '.gitconfig'),

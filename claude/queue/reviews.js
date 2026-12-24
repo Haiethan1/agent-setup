@@ -58,7 +58,7 @@ function runGemini(prompt, base, { home, command = bin('agy') } = {}) {
       try { reply = JSON.parse(out); } catch {}
       // A tool attempt voids an "ok". Anything else it said still counts, so an objection is not rolled again.
       const tried = Boolean(reply?.denied_actions?.length);
-      if (code === 0 && reply?.status === 'SUCCESS' && reply.response && !(tried && verdictEvent(reply.response, false) === 'approve' && !asksOwner(reply.response)))
+      if (code === 0 && reply?.status === 'SUCCESS' && typeof reply.response === 'string' && reply.response && !(tried && verdictEvent(reply.response, false) === 'approve' && !asksOwner(reply.response)))
         return resolve(tried ? `${reply.response}\nVERDICT: changes needed` : reply.response);
       reject(new Error(tried ? 'Gemini tried to use a tool'
         : `Gemini failed (exit ${code}): ${reply?.error || err.trim().split('\n')[0]}`));
