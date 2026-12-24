@@ -50,7 +50,7 @@ function target(spec) {
   return { repo, number, config: REPOS[name] };
 }
 
-// The environment for gh and the quick check, holding the limited token and nothing else that logs in.
+// The environment for gh and the quick check's git, holding the limited token and nothing else that logs in.
 // gh falls back to the owner's keychain login when GH_CONFIG_DIR has no usable token, so the token is checked
 // and then pinned with GH_TOKEN.
 function limitedLogin(env = process.env, dir = path.join(os.homedir(), '.config', 'gh-worker'), exec = execFileSync) {
@@ -224,11 +224,17 @@ function inspect(run, { repo, number, config }, out) {
 }
 
 // Check 6: merge the PR into that develop in a throwaway clone and run the repo's quick check there.
+// The check runs the PR's code, so it gets the worker sandbox and no login. The git steps run none of it.
 function quickCheck({ url, head, develop, commands, env }) {
+  // Workers read their token from gh-worker; the PR's code has no need to.
+  const sandbox = require('./workers').profile({ unread: [path.join(os.homedir(), '.config', 'gh-worker')] }); // needs this module's exports, so loaded here
+  // Build servers are left out: one already running outside the sandbox would compile the PR's code for it.
+  const { GH_TOKEN, GH_CONFIG_DIR, ...checkEnv } = { ...env, MSBUILDDISABLENODEREUSE: '1', UseSharedCompilation: 'false', DOTNET_CLI_USE_MSBUILD_SERVER: '0' };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-merge-'));
   const gitEnv = { ...env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
-  const exec = (command, args, childEnv) => {
-    const r = spawnSync(command, args, { cwd: dir, env: childEnv, encoding: 'utf8', maxBuffer: 64 << 20, timeout: 20 * 60000 });
+  const exec = (command, args, childEnv, wrap = []) => {
+    const [file, ...argv] = [...wrap, command, ...args];
+    const r = spawnSync(file, argv, { cwd: dir, env: childEnv, encoding: 'utf8', maxBuffer: 64 << 20, timeout: 20 * 60000 });
     if (r.status !== 0) {
       const tail = `${r.stdout || ''}${r.stderr || ''}`.trim().split('\n').slice(-15).join('\n')
         .replace(/github_pat_\w+/g, '[token]'); // the reason is printed and logged
@@ -240,7 +246,7 @@ function quickCheck({ url, head, develop, commands, env }) {
     git('clone', '--quiet', '--no-checkout', url, '.');
     git('checkout', '--quiet', '--detach', develop);
     git('merge', '--quiet', '--no-ff', '--no-edit', head);
-    for (const [command, ...args] of commands) exec(command, args, env);
+    for (const [command, ...args] of commands) exec(command, args, checkEnv, ['/usr/bin/sandbox-exec', '-p', sandbox]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

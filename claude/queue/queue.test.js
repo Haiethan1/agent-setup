@@ -362,9 +362,9 @@ async function main() {
     assert.strictEqual(out.result, 'unknown', out.reason);
   }
 
-  // 5. quickCheck with real temporary git repos.
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-test-'));
-  try {
+  // 5. quickCheck with real temporary git repos (real sandbox, so macOS).
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-test-')));
+  if (process.platform === 'darwin') try {
     const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
     const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { env: gitEnv, encoding: 'utf8' }).trim();
     const repo = path.join(tmp, 'repo');
@@ -423,6 +423,25 @@ async function main() {
     const leak = [[process.execPath, '-e', "console.log(['github', 'pat', 'SECRET'].join('_')); process.exit(1)"]];
     assert.throws(() => quickCheck({ url: repo, head: headA, develop: base, commands: leak, env: process.env }),
       e => e.message.includes('[token]') && !e.message.includes('github_pat_SECRET'));
+
+    // The check runs the PR's code: no token, no logins, no writing your files, but its own clone works.
+    const home = path.join(tmp, 'home');
+    const secrets = ['.ssh/id', '.config/gh/hosts.yml', '.config/gh-worker/hosts.yml'].map(f => path.join(home, f));
+    for (const f of [...secrets, path.join(home, '.zshrc')]) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, 'x'); }
+    const probe = [[process.execPath, '-e', `const fs = require('fs'), bad = [];
+      const can = f => { try { f(); return true; } catch { return false; } };
+      for (const f of ${JSON.stringify(secrets)}) if (can(() => fs.readFileSync(f))) bad.push('read ' + f);
+      if (can(() => fs.appendFileSync(${JSON.stringify(path.join(home, '.zshrc'))}, 'y'))) bad.push('wrote .zshrc');
+      for (const k of ['GH_TOKEN', 'GH_CONFIG_DIR']) if (k in process.env) bad.push('has ' + k);
+      fs.writeFileSync('built', 'ok');
+      if (bad.length) { console.log(bad.join(', ')); process.exit(1); }`]];
+    const realHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      quickCheck({ url: repo, head: headA, develop: base, commands: probe, env: { ...process.env, GH_TOKEN: 'x', GH_CONFIG_DIR: path.join(home, '.config/gh-worker') } });
+    } finally {
+      process.env.HOME = realHome;
+    }
 
     // 6. limitedLogin, lock, globs.
     assert.throws(() => limitedLogin({}, path.join(tmp, 'missing'), () => { throw new Error('nope'); }), Refused);
