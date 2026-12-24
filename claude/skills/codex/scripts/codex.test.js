@@ -115,6 +115,9 @@ if (args[0] === 'app-server') {
         if (cfg.quotaFail) {
           process.exit(1);
         }
+        if (cfg.quotaFlood) {
+          process.stdout.write('é'.repeat(600000));
+        }
         const rateLimits = cfg.rateLimits || {
           primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: 1800000000 },
           secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: 1800100000 },
@@ -207,6 +210,13 @@ fs.mkdirSync(nonGit, { recursive: true });
 // 1. Usage errors (exit 2)
 const home = makeHome('home1', STUB_CODE);
 const env = makeEnv(home);
+// Queue workers must not start Codex directly while the helper is unavailable.
+for (const args of [['read', 'hello'], ['write', 'hello'], ['quota'], ['quota', '--json']]) {
+  const r = runCli(args, mainRepo, makeEnv(home, { QUEUE_WORKER: 'test#1' }));
+  assert.strictEqual(r.status, 6);
+  assert.match(r.stderr, /Codex is off for this repo/);
+}
+assert.ok(!fs.existsSync(path.join(home, '.stub.log')), 'worker started codex');
 for (const badArgs of [[], ['read'], ['bad', 'hi'], ['read', 'hi', 'extra'], ['quota', '--bad'], ['quota', 'x', 'y']]) {
   const r = runCli(badArgs, mainRepo, env);
   assert.strictEqual(r.status, 2, `expected exit 2 for ${JSON.stringify(badArgs)}, got ${r.status}`);
@@ -348,6 +358,11 @@ assert.strictEqual(qJson.windows[0].remaining, 75);
 
 setStubCfg(home, { quotaFail: true });
 assert.strictEqual(runCli(['quota'], mainRepo, env).status, 1);
+
+setStubCfg(home, { quotaFlood: true });
+r = runCli(['quota', '--json'], mainRepo, env);
+assert.strictEqual(r.status, 1, r.stderr);
+assert.match(r.stderr, /app-server output exceeds 1 MiB/);
 
 // Unreadable quota during job: warns and goes on.
 setStubCfg(home, { quotaFail: true, mcpServers: [] });
