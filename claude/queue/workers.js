@@ -146,7 +146,7 @@ function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root =
   const herdr = ['.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'].map(n => path.join(home, n));
   const { secret, secretFiles, folders, files } = guarded({ home, root, repos });
   // Renaming a folder above a protected path would take the protection off it.
-  const above = both([...secret, ...secretFiles, ...folders, ...files]).flatMap(p => {
+  const above = both([...secret, ...secretFiles, ...folders, ...files, ...unread]).flatMap(p => {
     const up = [];
     for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d)) up.push(d);
     return up;

@@ -362,85 +362,87 @@ async function main() {
     assert.strictEqual(out.result, 'unknown', out.reason);
   }
 
-  // 5. quickCheck with real temporary git repos (real sandbox, so macOS).
+  // 5. quickCheck with real temporary git repos (its parts need the macOS sandbox).
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-test-')));
-  if (process.platform === 'darwin') try {
-    const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
-    const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { env: gitEnv, encoding: 'utf8' }).trim();
-    const repo = path.join(tmp, 'repo');
-    fs.mkdirSync(repo);
-    git(repo, 'init', '-q', '-b', 'develop');
-    fs.writeFileSync(path.join(repo, 'target.txt'), 'ok\n');
-    git(repo, 'add', '.');
-    git(repo, 'commit', '-q', '-m', 'init');
-    const base = git(repo, 'rev-parse', 'HEAD');
+  try {
+    if (process.platform === 'darwin') {
+      const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
+      const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { env: gitEnv, encoding: 'utf8' }).trim();
+      const repo = path.join(tmp, 'repo');
+      fs.mkdirSync(repo);
+      git(repo, 'init', '-q', '-b', 'develop');
+      fs.writeFileSync(path.join(repo, 'target.txt'), 'ok\n');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-q', '-m', 'init');
+      const base = git(repo, 'rev-parse', 'HEAD');
 
-    // Branch A renames target.txt -> renamed.txt.
-    git(repo, 'checkout', '-q', '-b', 'branch-a', base);
-    git(repo, 'mv', 'target.txt', 'renamed.txt');
-    git(repo, 'commit', '-q', '-m', 'rename');
-    const headA = git(repo, 'rev-parse', 'HEAD');
+      // Branch A renames target.txt -> renamed.txt.
+      git(repo, 'checkout', '-q', '-b', 'branch-a', base);
+      git(repo, 'mv', 'target.txt', 'renamed.txt');
+      git(repo, 'commit', '-q', '-m', 'rename');
+      const headA = git(repo, 'rev-parse', 'HEAD');
 
-    // Branch B adds ref.txt pointing at target.txt.
-    git(repo, 'checkout', '-q', '-b', 'branch-b', base);
-    fs.writeFileSync(path.join(repo, 'ref.txt'), 'target.txt\n');
-    git(repo, 'add', '.');
-    git(repo, 'commit', '-q', '-m', 'ref');
-    const headB = git(repo, 'rev-parse', 'HEAD');
+      // Branch B adds ref.txt pointing at target.txt.
+      git(repo, 'checkout', '-q', '-b', 'branch-b', base);
+      fs.writeFileSync(path.join(repo, 'ref.txt'), 'target.txt\n');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-q', '-m', 'ref');
+      const headB = git(repo, 'rev-parse', 'HEAD');
 
-    // Passing check: ref.txt references a file that exists.
-    const checkCmd = [[process.execPath, '-e', "const fs=require('fs'); if(fs.existsSync('ref.txt')){ const f=fs.readFileSync('ref.txt','utf8').trim(); if(!fs.existsSync(f)) process.exit(1); }"]];
-    quickCheck({ url: repo, head: headA, develop: base, commands: checkCmd, env: process.env });
-    quickCheck({ url: repo, head: headB, develop: base, commands: checkCmd, env: process.env });
+      // Passing check: ref.txt references a file that exists.
+      const checkCmd = [[process.execPath, '-e', "const fs=require('fs'); if(fs.existsSync('ref.txt')){ const f=fs.readFileSync('ref.txt','utf8').trim(); if(!fs.existsSync(f)) process.exit(1); }"]];
+      quickCheck({ url: repo, head: headA, develop: base, commands: checkCmd, env: process.env });
+      quickCheck({ url: repo, head: headB, develop: base, commands: checkCmd, env: process.env });
 
-    // Merging A into develop, then quickCheck(B, developA) must fail.
-    git(repo, 'checkout', '-q', 'develop');
-    git(repo, 'merge', '-q', '--no-ff', '--no-edit', headA);
-    const developA = git(repo, 'rev-parse', 'HEAD');
-    assert.throws(() => quickCheck({ url: repo, head: headB, develop: developA, commands: checkCmd, env: process.env }), Refused);
+      // Merging A into develop, then quickCheck(B, developA) must fail.
+      git(repo, 'checkout', '-q', 'develop');
+      git(repo, 'merge', '-q', '--no-ff', '--no-edit', headA);
+      const developA = git(repo, 'rev-parse', 'HEAD');
+      assert.throws(() => quickCheck({ url: repo, head: headB, develop: developA, commands: checkCmd, env: process.env }), Refused);
 
-    // Passing branch on developA succeeds.
-    git(repo, 'checkout', '-q', '-b', 'branch-c', developA);
-    fs.writeFileSync(path.join(repo, 'ok.txt'), 'fine\n');
-    git(repo, 'add', '.');
-    git(repo, 'commit', '-q', '-m', 'ok');
-    const headC = git(repo, 'rev-parse', 'HEAD');
-    quickCheck({ url: repo, head: headC, develop: developA, commands: checkCmd, env: process.env });
+      // Passing branch on developA succeeds.
+      git(repo, 'checkout', '-q', '-b', 'branch-c', developA);
+      fs.writeFileSync(path.join(repo, 'ok.txt'), 'fine\n');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-q', '-m', 'ok');
+      const headC = git(repo, 'rev-parse', 'HEAD');
+      quickCheck({ url: repo, head: headC, develop: developA, commands: checkCmd, env: process.env });
 
-    // Merge conflict throws Refused.
-    git(repo, 'checkout', '-q', '-b', 'conflict-1', developA);
-    fs.writeFileSync(path.join(repo, 'same.txt'), 'one\n');
-    git(repo, 'add', '.');
-    git(repo, 'commit', '-q', '-m', 'c1');
-    const devConflict = git(repo, 'rev-parse', 'HEAD');
-    git(repo, 'checkout', '-q', '-b', 'conflict-2', developA);
-    fs.writeFileSync(path.join(repo, 'same.txt'), 'two\n');
-    git(repo, 'add', '.');
-    git(repo, 'commit', '-q', '-m', 'c2');
-    const headConflict = git(repo, 'rev-parse', 'HEAD');
-    assert.throws(() => quickCheck({ url: repo, head: headConflict, develop: devConflict, commands: checkCmd, env: process.env }), Refused);
+      // Merge conflict throws Refused.
+      git(repo, 'checkout', '-q', '-b', 'conflict-1', developA);
+      fs.writeFileSync(path.join(repo, 'same.txt'), 'one\n');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-q', '-m', 'c1');
+      const devConflict = git(repo, 'rev-parse', 'HEAD');
+      git(repo, 'checkout', '-q', '-b', 'conflict-2', developA);
+      fs.writeFileSync(path.join(repo, 'same.txt'), 'two\n');
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-q', '-m', 'c2');
+      const headConflict = git(repo, 'rev-parse', 'HEAD');
+      assert.throws(() => quickCheck({ url: repo, head: headConflict, develop: devConflict, commands: checkCmd, env: process.env }), Refused);
 
-    const leak = [[process.execPath, '-e', "console.log(['github', 'pat', 'SECRET'].join('_')); process.exit(1)"]];
-    assert.throws(() => quickCheck({ url: repo, head: headA, develop: base, commands: leak, env: process.env }),
-      e => e.message.includes('[token]') && !e.message.includes('github_pat_SECRET'));
+      const leak = [[process.execPath, '-e', "console.log(['github', 'pat', 'SECRET'].join('_')); process.exit(1)"]];
+      assert.throws(() => quickCheck({ url: repo, head: headA, develop: base, commands: leak, env: process.env }),
+        e => e.message.includes('[token]') && !e.message.includes('github_pat_SECRET'));
 
-    // The check runs the PR's code: no token, no logins, no writing your files, but its own clone works.
-    const home = path.join(tmp, 'home');
-    const secrets = ['.ssh/id', '.config/gh/hosts.yml', '.config/gh-worker/hosts.yml'].map(f => path.join(home, f));
-    for (const f of [...secrets, path.join(home, '.zshrc')]) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, 'x'); }
-    const probe = [[process.execPath, '-e', `const fs = require('fs'), bad = [];
-      const can = f => { try { f(); return true; } catch { return false; } };
-      for (const f of ${JSON.stringify(secrets)}) if (can(() => fs.readFileSync(f))) bad.push('read ' + f);
-      if (can(() => fs.appendFileSync(${JSON.stringify(path.join(home, '.zshrc'))}, 'y'))) bad.push('wrote .zshrc');
-      for (const k of ['GH_TOKEN', 'GH_CONFIG_DIR']) if (k in process.env) bad.push('has ' + k);
-      fs.writeFileSync('built', 'ok');
-      if (bad.length) { console.log(bad.join(', ')); process.exit(1); }`]];
-    const realHome = process.env.HOME;
-    process.env.HOME = home;
-    try {
-      quickCheck({ url: repo, head: headA, develop: base, commands: probe, env: { ...process.env, GH_TOKEN: 'x', GH_CONFIG_DIR: path.join(home, '.config/gh-worker') } });
-    } finally {
-      process.env.HOME = realHome;
+      // The check runs the PR's code: no token, no logins, no writing your files, but its own clone works.
+      const home = path.join(tmp, 'home');
+      const secrets = ['.ssh/id', '.config/gh/hosts.yml', '.config/gh-worker/hosts.yml'].map(f => path.join(home, f));
+      for (const f of [...secrets, path.join(home, '.zshrc')]) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, 'x'); }
+      const probe = [[process.execPath, '-e', `const fs = require('fs'), bad = [];
+        const can = f => { try { f(); return true; } catch { return false; } };
+        for (const f of ${JSON.stringify(secrets)}) if (can(() => fs.readFileSync(f))) bad.push('read ' + f);
+        if (can(() => fs.appendFileSync(${JSON.stringify(path.join(home, '.zshrc'))}, 'y'))) bad.push('wrote .zshrc');
+        for (const k of ['GH_TOKEN', 'GH_CONFIG_DIR']) if (k in process.env) bad.push('has ' + k);
+        fs.writeFileSync('built', 'ok');
+        if (bad.length) { console.log(bad.join(', ')); process.exit(1); }`]];
+      const realHome = process.env.HOME;
+      process.env.HOME = home;
+      try {
+        quickCheck({ url: repo, head: headA, develop: base, commands: probe, env: { ...process.env, GH_TOKEN: 'x', GH_CONFIG_DIR: path.join(home, '.config/gh-worker') } });
+      } finally {
+        process.env.HOME = realHome;
+      }
     }
 
     // 6. limitedLogin, lock, globs.

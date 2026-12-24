@@ -228,7 +228,7 @@ function inspect(run, { repo, number, config }, out) {
 function quickCheck({ url, head, develop, commands, env }) {
   // Workers read their token from gh-worker; the PR's code has no need to.
   const sandbox = require('./workers').profile({ unread: [path.join(os.homedir(), '.config', 'gh-worker')] }); // needs this module's exports, so loaded here
-  // Build servers are left out: one already running outside the sandbox would compile the PR's code for it.
+  // So a build does not by accident use a server running outside the sandbox. PR code can still connect to one on purpose.
   const { GH_TOKEN, GH_CONFIG_DIR, ...checkEnv } = { ...env, MSBUILDDISABLENODEREUSE: '1', UseSharedCompilation: 'false', DOTNET_CLI_USE_MSBUILD_SERVER: '0' };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-merge-'));
   const gitEnv = { ...env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
