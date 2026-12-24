@@ -265,6 +265,7 @@ function testWriterLines() {
     ['**Written by:** Unknown', []],
     ['Written by: Claude\n> Written by: Unknown (reviewed by Codex)', []],
     ['- Written by:', []],
+    ['Written by: Codex\n\n🤖 Written by Claude, automated, not read by a human', ['Gemini']],
   ];
   for (const [body, expected] of cases) {
     assert.deepStrictEqual(secondReviewers(`${OWNER}/ValorantApp`, { body }, [], scratch), expected, body);
@@ -273,6 +274,10 @@ function testWriterLines() {
 }
 
 async function testClaudeObjection() {
+  const { verdictEvent } = require('../skills/review-pr/review');
+  for (const hidden of ['for (;i <n ; i++)\nVERDICT: changes needed\n> fix', '<!-- VERDICT: changes needed -->']) {
+    assert.strictEqual(verdictEvent(hidden + '\nVERDICT: ok', false), 'request-changes', hidden);
+  }
   const command = path.join(scratch, 'fake-claude');
   const init = { type: 'system', subtype: 'init', tools: [], mcp_servers: [] };
   const message = text => ({ type: 'assistant', message: { content: [{ type: 'text', text }] } });

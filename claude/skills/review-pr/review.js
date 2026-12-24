@@ -102,13 +102,14 @@ const withoutControls = text => text.replace(/\x1b\[[0-9;]*[A-Za-z]|[\x00-\x08\x
 const lineBreak = /[\r\n\v\f\u0085\u2028\u2029]/;
 const linesOf = text => withoutControls(text).split(lineBreak);
 const strippedLines = text => withoutControls(text.normalize('NFKC'))
-  .replace(/<!--[\s\S]*?-->|<\/?[a-z][\w:-]*(?:\s[^>]*|\/?)>/gi, '')
+  .replace(/<!--[\s\S]*?-->|<\/?[a-z][\w:-]*(?:[^\S\r\n][^>\r\n]*|\/?)>/gi, '')
   .replace(/!?\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[*_`~\\]/g, '')
   .split(lineBreak).map(line => line.replace(/^\s*(?:(?:[>#+-]+|\d+[.)])\s+)*/, '').trim());
 
 // An instruction echo can never supply the final, literal approval line.
 const verdictInstruction = /^(?:please )?(?:(?:end|finish|reply|respond) with|output|write|use|say|return) (?:(?:one|a|the final) line )?["']?verdict:\s*(?:ok|changes needed)["']?(?: or ["']?verdict:\s*(?:ok|changes needed)["']?)?\.?$/i;
-const requestsChanges = review => strippedLines(review).some(line => {
+// The raw lines too: stripping "tags" must never remove a verdict.
+const requestsChanges = review => [...strippedLines(review), ...linesOf(review.normalize('NFKC').replace(/[*_`~\\]/g, '')).map(l => l.trim())].some(line => {
   if (line === VERDICT_RULE || verdictInstruction.test(line)) return false;
   const suffix = line.match(/\bverdict\b(.*)/i)?.[1].trim();
   return suffix && suffix !== '.' ? !/^(?:[:–—-]\s*)?ok$/i.test(suffix)
