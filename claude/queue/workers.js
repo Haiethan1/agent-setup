@@ -344,9 +344,9 @@ function closeFinished(run, state, running, { busy, claudes, boot, kill, log, no
       if (!said.length || working(w)) continue; // it may have woken during the read
       const outcome = said.filter(m => m !== HANDED_OFF).at(-1); // the latest word wins
       how = outcome ? 'finished' : 'handedOff'; // a finished issue is never restarted as a handoff
-      if (outcome === BLOCKED) w.reportedBlocked = true; // not "blocked": watch() uses that for a live question
       reported = outcome === READY ? 'ready' : outcome === BLOCKED ? 'blocked' : 'ready or blocked';
       if (running.has(w.name)) { kill(w.name); running.delete(w.name); }
+      if (outcome === BLOCKED) w.reportedBlocked = true; // not "blocked": watch() uses that for a live question
       // Also for one already gone: "queue stats" counts these lines.
       lines.push(how === 'handedOff' ? `closed ${w.name}: it handed off, and a new worker continues it when usage allows`
         : `closed ${w.name}: it reported ${reported} on the issue (to ask it something: cd to its worktree, then claude --resume "${repo} #${number}")`);

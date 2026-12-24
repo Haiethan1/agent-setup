@@ -297,6 +297,11 @@ async function main() {
       await w.start(undefined, deps);
       assert.deepStrictEqual(killed, [], `edited ${marker}`);
       current = comment(OWNER, false);
+      // As watch() leaves it after a live question: that flag is not a reported block.
+      const stored = path.join(dir, 'state.json');
+      const before = JSON.parse(fs.readFileSync(stored, 'utf8'));
+      before.workers['party-games#11'].blocked = true;
+      fs.writeFileSync(stored, JSON.stringify(before));
       const out = await w.start(undefined, deps);
       assert.strictEqual(killed.length, closes ? 1 : 0, out.text);
       const record = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).workers['party-games#11'];
