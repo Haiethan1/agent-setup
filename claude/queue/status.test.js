@@ -1,4 +1,5 @@
 // node claude/queue/status.test.js
+require('./test-home');
 const assert = require('assert');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { status, listed, lock } = require('./queue');
