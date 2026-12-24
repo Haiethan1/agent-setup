@@ -114,9 +114,9 @@ function guarded({ home = os.homedir(), root = ROOT, repos = reposDir() } = {}) 
     secretFiles: [notify.webhookFile(home), ...at('.claude/.credentials.json', '.claude/history.jsonl', '.zsh_history')],
     folders: [...links.folders, ...at('.agents/skills', '.local/share/claude', '.local/share/herdr-core'), ...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.claude/shell-snapshots', '.claude/skills', '.claude/agents', '.claude/commands', '.claude/plugins', '.local/bin', 'Library/LaunchAgents',
       ...AGY_FOLDERS,
+      '.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'), root,
       // Homebrew is yours to write, and holds the node and gh that queue merge runs with your token.
-      '/opt/homebrew',
-      '.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'), root, path.join(repos, 'agent-setup'),
+      '/opt/homebrew', path.join(repos, 'agent-setup'),
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))],
     // A checkout's config can name programs that the owner's next git command runs. git still works without
     // writing it; only upstream tracking is not recorded.
