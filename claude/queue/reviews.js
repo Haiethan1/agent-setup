@@ -2,7 +2,7 @@
 // is never read as a verdict: a worker posts as you.
 const { execFileSync, spawn } = require('child_process');
 const crypto = require('crypto'), fs = require('fs'), os = require('os'), path = require('path');
-const { buildPrompt, runReviewer, verdictEvent } = require('../skills/review-pr/review');
+const { buildPrompt, runReviewer, requestsChanges, verdictEvent } = require('../skills/review-pr/review');
 const { quota } = require('../skills/codex/scripts/codex-run');
 
 // By full path, never PATH: a session's PATH can hold folders the worker sandbox did not know of.
@@ -61,8 +61,10 @@ function runGemini(prompt, base, { home, command = bin('agy') } = {}) {
       try { reply = JSON.parse(out); } catch {}
       // A tool attempt voids an "ok". Anything else it said still counts, so an objection is not rolled again.
       const tried = Boolean(reply?.denied_actions?.length);
-      if (code === 0 && reply?.status === 'SUCCESS' && typeof reply.response === 'string' && reply.response && !(tried && verdictEvent(reply.response, false) === 'approve' && !asksOwner(reply.response)))
-        return resolve(tried ? `${reply.response}\nVERDICT: changes needed` : reply.response);
+      const response = typeof reply?.response === 'string' ? reply.response : '';
+      if (requestsChanges(response)) return resolve(asObjection(response));
+      if (code === 0 && reply?.status === 'SUCCESS' && response && !(tried && verdictEvent(response, false) === 'approve' && !asksOwner(response)))
+        return resolve(tried ? asObjection(response) : response);
       reject(new Error(tried ? 'Gemini tried to use a tool'
         : `Gemini failed (exit ${code}): ${reply?.error || err.trim().split('\n')[0]}`));
     });
@@ -71,6 +73,7 @@ function runGemini(prompt, base, { home, command = bin('agy') } = {}) {
 
 const CODEX_DISABLED = ('plugins apps shell_tool unified_exec image_generation view_image tool_suggest sleep_tool goals '
   + 'computer_use browser_use in_app_browser multi_agent hooks memories skill_mcp_dependency_install').split(' ');
+const CODEX_REVIEW_ITEMS = new Set(['agent_message', 'reasoning', 'todo_list', 'error']);
 
 async function runCodex(prompt, base, { command = bin('codex') } = {}) {
   fs.mkdirSync(base, { recursive: true, mode: 0o700 });
@@ -119,23 +122,30 @@ async function runCodex(prompt, base, { command = bin('codex') } = {}) {
     for (const line of out.split('\n').filter(l => l.trim())) {
       let ev;
       try { ev = JSON.parse(line); } catch { bad = true; continue; }
-      const type = ev?.item?.type || ev?.type;
-      if (typeof type === 'string' && (type === 'command_execution' || /(?:^|_)tool_call$/.test(type))) tried = true;
-      if (ev?.type === 'item.completed' && type === 'agent_message' && typeof ev.item.text === 'string') {
-        reply = ev.item.text;
-        if (verdictEvent(reply, false) === 'request-changes' || asksOwner(reply)) objection = reply;
+      const event = ev?.type;
+      if (ev?.item || (typeof event === 'string' && event.startsWith('item.'))) {
+        const { type, text } = ev.item || {};
+        if (!CODEX_REVIEW_ITEMS.has(type)) tried = true;
+        if (type === 'agent_message' && typeof text === 'string') {
+          if (requestsChanges(text) || asksOwner(text)) objection ||= text;
+          if (event === 'item.completed') reply = text;
+        }
+      } else if (typeof event === 'string' && /(?:^|_)tool_call$|^command_execution$/.test(event)) {
+        tried = true;
       }
-      if (ev?.type === 'turn.completed') completed = true;
-      if (ev?.type === 'turn.failed') bad = true;
+      if (event === 'turn.completed') completed = true;
+      if (event === 'turn.failed') bad = true;
     }
-    if (objection) return `${objection}\nVERDICT: changes needed`;
+    if (objection) return asObjection(objection);
     const finished = code === 0 && completed && !bad && reply.trim();
-    if (finished && verdictEvent(reply, false) !== 'approve') return tried ? `${reply}\nVERDICT: changes needed` : reply;
+    if (finished && verdictEvent(reply, false) !== 'approve') return tried ? asObjection(reply) : reply;
     if (tried) throw new Error('Codex tried to use a tool');
     if (!finished) throw new Error('Codex did not produce a completed review');
     return reply;
   } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
 }
+
+const asObjection = text => `${text}\nVERDICT: changes needed`;
 
 // Whether a reply mentions "MERGE: owner" however it is dressed up: only its letters count, so markup, numbering,
 // wide or control characters cannot split it. A false match only leaves the merge to the owner.
@@ -143,7 +153,7 @@ const asksOwner = text => [text, text.replace(/\x1b\[[0-9;]*[A-Za-z]|<[^>]*>/g, 
   .some(t => t.normalize('NFKC').replace(/\P{L}/gu, '').toLowerCase().includes('mergeowner'));
 
 const REVIEWERS = {
-  Claude: (prompt, { base, model }) => runReviewer(model, prompt, base, bin('claude')),
+  Claude: (prompt, { base, model }) => runReviewer(model, prompt, base, bin('claude'), { keepObjections: true }),
   Gemini: (prompt, { base }) => runGemini(prompt, base),
   Codex: (prompt, { base }) => runCodex(prompt, base),
 };
@@ -183,10 +193,14 @@ function codexWrote(dir, repo, pr, closes) {
 }
 
 function secondReviewers(repo, pr, closes, logDir) {
+  const writers = (pr.body || '').split(/[\r\n\u2028\u2029]/)
+    .map(line => line.replace(/^\s*(?:(?:>|[-+*]|\d+[.)])\s+|[>*_`]+\s*)*/, '').replace(/[*_`]+/g, ''))
+    .filter(line => /^Written\s+by\b/i.test(line))
+    .map(line => line.match(/^Written\s+by\s*:\s*(Claude|Codex|Gemini)\b/i)?.[1].toLowerCase());
+  if (writers.includes(undefined)) return [];
   if (!require('./workers').CODEX.repos.includes(repo.split('/')[1])) return ['Gemini'];
-  const writers = [...(pr.body || '').matchAll(/^[ \t]*Written by[ \t]*:[ \t]*([^\r\n]*)/gim)].map(m => m[1]).join(' ');
-  const gemini = !/\b(?:Claude|Codex|Gemini)\b/i.test(writers) || /\bGemini\b/i.test(writers);
-  const codex = /\bCodex\b/i.test(writers) || codexWrote(logDir, repo, pr, closes);
+  const gemini = !writers.length || writers.includes('gemini');
+  const codex = writers.includes('codex') || codexWrote(logDir, repo, pr, closes);
   return SECOND.filter(who => who === 'Gemini' ? !gemini : !codex);
 }
 
@@ -240,7 +254,7 @@ async function reviewHead({ run, repo, pr, head, develop, listed, issues, owner,
       reply = await reviewers[who](text, { base, model });
       if (typeof reply !== 'string' || !reply.trim()) throw new Error('no reply');
     } catch (e) { failed[who] = e.message.split('\n')[0]; return false; }
-    record[who] = { pr: pr.number, ok: verdictEvent(reply, false) === 'approve', text: reply, at: new Date().toISOString() };
+    record[who] = { pr: pr.number, ok: !requestsChanges(reply) && verdictEvent(reply, false) === 'approve', text: reply, at: new Date().toISOString() };
     fs.writeFileSync(`${file}.new`, JSON.stringify(record, null, 2), { mode: 0o600 });
     fs.renameSync(`${file}.new`, file);
     return true;

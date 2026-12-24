@@ -98,6 +98,8 @@ function buildPrompt(run, repo, { pr, head, me }) {
 }
 
 const linesOf = review => review.replace(/[\x00-\x08\x0b-\x1f\x7f]|\p{Cf}/gu, '').split(/[\n\u2028\u2029]/);
+const requestsChanges = review => linesOf(review).some(line =>
+  /\bVERDICT\s*:\s*changes\s+needed\b|^\W*changes\s+needed\W*$/i.test(line.normalize('NFKC').replace(/[*_`~]/g, '')));
 // Approving needs the last line to be "VERDICT: ok" and no other mention of a verdict in any spelling, so a quoted
 // or planted "ok" cannot override a "changes needed" written some other way.
 function verdictEvent(review, partial) {
@@ -143,7 +145,7 @@ function unsafe(event) {
   return null;
 }
 
-function runReviewer(model, prompt, base = os.tmpdir(), command = 'claude') {
+function runReviewer(model, prompt, base = os.tmpdir(), command = 'claude', { keepObjections = false } = {}) {
   const cwd = fs.mkdtempSync(path.join(base, 'review-pr-'));
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => KEEP_ENV.test(k)));
   // A HOME with only the keychain and NOBODY as the account.
@@ -159,23 +161,33 @@ function runReviewer(model, prompt, base = os.tmpdir(), command = 'claude') {
   }
   const child = spawn(command, REVIEWER_ARGS(model), { cwd, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: 900000 });
   return new Promise((resolve, reject) => {
-    let buffer = '', locked = false, result = null, why = null;
+    let buffer = '', locked = false, result = null, why = null, objection = null;
+    const readEvent = line => {
+      let event;
+      try { event = JSON.parse(line); } catch { return; }
+      if (!event) return;
+      if (keepObjections && !objection) {
+        const text = event.type === 'assistant' ? event.message?.content?.filter(c => c.type === 'text').map(c => c.text).join('\n')
+          : event.type === 'result' ? event.result : null;
+        if (typeof text === 'string' && requestsChanges(text)) objection = text;
+      }
+      why ||= unsafe(event);
+      if (why) { child.kill('SIGKILL'); return; }
+      if (event.type === 'system' && event.subtype === 'init') locked = true;
+      if (event.type === 'result' && !event.is_error) result = event.result;
+    };
     child.stdout.setEncoding('utf8').on('data', chunk => {
       const lines = (buffer += chunk).split('\n');
       buffer = lines.pop();
       for (const line of lines) {
-        let event;
-        try { event = JSON.parse(line); } catch { continue; }
-        if (!event) continue;
-        why ||= unsafe(event);
-        if (why) return child.kill('SIGKILL');
-        if (event.type === 'system' && event.subtype === 'init') locked = true;
-        if (event.type === 'result' && !event.is_error) result = event.result;
+        readEvent(line);
+        if (why && !keepObjections) break;
       }
     });
     child.on('error', reject);
     child.stdin.on('error', () => {}); // a dead child is reported by "close"
     child.on('close', code => {
+      if (keepObjections && buffer) readEvent(buffer);
       fs.rmSync(cwd, { recursive: true, force: true });
       if (home) {
         // A profile fetch (after a token refresh, say) would have replaced NOBODY, maybe before the context was built.
@@ -184,7 +196,8 @@ function runReviewer(model, prompt, base = os.tmpdir(), command = 'claude') {
         if (email !== NOBODY.emailAddress) why ||= 'the reviewer may have seen the account email, run it again';
         fs.rmSync(home, { recursive: true, force: true }); // removes the link, not the keychains
       }
-      if (why || !locked || code !== 0 || !result) reject(new Error(why || `the reviewer failed (exit ${code})`));
+      if (objection) resolve(objection);
+      else if (why || !locked || code !== 0 || !result) reject(new Error(why || `the reviewer failed (exit ${code})`));
       else resolve(result);
     });
     child.stdin.end(prompt);
@@ -260,7 +273,7 @@ async function start(spec, wanted, run = gh, autoPost = false) {
   return { ...out, draft, hash: approve, verdict, ...(notPosted && { notPosted }) };
 }
 
-module.exports = { verdictEvent, identifies, parsePr, onlyOwnerPushed, classify, rules, buildPrompt, compose, unsafe, runReviewer, post, hash, start, REVIEWER_ARGS, MAX_DIFF };
+module.exports = { verdictEvent, requestsChanges, identifies, parsePr, onlyOwnerPushed, classify, rules, buildPrompt, compose, unsafe, runReviewer, post, hash, start, REVIEWER_ARGS, MAX_DIFF };
 
 if (require.main === module) {
   const [command, ...args] = process.argv.slice(2);

@@ -151,7 +151,7 @@ async function checkReviews({ repo, number, config }, { head, closes }, dir, fai
   // Invisible characters and markup must not hide a "MERGE: owner".
   const mergeLines = r => r.text.replace(/\p{Cf}/gu, '').split(/[\r\n\u{2028}\u{2029}]/u).filter(l => /^\W*MERGE\W*:/i.test(l));
   const claudeMay = r => !config.results || (mergeLines(r).length > 0 && mergeLines(r).every(l => l.trim() === 'MERGE: claude') && !asksOwner(r.text));
-  if (!allowed.length) refuse('Gemini and Codex both wrote the PR: the owner merges');
+  if (!allowed.length) refuse('no eligible second reviewer: the owner merges');
   const check = who => {
     const review = now[who];
     if (!review) refuse(`no ${who} review of head ${head.slice(0, 7)}: ${failed[who] || 'none is recorded'}`);
@@ -354,7 +354,7 @@ async function merge(spec, deps = {}) {
       const file = recordFile(reviewDir, t.repo, seen.head);
       const allowed = at => secondReviewers(t.repo, at.pr, at.closes, codexLogDir);
       const second = allowed(seen);
-      if (!second.length) refuse('Gemini and Codex both wrote the PR: the owner merges');
+      if (!second.length) refuse('no eligible second reviewer: the owner merges');
       // Both reviews pass before the quick check, which runs the PR's code.
       const issues = seen.closes.filter(i => inRepo(i, t.repo)).map(i => api(run, `repos/${t.repo}/issues/${i.number}`)).filter(i => i.user?.login === OWNER);
       const { partial, failed = {} } = await reviewHead({ run, ...seen, repo: t.repo, issues, owner: OWNER, file, reviewers, allowed: second, quotas });

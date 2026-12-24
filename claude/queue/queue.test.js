@@ -5,6 +5,7 @@ const { execFileSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { REPOS, Refused, limitedLogin, globs, quickCheck, lock, merge } = require('./queue');
 const { runGemini, runCodex, agySync, asksOwner, secondReviewers } = require('./reviews');
+const { runReviewer } = require('../skills/review-pr/review');
 
 const OWNER = 'Haiethan1';
 const HEAD = 'abc1234deadbeef0000000000000000000000001';
@@ -210,6 +211,15 @@ process.exitCode = ${exit};
   assert.deepStrictEqual(files, ['.git']);
   assert.ok(cwd.startsWith(fs.realpathSync(base) + path.sep));
   assert.ok(['QUEUE_CODEX_TEST_SECRET', 'GH_TOKEN', 'GITHUB_TOKEN'].every(k => !env.includes(k)));
+  stub(['reasoning', 'todo_list', 'error'].map(type => ({ type: 'item.completed', item: { type } }))
+    .concat(message(reply()), complete));
+  assert.strictEqual(await run(), reply());
+  for (const type of ['file_change', 'web_search', 'future_item']) {
+    for (const event of ['item.started', 'item.updated', 'item.completed']) {
+      stub([{ type: event, item: { type } }, message(reply()), complete]);
+      await assert.rejects(run, /tried to use a tool/);
+    }
+  }
   for (const type of ['tool_call', 'command_execution', 'mcp_tool_call']) {
     const tool = { type: 'item.started', item: { type } };
     stub([tool, message(reply()), complete]);
@@ -221,6 +231,11 @@ process.exitCode = ${exit};
     stub([tool, message(reply('ok', 'MERGE: owner')), complete]);
     assert.match(await run(), /VERDICT: changes needed$/);
   }
+  const objection = 'Needs a fix\n**VERDICT: changes needed**';
+  for (const [event, exit] of [[complete, 0], [complete, 1], [null, 0], [null, 1]]) {
+    stub([message(objection), message(reply()), ...(event ? [event] : [])], { exit });
+    assert.strictEqual(await run(), `${objection}\nVERDICT: changes needed`);
+  }
   stub([message(reply())]);
   await assert.rejects(run, /completed review/);
   stub([complete], { sandbox: 1 });
@@ -230,7 +245,35 @@ process.exitCode = ${exit};
   assert.deepStrictEqual(fs.readdirSync(base), []);
 }
 
+function testWriterLines() {
+  for (const body of ['**Written by:** Codex', '- Written by: Codex', '> Written by: Codex',
+    '`Written by: Codex`', 'Written by: `Codex` (implementation)']) {
+    assert.deepStrictEqual(secondReviewers(`${OWNER}/ValorantApp`, { body }, [], scratch), ['Gemini'], body);
+  }
+  for (const body of ['**Written by:** Unknown', 'Written by: Claude\n> Written by: Unknown (reviewed by Codex)',
+    '- Written by:', 'Written by Gemini']) {
+    assert.deepStrictEqual(secondReviewers(`${OWNER}/ValorantApp`, { body }, [], scratch), [], body);
+  }
+}
+
+async function testClaudeObjection() {
+  const command = path.join(scratch, 'fake-claude');
+  const objection = 'Needs a fix\n**VERDICT: changes needed**';
+  const init = { type: 'system', subtype: 'init', tools: [], mcp_servers: [] };
+  const message = { type: 'assistant', message: { content: [{ type: 'text', text: objection }] } };
+  const result = { type: 'result', result: reply() };
+  for (const [events, exit] of [[[init, message, result], 0], [[init, message], 1]]) {
+    fs.writeFileSync(command, `#!${process.execPath}
+process.stdout.write(${JSON.stringify(events.map(e => JSON.stringify(e)).join('\n'))});
+process.exitCode = ${exit};
+`, { mode: 0o755 });
+    assert.strictEqual(await runReviewer('sonnet', 'review', scratch, command, { keepObjections: true }), objection);
+  }
+}
+
 async function main() {
+  testWriterLines();
+  await testClaudeObjection();
   await testCodex();
   // 1. Happy paths: ValorantApp (no --admin) and party-games (--admin).
   for (const [name, admin] of [['ValorantApp', false], ['party-games', true]]) {
@@ -399,6 +442,7 @@ async function main() {
       ['keep saved approval despite quota', 'Written by: Claude', [], null, s => record(s, { [HEAD]: { Codex: said(reply()) } }), quota(99), quota(0)],
       ['keep saved objection despite quota', 'Written by: Claude', [], /Codex review.*does not say/, s => record(s, { [HEAD]: { Codex: said(reply('changes needed')) } }), quota(99), quota(0)],
       ['both named writers', 'Written by: Codex\nWritten by: Gemini', [], /owner merges/],
+      ['unrecognized writer blocks merge', 'Written by: Claude\n> **Written by:** Unknown', [], /no eligible second reviewer.*owner merges/],
       ['both writers by default and log', 'Part of #5', [], /owner merges/, s => log(s, job('ValorantApp#5'))],
       ['write for issue in PR text', 'Written by: Claude\nPart of https://github.com/Haiethan1/ValorantApp/issues/5', ['Gemini'], null,
         s => log(s, job('ValorantApp#5')), quota(10), quota(90)],
@@ -441,8 +485,9 @@ async function main() {
     assert.match(editedResult.reason, /owner merges/);
     assert.strictEqual(edited.merges.length, 0);
 
-    for (const [label, gemini, codex, history, result] of [
-      ['only Codex allowed and out', quota(99), quota(2), {}, 'merged'],
+    for (const [label, gemini, codex, history, result, writer = 'Claude'] of [
+      ['only Codex allowed and out', quota(99), quota(2), {}, 'merged', 'Gemini'],
+      ['worker exhausted its eligible second reviewer on low-impact work', quota(2), quota(99), {}, 'merged', 'Codex'],
       ['both allowed and out', quota(1), quota(2), {}, 'merged'],
       ['allowed Codex unreadable', quota(1), () => null, {}, 'refused'],
       ['newest second review is a Codex objection', quota(1), quota(2), {
@@ -455,7 +500,7 @@ async function main() {
       }, 'merged'],
     ]) {
       const s = makeState('ValorantApp', s => {
-        s.pr.body = `Closes #5\nWritten by: ${label.startsWith('only Codex') ? 'Gemini' : 'Claude'}`;
+        s.pr.body = `Closes #5\nWritten by: ${writer}`;
         s.says.Codex = null;
         record(s, history);
       });
@@ -712,6 +757,11 @@ async function main() {
       await assert.rejects(run, /tried to use a tool/);
       stand(`console.log(JSON.stringify({ status: 'ERROR', response: '', error: 'quota' })); process.exit(1);`);
       await assert.rejects(run, /quota/);
+      const objection = `Needs a fix\n**VERDICT: changes needed**\n${reply()}`;
+      for (const [status, exit] of [['SUCCESS', 0], ['SUCCESS', 1], ['ERROR', 1]]) {
+        stand(`console.log(${JSON.stringify(JSON.stringify({ status, response: objection }))}); process.exitCode = ${exit};`);
+        assert.strictEqual(await run(), `${objection}\nVERDICT: changes needed`);
+      }
       // The quota check's agy is isolated the same way.
       stand(`let wrote = true; try { fs.writeFileSync(${JSON.stringify(path.join(reviews, 'forged.json'))}, 'x'); } catch { wrote = false; }
         console.log(JSON.stringify([wrote, process.env.HOME, process.argv.includes('--no-server')]));`);
