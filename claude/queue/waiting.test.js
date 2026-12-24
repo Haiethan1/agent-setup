@@ -2,7 +2,7 @@
 require('./test-home');
 const assert = require('assert');
 const q = require('./queue');
-const { waiting } = require('./waiting');
+const { waiting, extractSections } = require('./waiting');
 
 const OWNER = q.OWNER;
 const repoName = Object.keys(q.REPOS)[0];
@@ -180,17 +180,17 @@ async function main() {
     // PR 30: all variants extracted and quoted with "    | "
     assert.match(out.text, /    \| Check auth flow\./);
     assert.match(out.text, /    \| More owner context\./);
-    assert.match(out.text, /    \| inline owner ask/);
+    assert.match(out.text, /    \| \*\*Needs the owner:\*\* inline owner ask/);
     assert.match(out.text, /    \| step 1/);
     assert.match(out.text, /    \| step 12/);
     assert.doesNotMatch(out.text, /    \| step 16/);
     assert.match(out.text, /more line/);
     assert.match(out.text, /    \| Run migration 1\./);
-    assert.match(out.text, /    \| restart worker/);
+    assert.match(out.text, /    \| Deploy: restart worker/);
     assert.match(out.text, /    \| Clear cache\./);
     assert.match(out.text, /    \| No mobile layout\./);
     assert.match(out.text, /    \| Slow on cold start\./);
-    assert.match(out.text, /    \| single region only/);
+    assert.match(out.text, /    \| \*\*Limit:\*\* single region only/);
     assert.match(out.text, new RegExp(`https://github\\.com/${OWNER}/${repoName}/pull/30`));
     assert.doesNotMatch(out.text, /check table|Generated with|example\.invalid/);
     // PR 31: missing says "not stated" and no facts says "nothing marked: queue merge has not been run"
@@ -266,6 +266,94 @@ async function main() {
     const out = await waiting({ login: makeGh({ me: 'stranger' }) });
     assert.strictEqual(out.ok, false, out.text);
     assert.match(out.text, /limited login/);
+  }
+
+  // 9. Heading regex finishes fast on long runs of spaces and does not strip trailing #.
+  {
+    const longLine = '# a' + ' '.repeat(50000) + 'b';
+    const t0 = Date.now();
+    const res = extractSections(longLine);
+    const ms = Date.now() - t0;
+    assert.ok(ms < 500, `heading parse too slow: ${ms}ms`);
+    assert.deepStrictEqual(res.needs, []);
+    // Trailing # is not stripped from hash headings.
+    assert.deepStrictEqual(extractSections('## Limits # note\nkeep').limits, ['keep']);
+  }
+
+  // 10. Section switching rules and Verification cutoff only on # headings.
+  {
+    const hashBody = [
+      '## QA',
+      'Verification: x',
+      'Deploy to staging: x',
+      'Limit: x',
+      '**Secret:** x',
+      '**Needs the owner:** x',
+      '### Verification: end here',
+      'after verify',
+    ].join('\n');
+    const h = extractSections(hashBody);
+    assert.deepStrictEqual(h.qa, [
+      'Verification: x',
+      'Deploy to staging: x',
+      'Limit: x',
+      '**Secret:** x',
+      '**Needs the owner:** x',
+    ]);
+    assert.deepStrictEqual(h.deploy, []);
+    assert.deepStrictEqual(h.limits, []);
+    assert.deepStrictEqual(h.needs, []);
+
+    const boldBody = [
+      '**Needs the owner:** first',
+      'Verification: still in needs',
+      'Unknown label: also kept',
+      '**Deploy:** switch here',
+      'deploy body',
+      '## Limits',
+      'limit body',
+    ].join('\n');
+    const b = extractSections(boldBody);
+    assert.deepStrictEqual(b.needs, [
+      'first',
+      'Verification: still in needs',
+      'Unknown label: also kept',
+    ]);
+    assert.deepStrictEqual(b.deploy, ['switch here', 'deploy body']);
+    assert.deepStrictEqual(b.limits, ['limit body']);
+  }
+
+  // 11. Inline backtick code does not open a code fence.
+  {
+    const body = [
+      '## QA',
+      '```foo```',
+      '## Deploy',
+      'run it',
+    ].join('\n');
+    const res = extractSections(body);
+    assert.deepStrictEqual(res.qa, ['```foo```']);
+    assert.deepStrictEqual(res.deploy, ['run it']);
+  }
+
+  // 12. Leading closed HTML comments are stripped before parsing.
+  {
+    const body = [
+      '<!-- single line comment -->',
+      '  <!-- multi-line',
+      '## Needs the owner',
+      'hidden',
+      '-->',
+      '## QA',
+      '<!--',
+      'hidden qa',
+      '-->',
+      'visible qa',
+      'mid <!-- kept --> text',
+    ].join('\n');
+    const res = extractSections(body);
+    assert.deepStrictEqual(res.needs, []);
+    assert.deepStrictEqual(res.qa, ['', 'visible qa', 'mid <!-- kept --> text']);
   }
 
   console.log('waiting: ok');

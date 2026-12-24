@@ -16,7 +16,7 @@ function sectionKey(text) {
 }
 
 function parseHeading(line) {
-  let m = line.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/);
+  let m = line.match(/^(#{1,6})\s+(.*)$/);
   if (m) return { kind: 'hash', level: m[1].length, text: m[2], inline: '' };
   m = line.match(/^\*\*([^*]+?):?\*\*\s*:?\s*(.*)$/);
   if (m) return { kind: 'bold', level: 0, text: m[1].replace(/:$/, ''), inline: m[2] };
@@ -29,10 +29,10 @@ function parseHeading(line) {
 function extractSections(body) {
   const found = { needs: [], qa: [], deploy: [], limits: [] };
   let active = null, fence = null;
-  for (const raw of splitLines(body)) {
+  for (const raw of splitLines(String(body ?? '').replace(/^[ \t]*<!--[\s\S]*?-->/gm, ''))) {
     const line = cleanLine(raw);
     const fm = line.match(/^\s*(`{3,}|~{3,})/);
-    if (!fence && fm) {
+    if (!fence && fm && (fm[1][0] === '~' || !line.slice(fm[0].length).includes('`'))) {
       fence = { ch: fm[1][0], len: fm[1].length };
       if (active) found[active.key].push(line);
       continue;
@@ -44,18 +44,19 @@ function extractSections(body) {
     }
     const h = parseHeading(line);
     // The PR template's check results and footer follow the last section; they are not part of it.
-    if (/^\s*🤖/u.test(line) || (h && /^verification\b/i.test(h.text))) { active = null; continue; }
+    if (/^\s*🤖/u.test(line) || (h?.kind === 'hash' && /^verification\b/i.test(h.text))) { active = null; continue; }
     if (h) {
       const key = sectionKey(h.text);
-      if (active && active.kind === 'hash' && !key && !(h.kind === 'hash' && h.level <= active.level)) {
+      if (active && (
+        active.kind === 'hash'
+          ? h.kind !== 'hash' || (!key && h.level > active.level)
+          : h.kind !== 'hash' && !key
+      )) {
         found[active.key].push(line);
         continue;
       }
-      if (active && (active.kind !== 'hash' || key || (h.kind === 'hash' && h.level <= active.level))) active = null;
-      if (key) {
-        active = { key, kind: h.kind, level: h.level };
-        if (h.inline.trim()) found[key].push(h.inline.trim());
-      }
+      active = key ? { key, kind: h.kind, level: h.level } : null;
+      if (key && h.inline.trim()) found[key].push(h.inline.trim());
       continue;
     }
     if (active) found[active.key].push(line);
