@@ -1,4 +1,5 @@
 // node claude/skills/antigravity/scripts/agy.test.js - stub agy, gh and herdr-app; nothing real is called.
+require('../../../queue/test-home');
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
