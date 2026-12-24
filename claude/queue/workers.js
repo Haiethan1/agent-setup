@@ -84,12 +84,12 @@ function unrelated(repos, root) {
 const AGY_FOLDERS = ['config', 'skills', 'extensions', 'antigravity-cli/skills', 'antigravity-cli/bin', 'antigravity-cli/builtin', 'antigravity-cli/plugins', 'antigravity-cli/plugin_cli_shims'].map(n => `.gemini/${n}`);
 
 // Links in these folders point at files you later run or load, so their targets are protected too.
-function linkTargets(home) {
+function linkTargets(home, more = []) {
   const folders = [], files = [];
   for (const dir of ['.claude/skills', '.claude/agents', '.claude/commands', '.local/bin', '.agents/skills',
-    ...AGY_FOLDERS, '.gemini/config/rules', '.gemini/config/skills', '.gemini/config/plugins'].map(n => path.join(home, n))) {
+    ...AGY_FOLDERS, '.gemini/config/rules', '.gemini/config/skills', '.gemini/config/plugins'].map(n => path.join(home, n)).concat(more)) {
     let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(e.code)) continue; throw e; }
     for (const entry of entries.filter(x => x.isSymbolicLink())) {
       const link = path.join(dir, entry.name);
       try {
@@ -106,15 +106,24 @@ function linkTargets(home) {
 }
 
 // What a worker may not touch. The sandbox (shell) and the permission rules (Claude's file tools) share this list.
-function guarded({ home = os.homedir(), root = ROOT, repos = reposDir() } = {}) {
+function guarded({ home = os.homedir(), root = ROOT, repos = reposDir(), env = process.env } = {}) {
   const at = (...names) => names.map(n => path.join(home, n));
-  const links = linkTargets(home);
+  // A folder that holds your home or the repos cannot be closed: everything would be.
+  const holds = d => [home, repos].some(k => `${real(k)}${path.sep}`.startsWith(path.join(real(d), path.sep)));
+  // Every folder on your PATH: a gh or node planted in an earlier one would run instead of Homebrew's.
+  const onPath = (env.PATH || '').split(path.delimiter).filter(d => path.isAbsolute(d) && !holds(d));
+  const links = linkTargets(home, onPath);
+  links.folders = links.folders.filter(d => !holds(d));
   const paths = {
     secret: [...at('.ssh', '.config/gh'), ...unrelated(repos, root)],
     secretFiles: [notify.webhookFile(home), ...at('.claude/.credentials.json', '.claude/history.jsonl', '.zsh_history')],
-    folders: [...links.folders, ...at('.agents/skills', '.local/share/claude', '.local/share/herdr-core'), ...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.claude/shell-snapshots', '.claude/skills', '.claude/agents', '.claude/commands', '.claude/plugins', '.local/bin', 'Library/LaunchAgents',
+    folders: [...links.folders, ...at('.agents/skills', '.local/share/claude', '.local/share/herdr-core'), ...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.claude/shell-snapshots', '.claude/skills', '.claude/agents', '.claude/commands', '.claude/plugins',
+      // Claude puts a folder of its own first on a session's PATH, and you run queue merge from sessions.
+      '.claude/rm-guard', '.local/bin', 'Library/LaunchAgents',
       ...AGY_FOLDERS,
-      '.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'), root, path.join(repos, 'agent-setup'),
+      '.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'), root,
+      // Homebrew is yours to write, and holds the node and gh that queue merge runs with your token.
+      '/opt/homebrew', ...onPath, path.join(repos, 'agent-setup'),
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))],
     // A checkout's config can name programs that the owner's next git command runs. git still works without
     // writing it; only upstream tracking is not recorded.
@@ -148,11 +157,11 @@ function planted(repos) {
 
 // The sandbox for a worker's shell commands. Later rules win, so everything else is allowed first.
 // "locked: false" is for the queue's own git, which has to create and move worktrees.
-function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root = ROOT, repos = reposDir(), programs = hidden(), locked = true, uiPort = UI_PORT, unread = [] } = {}) {
+function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root = ROOT, repos = reposDir(), programs = hidden(), locked = true, uiPort = UI_PORT, unread = [], env = process.env } = {}) {
   const both = list => [...new Set(list.flatMap(p => [p, real(p)]))];
   const rule = (op, kind, list) => `(deny ${op} ${both(list).map(p => `(${kind} ${JSON.stringify(p)})`).join(' ')})`;
   const herdr = ['.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'].map(n => path.join(home, n));
-  const { secret, secretFiles, folders, files } = guarded({ home, root, repos });
+  const { secret, secretFiles, folders, files } = guarded({ home, root, repos, env });
   // Renaming a folder above a protected path would take the protection off it.
   const above = both([...secret, ...secretFiles, ...folders, ...files, ...unread]).flatMap(p => {
     const up = [];
