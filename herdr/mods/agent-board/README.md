@@ -34,7 +34,7 @@ All in `main.js`:
 ```
 
 - Pick windows by `windowDurationMins` (300 = 5 hours, 10080 = week), not by name or position. Either may be missing.
-- `remaining` is percent left (0 to 100). `resetsAt` is Unix time in **seconds**, and may be `null`.
+- `remaining` is percent left (0 to 100). `resetsAt` is Unix time in **seconds**. It may be `null` or `0`: show no reset time for either.
 - On failure: exit code 1, `error: could not read quota: …` on stderr, nothing on stdout. It gives up after 20 seconds.
 - It needs `node`, `HOME`, and Codex installed at `~/.local/bin/codex` and signed in.
 
