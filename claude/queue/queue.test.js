@@ -302,7 +302,7 @@ async function testOwnerRecords() {
     const state = makeState('party-games');
     const { repo, pr, develop, reviewDir } = state;
     const second = who === 'Codex' ? who : 'Gemini';
-    const file = recordFile(reviewDir, repo, HEAD);
+    const file = recordFile(path.join(reviewDir, 'not-made-yet'), repo, HEAD); // a first-ever merge has no folder
     const response = reply('ok', 'MERGE: claude\nM<b>ERGE</b>: owner');
     const opts = {
       run: fakeGh(state), repo, pr, develop, head: HEAD,

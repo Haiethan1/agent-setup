@@ -252,6 +252,7 @@ async function reviewHead({ run, repo, pr, head, develop, listed, issues, owner,
   const base = path.join(path.dirname(file), '..', 'tmp'); // inside the closed queue folder
   fs.mkdirSync(base, { recursive: true, mode: 0o700 });
   const model = listed || pr.additions + pr.deletions > 400 ? 'opus' : 'sonnet';
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const failed = {};
   const review = async who => {
     let reply;
