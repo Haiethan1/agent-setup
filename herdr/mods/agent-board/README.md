@@ -2,7 +2,7 @@
 
 Lists running agents and shows usage limits for Claude, Gemini and Codex. `install.sh` links this folder to
 `~/.config/herdr-app/mods/agent-board` on macOS and Windows. `gpui-kit.d.ts` is rewritten by gpui-shell, so it is ignored.
-The code is the mod as it ran when it moved here. `limits.cjs` and the "Today" line also read the AI dashboard's data.
+`limits.cjs` reads the Claude limits that the status line saves in `~/.ai-dashboard`. The AI dashboard app is retired, but that folder is still in use.
 
 ## The Codex row
 
@@ -52,6 +52,16 @@ If the Mac is asleep, the Codex row is hidden and Claude shows local readings on
 
 1. Install herdr and open it once, so `~/.config/herdr-app` exists. Then run `install.sh`: it links the mod and copies
    `herdr/layouts/cozy.json` if there is none. After changing the layout in herdr, copy it back here by hand.
+   On a PC that only needs the popup, skip `install.sh` (it also installs the hooks, skills and agent rules). In
+   PowerShell, from the repo folder:
+
+   ```powershell
+   $h = "$HOME\.config\herdr-app"
+   New-Item -ItemType Junction -Path "$h\mods\agent-board" -Target "$PWD\herdr\mods\agent-board"
+   if (-not (Test-Path "$h\layouts\cozy.json")) { Copy-Item herdr\layouts\cozy.json "$h\layouts\" }
+   ```
+
+   If `mods\agent-board` already exists, move it out of `mods` first.
 2. Pick the `cozy` layout in herdr. It is what places the popup on the right edge.
 3. New Windows PC: add the Mac in herdr under the name `macmini` (`hc machine add`; `hc machine ls` shows it).
 4. New Mac: keep the name `macmini`, or change it in `main.js` and `limits.cjs`. Codex must be installed and signed in on it.
