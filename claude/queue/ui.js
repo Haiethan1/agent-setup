@@ -1,0 +1,177 @@
+#!/usr/bin/env node
+// The owner's web page for the queue (#60): status, settings, workers and their stages, and the queue's controls.
+//   node claude/queue/ui.js          this Mac only
+//   node claude/queue/ui.js --lan    also phones and computers on the local network
+// Every read and command needs the token in ~/.claude/queue/ui-token. Workers cannot read that file or
+// use the port (workers.js). It changes nothing itself: controls run the queue CLI.
+const { execFile } = require('child_process');
+const crypto = require('crypto'), fs = require('fs'), http = require('http'), os = require('os'), path = require('path');
+const q = require('./queue');
+const w = require('./workers');
+const { latestReview, problem } = require('../hooks/merge-gate');
+
+// Created once; delete the file and restart to log every device out.
+function token(file) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  try { fs.writeFileSync(file, crypto.randomBytes(32).toString('base64url') + '\n', { flag: 'wx', mode: 0o600 }); }
+  catch (e) { if (e.code !== 'EEXIST') throw e; }
+  const value = fs.readFileSync(file, 'utf8').trim();
+  if (value.length < 32) throw new Error(`${file} is too short to be a token: delete it and start again`);
+  return value;
+}
+
+const digest = text => crypto.createHash('sha256').update(text).digest();
+
+// The only commands the page can run. "merge", "add", "undo" and "worker" are not among them.
+function allowed(args) {
+  if (!Array.isArray(args) || !args.every(a => typeof a === 'string')) return false;
+  const [command, a, b, c] = args;
+  const n = args.length;
+  const repo = name => Object.hasOwn(q.REPOS, name);
+  const issue = key => { const m = /^([\w.-]+)#[1-9]\d*$/.exec(key); return Boolean(m && repo(m[1])); };
+  if (command === 'start' || command === 'stop') return n === 1 || (n === 2 && issue(a));
+  if (command === 'pause' || command === 'resume') return n === 1;
+  if (command !== 'set') return false;
+  if (a === 'max_workers') return n === 3 && /^[1-3]$/.test(b);
+  if (a === 'weekly_stop') return n === 4 && /^(9\d|100)$/.test(b) && c === '--until-reset';
+  return n === 4 && repo(a) && b === 'permissions' && (c === 'auto' || c === 'skip');
+}
+
+// Never killed: "stop" can wait minutes for the lock, and a "start" cut short leaves half a start.
+const cli = args => new Promise(done => execFile(process.execPath, [path.join(__dirname, 'queue.js'), ...args], { maxBuffer: 16 << 20 },
+  (error, stdout, stderr) => done({ ok: !error, text: `${stdout}${stderr}`.trim() })));
+
+// The branch in a worker's folder, read as plain files: git run there would obey what the worker planted.
+function branchOf(key) {
+  const number = key.split('#')[1];
+  const small = file => { const s = fs.lstatSync(file); if (!s.isFile() || s.size > 4096) throw new Error('not a small file'); return fs.readFileSync(file, 'utf8'); };
+  try {
+    const dir = path.join(path.dirname(w.notePath(key)), `queue-${number}`);
+    const records = small(path.join(dir, '.git')).match(/^gitdir: (.+)$/m)[1];
+    return small(path.resolve(dir, records, 'HEAD')).match(/^ref: refs\/heads\/([\w./-]{1,100})\s*$/)?.[1] ?? null;
+  } catch { return null; }
+}
+
+// Where a worker is in the ship-issue steps. The queue records no stages, and workers cannot write its folder,
+// so this is read from what they leave behind: the branch, the PR and its reviews.
+// shortcut: developing and verifying look the same; record stages if that starts to matter.
+function stage(record, { live, status, branch, pr }) {
+  if (record.finished) return 'finished: ready or blocked, see the issue';
+  if (record.handedOff) return 'handed off';
+  if (record.failed) return record.overtime ? 'held: over 2 hours' : 'held: its worker failed twice';
+  if (record.stopped) return 'stopped';
+  if (!live) return 'no terminal';
+  if (status === 'blocked') return 'waiting on a question';
+  if (pr?.state === 'MERGED') return 'merged';
+  if (pr?.state === 'OPEN') {
+    const reviews = ['Claude', 'Gemini'].map(who => latestReview(pr.comments, who)).filter(r => r?.body.includes(pr.headRefOid.slice(0, 7)));
+    if (reviews.some(r => /^VERDICT: changes needed/m.test(r.body))) return 'fixing review findings';
+    return problem(pr.comments, pr.headRefOid) ? 'PR open, in review' : 'PR open, both reviews ok';
+  }
+  return branch ? 'developing' : 'reading the issue';
+}
+
+// The issue's PR: the open one, else the newest.
+function prOf(run, key) {
+  const [repo, number] = key.split('#');
+  const nodes = q.api(run, 'graphql', '-f', `query=query { repository(owner: "${q.OWNER}", name: "${repo}") { issue(number: ${Number(number)}) {
+    closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { nodes { number url state } } } } }`)
+    .data.repository.issue.closedByPullRequestsReferences.nodes;
+  const pr = nodes.find(p => p.state === 'OPEN') ?? nodes.sort((a, b) => b.number - a.number)[0];
+  if (!pr) return null;
+  return { ...pr, ...JSON.parse(run('pr', 'view', String(pr.number), '-R', `${q.OWNER}/${repo}`, '--json', 'headRefOid,comments')) };
+}
+
+// shortcut: gh runs synchronously, so the page waits while GitHub is slow; fine for one reader.
+function workerRows(state, { live = () => w.statuses(), login = q.DEPS.login, branch = branchOf } = {}) {
+  let agents, run, liveError;
+  try { agents = live(); } catch (e) { agents = new Map(); liveError = q.firstLine(e); }
+  return Object.entries(state.workers)
+    // Old records are history (#64), not workers.
+    .filter(([, r]) => agents.has(r.name) || (!r.finished && !r.stopped))
+    .map(([key, r]) => {
+      let pr = null, error = liveError;
+      try { pr = prOf(run ||= login(), key); } catch (e) { error = q.firstLine(e); }
+      const facts = { live: agents.has(r.name) || Boolean(liveError), status: agents.get(r.name), branch: branch(key), pr };
+      return { key, branch: facts.branch, stage: stage(r, facts), pr: pr && { number: pr.number, url: pr.url }, ...(error && { error }) };
+    });
+}
+
+// One run at a time, and the answer is kept for a while: each one asks GitHub.
+function cached(ms, read) {
+  let at = 0, value;
+  const get = (fresh, now = Date.now()) => {
+    if (!value || now - at > (fresh ? 10000 : ms)) { at = now; value = Promise.resolve().then(read); value.catch(() => { value = null; }); }
+    return value;
+  };
+  get.drop = () => { value = null; };
+  return get;
+}
+
+function server({ secret, dir = q.STATE_DIR, run = cli, rows = workerRows, page = path.join(__dirname, 'ui.html') }) {
+  const expected = digest(`Bearer ${secret}`);
+  const status = cached(5 * 60000, () => run(['status']));
+  const workers = cached(60000, () => rows(q.readState(dir)));
+  const send = (res, code, body, type = 'application/json', extra = {}) => {
+    res.writeHead(code, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', ...extra });
+    res.end(type === 'application/json' ? JSON.stringify(body) : body);
+  };
+  return http.createServer(async (req, res) => {
+    try {
+      const [url, query] = req.url.split('?');
+      // The page holds no data: everything it shows comes from the checked calls below.
+      if (req.method === 'GET' && url === '/') {
+        const nonce = crypto.randomBytes(16).toString('base64');
+        return send(res, 200, fs.readFileSync(page, 'utf8').replaceAll('NONCE', nonce), 'text/html',
+          { 'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` });
+      }
+      // A header, not a cookie: browsers send cookies to every port of a host, a worker's test server included.
+      if (!crypto.timingSafeEqual(digest(req.headers.authorization ?? ''), expected)) return send(res, 401, { error: 'wrong or missing token' });
+      if (req.method === 'GET' && url === '/api/state') {
+        const fresh = query === 'fresh';
+        const state = q.readState(dir);
+        const [plan, list] = await Promise.all([status(fresh), workers(fresh)]);
+        return send(res, 200, { on: Boolean(state.on), paused: Boolean(state.paused), settings: q.readSettings(dir), repos: Object.keys(q.REPOS), workers: list, status: plan });
+      }
+      if (req.method === 'POST' && url === '/api/command') {
+        let body = '';
+        for await (const chunk of req) if ((body += chunk).length > 1000) return send(res, 413, { error: 'too large' });
+        let args;
+        try { args = JSON.parse(body).args; } catch { /* refused below */ }
+        if (!allowed(args)) return send(res, 400, { error: 'not a command this page runs' });
+        const result = await run(args);
+        status.drop(); workers.drop();
+        return send(res, 200, result);
+      }
+      send(res, 404, { error: 'not found' });
+    } catch (e) {
+      if (!res.headersSent) send(res, 500, { error: q.firstLine(e) });
+    }
+  });
+}
+
+// A worker started before this page existed has a sandbox that lets it reach it.
+function oldWorkers(names, dir = q.STATE_DIR, port = w.UI_PORT) {
+  return [...names].filter(n => n.startsWith('q-')).filter(n => {
+    try { return !fs.readFileSync(path.join(dir, 'workers', `${n}.sb`), 'utf8').includes(`"*:${port}"`); }
+    catch { return true; }
+  });
+}
+
+module.exports = { token, stage, workerRows, branchOf, server, oldWorkers };
+
+if (require.main === module) {
+  const args = process.argv.slice(2);
+  if (args.some(a => a !== '--lan')) { console.error('usage: node claude/queue/ui.js [--lan]'); process.exit(1); }
+  const old = oldWorkers(w.liveNames());
+  if (old.length) { console.error(`not started: ${old.join(', ')} could reach the page. Start it when they have finished.`); process.exit(1); }
+  const file = w.uiToken(os.homedir());
+  // The token itself is never printed: terminal logs can be read by workers.
+  const secret = token(file);
+  // IPv4 only when open to the network.
+  const host = args.length ? '0.0.0.0' : '127.0.0.1';
+  server({ secret }).listen(w.UI_PORT, host, () => {
+    const addresses = args.length ? Object.values(os.networkInterfaces()).flat().filter(i => i.family === 'IPv4' && !i.internal).map(i => i.address) : ['127.0.0.1'];
+    console.log([...addresses.map(a => `queue page: http://${a}:${w.UI_PORT}/`), `the token is in ${file}`].join('\n'));
+  });
+}

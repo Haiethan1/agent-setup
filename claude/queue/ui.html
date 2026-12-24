@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Queue</title>
+<style nonce="NONCE">
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.4 system-ui, sans-serif; margin: 0 auto; padding: 12px; max-width: 46rem; }
+  h1 { font-size: 1.3rem; } h2 { font-size: 1.05rem; margin-top: 1.6rem; }
+  button, input, select { font: inherit; padding: 8px 12px; margin: 0 4px 8px 0; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85rem; }
+  li { margin-bottom: 10px; overflow-wrap: anywhere; }
+  [hidden] { display: none !important; }
+</style>
+<h1>Queue</h1>
+<form id="login" hidden>
+  <label for="token">Token (on the Mac, in ~/.claude/queue/ui-token)</label><br>
+  <input id="token" type="password" autocomplete="current-password" required>
+  <button>Open</button>
+</form>
+<p id="message" role="status"></p>
+<main id="main" hidden>
+  <p><strong id="running"></strong></p>
+  <p>
+    <button data-run="start">Start</button><button data-run="stop">Stop all</button>
+    <button data-run="pause">Pause</button><button data-run="resume">Resume</button>
+    <button id="refresh">Refresh</button>
+  </p>
+  <p>
+    <label for="issue">One issue (repo#number)</label><br>
+    <input id="issue" autocapitalize="off" autocorrect="off">
+    <button data-issue="start">Start it</button><button data-issue="stop">Stop it</button>
+  </p>
+  <pre id="output" role="status"></pre>
+  <h2>Workers</h2>
+  <ul id="workers"></ul>
+  <h2>Next issues and skipped ones</h2>
+  <pre id="status"></pre>
+  <h2>Settings</h2>
+  <pre id="settings"></pre>
+  <p><label>Workers at once <select id="max"><option>1</option><option>2</option><option>3</option></select></label> <button id="set-max">Set</button></p>
+  <p><label>Permissions for <select id="repo"></select></label> <select id="mode" aria-label="Permission mode"><option>auto</option><option>skip</option></select> <button id="set-mode">Set</button></p>
+  <p><label>Weekly stop % until reset <input id="stop" type="number" min="90" max="100" value="90"></label> <button id="set-stop">Set</button></p>
+  <p><button id="forget">Forget the token on this device</button></p>
+</main>
+<script nonce="NONCE">
+// Titles and names come from outside: textContent only, never innerHTML.
+const $ = id => document.getElementById(id);
+const KEY = 'queue-token';
+const el = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
+
+function show(signedIn) { $('login').hidden = signedIn; $('main').hidden = !signedIn; }
+
+async function api(path, args) {
+  const res = await fetch(path, { method: args ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + localStorage.getItem(KEY) }, body: args && JSON.stringify({ args }) });
+  if (res.status === 401) { localStorage.removeItem(KEY); show(false); }
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error);
+  return data;
+}
+
+async function load(fresh) {
+  if (!localStorage.getItem(KEY)) return show(false);
+  try {
+    const s = await api('/api/state' + (fresh ? '?fresh' : ''));
+    show(true);
+    $('running').textContent = (s.on ? 'On' : 'Off') + (s.paused ? ', paused' : '');
+    $('settings').textContent = JSON.stringify(s.settings, null, 2);
+    $('status').textContent = s.status.text;
+    if (!$('repo').options.length) {
+      $('repo').replaceChildren(...s.repos.map(r => el('option', r)));
+      $('max').value = s.settings.max_workers;
+    }
+    $('workers').replaceChildren(...(s.workers.length ? s.workers.map(w => {
+      const li = el('li', '');
+      li.append(el('strong', w.key), ': ' + w.stage + (w.branch ? ' (' + w.branch + ')' : '') + ' ');
+      if (w.pr && w.pr.url.startsWith('https://github.com/')) {
+        const a = el('a', 'PR #' + w.pr.number);
+        a.href = w.pr.url;
+        a.rel = 'noreferrer';
+        li.append(a);
+      }
+      if (w.error) li.append(el('div', 'could not read all of it: ' + w.error));
+      return li;
+    }) : [el('li', 'none')]));
+    $('message').textContent = 'Read at ' + new Date().toLocaleTimeString();
+  } catch (e) { $('message').textContent = e.message; }
+}
+
+async function run(args, question) {
+  if (question && !confirm(question)) return;
+  $('output').textContent = 'running: queue ' + args.join(' ');
+  try { $('output').textContent = (await api('/api/command', args)).text; }
+  catch (e) { $('output').textContent = e.message; }
+  load(true);
+}
+
+$('login').onsubmit = e => { e.preventDefault(); localStorage.setItem(KEY, $('token').value.trim()); $('token').value = ''; $('message').textContent = ''; load(); };
+$('forget').onclick = () => { localStorage.removeItem(KEY); show(false); };
+$('refresh').onclick = () => load(true);
+for (const b of document.querySelectorAll('[data-run]')) b.onclick = () => run([b.dataset.run], b.dataset.run === 'stop' && 'Stop all workers?');
+for (const b of document.querySelectorAll('[data-issue]')) b.onclick = () => {
+  const key = $('issue').value.trim();
+  if (key) run([b.dataset.issue, key]);
+};
+$('set-max').onclick = () => run(['set', 'max_workers', $('max').value]);
+$('set-mode').onclick = () => run(['set', $('repo').value, 'permissions', $('mode').value],
+  $('mode').value === 'skip' && 'Let new workers in ' + $('repo').value + ' skip all permission checks?');
+$('set-stop').onclick = () => run(['set', 'weekly_stop', $('stop').value, '--until-reset']);
+setInterval(() => { if (!document.hidden && !$('main').hidden) load(); }, 60000);
+load();
+</script>
+</html>
