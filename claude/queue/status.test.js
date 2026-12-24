@@ -599,8 +599,11 @@ async function main() {
     const w = makeWorld(w => {
       addIssue(w, 'ValorantApp', makeIssue(101, { labels: ['agent:developing'], prs: [{ number: 77, state: 'OPEN' }] }), { listInRelease: 100 });
     });
-    const out = await runStatus(w, { state: { workers: { 'ValorantApp#101': { name: 'q-valorantapp-101', finished: true, blocked: true } } } });
+    const out = await runStatus(w, { state: { workers: { 'ValorantApp#101': { name: 'q-valorantapp-101', finished: true, reportedBlocked: true } } } });
     assert.match(out.text, /ValorantApp#101\s+its worker reported blocked/);
+    // "blocked" alone is watch()'s flag for a live question, which outlives a later queue-done: ready.
+    const later = await runStatus(w, { state: { workers: { 'ValorantApp#101': { name: 'q-valorantapp-101', finished: true, blocked: true } } } });
+    assert.match(later.text, /ValorantApp#101\s+has an open PR #77/);
   }
 
   console.log('ok');

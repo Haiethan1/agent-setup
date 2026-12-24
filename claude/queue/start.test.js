@@ -300,7 +300,7 @@ async function main() {
       const out = await w.start(undefined, deps);
       assert.strictEqual(killed.length, closes ? 1 : 0, out.text);
       const record = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).workers['party-games#11'];
-      assert.strictEqual(Boolean(record.blocked), marker.includes('blocked'), marker);
+      assert.strictEqual(Boolean(record.reportedBlocked), marker.includes('blocked'), marker);
       assert.ok(pings.includes(expected), `${marker}: expected ping ${JSON.stringify(expected)}, got ${JSON.stringify(pings)}`);
       assert.ok(out.text.includes(`it reported ${expected.split(': ')[1]} on the issue`), `${marker}: ${out.text}`);
     });
