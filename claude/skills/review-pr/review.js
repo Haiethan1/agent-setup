@@ -9,6 +9,7 @@ const crypto = require('crypto'), fs = require('fs'), os = require('os'), path =
 
 const MAX_DIFF = 120000;
 const RUBRIC = 'Report correctness bugs, security holes, data loss and untested risky code, each with file:line and a concrete failure.';
+const VERDICT_RULE = 'Follow the output format in the review rules. End with one line "VERDICT: ok" or "VERDICT: changes needed".';
 
 // gh is called directly, not through a shell, so no output filter can condense a diff.
 const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 32 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -93,20 +94,35 @@ function buildPrompt(run, repo, { pr, head, me }) {
     data('pr-text', `${pr.title}\n\n${pr.body || ''}`),
     data('diff', diff.slice(0, MAX_DIFF)),
     cut ? `The diff was cut at ${MAX_DIFF} characters. Do not answer ok unless you can read the rest.` : '',
-    'Follow the output format in the review rules. End with one line "VERDICT: ok" or "VERDICT: changes needed".',
+    VERDICT_RULE,
   ].filter(Boolean).join('\n\n') };
 }
 
-const linesOf = review => review.replace(/[\x00-\x08\x0b-\x1f\x7f]|\p{Cf}/gu, '').split(/[\n\u2028\u2029]/);
-const requestsChanges = review => linesOf(review).some(line =>
-  /\bVERDICT\s*:\s*changes\s+needed\b|^\W*changes\s+needed\W*$/i.test(line.normalize('NFKC').replace(/[*_`~]/g, '')));
-// Approving needs the last line to be "VERDICT: ok" and no other mention of a verdict in any spelling, so a quoted
-// or planted "ok" cannot override a "changes needed" written some other way.
+const withoutControls = text => text.replace(/\x1b\[[0-9;]*[A-Za-z]|[\x00-\x08\x0e-\x1f\x7f]|\p{Default_Ignorable_Code_Point}/gu, '');
+const lineBreak = /[\r\n\v\f\u0085\u2028\u2029]/;
+const linesOf = text => withoutControls(text).split(lineBreak);
+const strippedLines = text => withoutControls(text.normalize('NFKC'))
+  .replace(/<!--[\s\S]*?-->|<\/?[a-z][\w:-]*(?:\s[^>]*|\/?)>/gi, '')
+  .replace(/!?\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[*_`~\\]/g, '')
+  .split(lineBreak).map(line => line.replace(/^\s*(?:(?:[>#+-]+|\d+[.)])\s+)*/, '').trim());
+
+// An instruction echo can never supply the final, literal approval line.
+const verdictInstruction = /^(?:please )?(?:(?:end|finish|reply|respond) with|output|write|use|say|return) (?:(?:one|a|the final) line )?["']?verdict:\s*(?:ok|changes needed)["']?(?: or ["']?verdict:\s*(?:ok|changes needed)["']?)?\.?$/i;
+const requestsChanges = review => strippedLines(review).some(line => {
+  if (line === VERDICT_RULE || verdictInstruction.test(line)) return false;
+  const suffix = line.match(/\bverdict\b(.*)/i)?.[1].trim();
+  return suffix && suffix !== '.' ? !/^(?:[:–—-]\s*)?ok$/i.test(suffix)
+    : /^\W*(?:changes\s+needed|needs\s+changes)\W*$/i.test(line);
+});
+
+// Also catch a merge directive split by markup, punctuation or controls.
+const asksOwner = text => [text, strippedLines(text).join('')]
+  .some(line => line.normalize('NFKC').replace(/\P{L}/gu, '').toLowerCase().includes('mergeowner'));
+// Approval still requires a literal final line.
 function verdictEvent(review, partial) {
-  const lines = linesOf(review).map(l => l.trimEnd()).filter(Boolean);
   if (partial) return 'comment';
-  if (lines.includes('VERDICT: changes needed')) return 'request-changes';
-  return lines.at(-1) === 'VERDICT: ok' && lines.every(l => l === 'VERDICT: ok' || !/verdict/i.test(l)) ? 'approve' : 'comment';
+  if (requestsChanges(review)) return 'request-changes';
+  return linesOf(review).map(l => l.trimEnd()).filter(Boolean).at(-1) === 'VERDICT: ok' ? 'approve' : 'comment';
 }
 
 // The text that would be posted.
@@ -161,15 +177,16 @@ function runReviewer(model, prompt, base = os.tmpdir(), command = 'claude', { ke
   }
   const child = spawn(command, REVIEWER_ARGS(model), { cwd, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: 900000 });
   return new Promise((resolve, reject) => {
-    let buffer = '', locked = false, result = null, why = null, objection = null;
+    let buffer = '', locked = false, result = null, why = null;
+    const objections = new Set();
     const readEvent = line => {
       let event;
       try { event = JSON.parse(line); } catch { return; }
       if (!event) return;
-      if (keepObjections && !objection) {
+      if (keepObjections) {
         const text = event.type === 'assistant' ? event.message?.content?.filter(c => c.type === 'text').map(c => c.text).join('\n')
           : event.type === 'result' ? event.result : null;
-        if (typeof text === 'string' && requestsChanges(text)) objection = text;
+        if (typeof text === 'string' && (requestsChanges(text) || asksOwner(text))) objections.add(text);
       }
       why ||= unsafe(event);
       if (why) { child.kill('SIGKILL'); return; }
@@ -196,7 +213,7 @@ function runReviewer(model, prompt, base = os.tmpdir(), command = 'claude', { ke
         if (email !== NOBODY.emailAddress) why ||= 'the reviewer may have seen the account email, run it again';
         fs.rmSync(home, { recursive: true, force: true }); // removes the link, not the keychains
       }
-      if (objection) resolve(objection);
+      if (objections.size) resolve([...objections].join('\n'));
       else if (why || !locked || code !== 0 || !result) reject(new Error(why || `the reviewer failed (exit ${code})`));
       else resolve(result);
     });
@@ -273,7 +290,7 @@ async function start(spec, wanted, run = gh, autoPost = false) {
   return { ...out, draft, hash: approve, verdict, ...(notPosted && { notPosted }) };
 }
 
-module.exports = { verdictEvent, requestsChanges, identifies, parsePr, onlyOwnerPushed, classify, rules, buildPrompt, compose, unsafe, runReviewer, post, hash, start, REVIEWER_ARGS, MAX_DIFF };
+module.exports = { verdictEvent, requestsChanges, asksOwner, strippedLines, identifies, parsePr, onlyOwnerPushed, classify, rules, buildPrompt, compose, unsafe, runReviewer, post, hash, start, REVIEWER_ARGS, MAX_DIFF, VERDICT_RULE };
 
 if (require.main === module) {
   const [command, ...args] = process.argv.slice(2);

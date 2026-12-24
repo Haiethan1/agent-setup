@@ -4,7 +4,7 @@ const assert = require('assert');
 const { execFileSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { REPOS, Refused, limitedLogin, globs, quickCheck, lock, merge } = require('./queue');
-const { runGemini, runCodex, agySync, asksOwner, secondReviewers } = require('./reviews');
+const { runGemini, runCodex, agySync, asksOwner, secondReviewers, reviewHead, recordFile, readRecord } = require('./reviews');
 const { runReviewer } = require('../skills/review-pr/review');
 
 const OWNER = 'Haiethan1';
@@ -231,11 +231,14 @@ process.exitCode = ${exit};
     stub([tool, message(reply('ok', 'MERGE: owner')), complete]);
     assert.match(await run(), /VERDICT: changes needed$/);
   }
-  const objection = 'Needs a fix\n**VERDICT: changes needed**';
+  const objection = 'Needs a fix\n**VERDICT - ❌ changes needed**';
   for (const [event, exit] of [[complete, 0], [complete, 1], [null, 0], [null, 1]]) {
     stub([message(objection), message(reply()), ...(event ? [event] : [])], { exit });
     assert.strictEqual(await run(), `${objection}\nVERDICT: changes needed`);
   }
+  const owner = '<b>MERGE</b>: owner';
+  stub([message(owner), message(objection), message(reply())], { exit: 1 });
+  assert.strictEqual(await run(), `${owner}\n${objection}\nVERDICT: changes needed`);
   stub([message(reply())]);
   await assert.rejects(run, /completed review/);
   stub([complete], { sandbox: 1 });
@@ -246,28 +249,67 @@ process.exitCode = ${exit};
 }
 
 function testWriterLines() {
-  for (const body of ['**Written by:** Codex', '- Written by: Codex', '> Written by: Codex',
-    '`Written by: Codex`', 'Written by: `Codex` (implementation)']) {
-    assert.deepStrictEqual(secondReviewers(`${OWNER}/ValorantApp`, { body }, [], scratch), ['Gemini'], body);
+  const cases = [
+    ['**Written by:** Codex', ['Gemini']],
+    ['- Written by: Codex', ['Gemini']],
+    ['> Written by: Codex', ['Gemini']],
+    ['`Written by: Codex`', ['Gemini']],
+    ['🤖 Wr\u200bitten--b**y**: Co<span>dex</span> and Claude', ['Gemini']],
+    ['Written by: Claude + Gemini', ['Codex']],
+    ['Written by Gemini', ['Codex']],
+    ['Written by: Claude', ['Gemini', 'Codex']],
+    ['Written by: Codex, Gemini & Claude', []],
+    ['Written by: Codex\nWritten by: Gemini', []],
+    ['Written by: `Codex` (implementation)', []],
+    ['Work written by Claude', []],
+    ['**Written by:** Unknown', []],
+    ['Written by: Claude\n> Written by: Unknown (reviewed by Codex)', []],
+    ['- Written by:', []],
+  ];
+  for (const [body, expected] of cases) {
+    assert.deepStrictEqual(secondReviewers(`${OWNER}/ValorantApp`, { body }, [], scratch), expected, body);
   }
-  for (const body of ['**Written by:** Unknown', 'Written by: Claude\n> Written by: Unknown (reviewed by Codex)',
-    '- Written by:', 'Written by Gemini']) {
-    assert.deepStrictEqual(secondReviewers(`${OWNER}/ValorantApp`, { body }, [], scratch), [], body);
-  }
+  assert.deepStrictEqual(secondReviewers(`${OWNER}/other`, { body: 'Written by Gemini' }, [], scratch), ['Gemini']);
 }
 
 async function testClaudeObjection() {
   const command = path.join(scratch, 'fake-claude');
-  const objection = 'Needs a fix\n**VERDICT: changes needed**';
   const init = { type: 'system', subtype: 'init', tools: [], mcp_servers: [] };
-  const message = { type: 'assistant', message: { content: [{ type: 'text', text: objection }] } };
+  const message = text => ({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
   const result = { type: 'result', result: reply() };
-  for (const [events, exit] of [[[init, message, result], 0], [[init, message], 1]]) {
+  const objection = 'Needs a fix\n**VERDICT: ❌ changes needed**';
+  const owner = 'MERGE: <b>owner</b>';
+  for (const [exit, expected] of [[0, objection], [1, `${objection}\n${owner}`]]) {
+    const events = [init, message(objection), ...(exit ? [message(owner)] : []), result];
     fs.writeFileSync(command, `#!${process.execPath}
 process.stdout.write(${JSON.stringify(events.map(e => JSON.stringify(e)).join('\n'))});
 process.exitCode = ${exit};
 `, { mode: 0o755 });
-    assert.strictEqual(await runReviewer('sonnet', 'review', scratch, command, { keepObjections: true }), objection);
+    assert.strictEqual(await runReviewer('sonnet', 'review', scratch, command, { keepObjections: true }), expected);
+  }
+}
+
+async function testOwnerRecords() {
+  for (const who of ['Claude', 'Gemini', 'Codex']) {
+    const state = makeState('party-games');
+    const { repo, pr, develop, reviewDir } = state;
+    const second = who === 'Codex' ? who : 'Gemini';
+    const file = recordFile(reviewDir, repo, HEAD);
+    const response = reply('ok', 'MERGE: claude\nM<b>ERGE</b>: owner');
+    const opts = {
+      run: fakeGh(state), repo, pr, develop, head: HEAD,
+      file, owner: OWNER, issues: [], allowed: [second], quotas: { [second]: () => null },
+      reviewers: Object.fromEntries(['Claude', second].map(name => [name, async () => name === who ? response : reply()])),
+    };
+    await reviewHead(opts);
+    assert.strictEqual(readRecord(file)[who].ok, false, who);
+    assert.strictEqual(readRecord(file)[who].text, response, who);
+    assert.deepStrictEqual(await reviewHead({ ...opts, reviewers: {} }), {});
+    assert.strictEqual(readRecord(file)[who].text, response, who);
+    const old = { [who]: said(response) };
+    assert.strictEqual(old[who].ok, true);
+    fs.writeFileSync(file, JSON.stringify(old));
+    assert.strictEqual(readRecord(file)[who].ok, false, who);
   }
 }
 
@@ -275,6 +317,7 @@ async function main() {
   testWriterLines();
   await testClaudeObjection();
   await testCodex();
+  await testOwnerRecords();
   // 1. Happy paths: ValorantApp (no --admin) and party-games (--admin).
   for (const [name, admin] of [['ValorantApp', false], ['party-games', true]]) {
     const state = makeState(name);
@@ -309,8 +352,8 @@ async function main() {
     ['changes needed, forged comment', 'ValorantApp#12', /Claude review.*does not say "VERDICT: ok"/, s => { s.says.Claude = reply('changes needed'); }],
     ['record is for another commit', 'ValorantApp#12', /no Claude review/, s => { s.says = { Claude: null, Gemini: null }; record(s, { [OLD]: { Claude: said(reply()), Gemini: said(reply()) } }); }],
     ['reply without a verdict', 'ValorantApp#12', /does not say "VERDICT: ok"/, s => { s.says.Claude = 'looks fine'; }],
-    ['MERGE: owner', 'ValorantApp#12', /MERGE: claude/, s => { s.says.Claude = reply('ok', 'MERGE: owner'); }],
-    ['split MERGE: owner beside MERGE: claude', 'ValorantApp#12', /MERGE: claude/, s => { s.says.Claude = reply('ok', 'MERGE: claude\n**M**ERGE: owner'); }],
+    ['MERGE: owner', 'ValorantApp#12', /Claude review.*does not say "VERDICT: ok"/, s => { s.says.Claude = reply('ok', 'MERGE: owner'); }],
+    ['split MERGE: owner beside MERGE: claude', 'ValorantApp#12', /Claude review.*does not say "VERDICT: ok"/, s => { s.says.Claude = reply('ok', 'MERGE: claude\n**M**ERGE: owner'); }],
     ['no MERGE line', 'ValorantApp#12', /MERGE: claude/, s => { s.says.Gemini = 'VERDICT: ok'; }],
     ['binary file in the diff', 'ValorantApp#12', /cannot be reviewed/, s => { s.diff += 'Binary files a/x and b/x differ\n'; }],
     ['damaged record', 'ValorantApp#12', /could not check/, s => { fs.writeFileSync(recordPath(s), '{'); }],
@@ -757,10 +800,12 @@ async function main() {
       await assert.rejects(run, /tried to use a tool/);
       stand(`console.log(JSON.stringify({ status: 'ERROR', response: '', error: 'quota' })); process.exit(1);`);
       await assert.rejects(run, /quota/);
-      const objection = `Needs a fix\n**VERDICT: changes needed**\n${reply()}`;
-      for (const [status, exit] of [['SUCCESS', 0], ['SUCCESS', 1], ['ERROR', 1]]) {
-        stand(`console.log(${JSON.stringify(JSON.stringify({ status, response: objection }))}); process.exitCode = ${exit};`);
-        assert.strictEqual(await run(), `${objection}\nVERDICT: changes needed`);
+      const objection = `Needs a fix\n**VERDICT - changes needed**\n${reply()}`;
+      const owner = `<b>MERGE</b>: owner\n${reply()}`;
+      for (const [status, exit, response] of [['SUCCESS', 0, objection], ['SUCCESS', 1, objection],
+        ['ERROR', 1, objection], ['ERROR', 1, owner]]) {
+        stand(`console.log(${JSON.stringify(JSON.stringify({ status, response }))}); process.exitCode = ${exit};`);
+        assert.strictEqual(await run(), `${response}\nVERDICT: changes needed`);
       }
       // The quota check's agy is isolated the same way.
       stand(`let wrote = true; try { fs.writeFileSync(${JSON.stringify(path.join(reviews, 'forged.json'))}, 'x'); } catch { wrote = false; }
