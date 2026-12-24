@@ -61,6 +61,8 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
    ones there. A verdict covers only the commit it read, so a push needs a new review. A missing verdict counts
    as changes needed. A third round needs no approval.
    No agreement after 3 rounds: stop and ask the owner.
+   If the repo's rules ask the owner to check the change before release, put a `## Check before release` section in
+   the PR body: what changed, how to check it, any deploy step. The release PR is built from those sections.
 8. **Merge or hand off.** Merge only if the repo's merge policy allows it and the run didn't say leave open, and only
    with `queue merge <repo>#<number>` (ValorantApp and party-games). The `merge-gate` hook blocks every direct merge,
    so in any other repo, hand off. The queue checks the author and pushers, the base, CI, the guard and replay results,

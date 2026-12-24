@@ -52,8 +52,8 @@ Both files are read from `develop`, never from the PR, and both must exist and l
 
 ### CI job names
 Every listed job must succeed in the newest `pull_request` run on the PR head:
-- `ValorantApp`: `build-and-test`, `linked-issue`, `docker`, `digest-tools`, `test-guard`, `replay`. Its logs for `test-guard` and `replay` are also parsed (`--base "origin/develop"`, zero guard findings, one `IDENTICAL:` replay verdict).
-- `party-games`: `build-and-test`, `branch-and-commit-names`, `linked-issue`, `e2e`, `images`.
+- `ValorantApp`: `build-and-test`, `linked-issue`, `docker`, `digest-tools`, `test-guard`, `replay`. Its logs for `test-guard` and `replay` are also parsed (`--base "origin/develop"`, zero guard findings, one `IDENTICAL:` or `DIFFERENT:` replay verdict; `SKIPPED` refuses). A `DIFFERENT` replay can merge only if the PR has a `## Check before release` section: the reviews judge the change, and the owner checks it before releasing.
+- `party-games`: `build-and-test`, `branch-and-commit-names`, `linked-issue`, `e2e`, `images`, `test-guard` (its log must show no findings).
 
 `queue merge` also checks that the PR is open, non-draft, not from a fork, opened by `Haiethan1`, targets `develop`, has only owner pushes, has no `CHANGES_REQUESTED` review, and has green CI. It then reviews the head itself (see below); both reviews must end `VERDICT: ok`, and for `ValorantApp` both must say `MERGE: claude`. It then merges the PR into `develop` in a temp clone and runs the repo's quick check before merging that exact commit. The check runs the PR's code, so it runs in the worker sandbox, without `GH_TOKEN` and also unable to read `~/.config/gh-worker`.
 

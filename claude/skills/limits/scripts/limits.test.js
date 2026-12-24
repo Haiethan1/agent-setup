@@ -1,3 +1,4 @@
+require('../../../queue/test-home');
 const test = require('node:test');
 const assert = require('node:assert');
 const { claude, codex, gemini } = require('./limits');
