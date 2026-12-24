@@ -29,6 +29,8 @@ fs.mkdirSync(repo);
 git('init', '-q', '-b', 'develop');
 write('target.txt', 'ok\n');
 write('same.txt', 'base\n');
+const long = changed => Array.from({ length: 12 }, (_, i) => (changed === i ? 'changed' : `line ${i}`)).join('\n') + '\n';
+write('long.txt', long());
 git('add', '.');
 git('commit', '-q', '-m', 'init');
 const develop = git('rev-parse', 'HEAD');
@@ -39,6 +41,14 @@ const heads = {
   two: branch('two', develop, () => write('same.txt', 'two\n')),
   broken: branch('broken', develop, () => write('ref.txt', 'missing\n')),
 };
+Object.assign(heads, {
+  edit: branch('edit', develop, () => write('long.txt', long(6))),
+  moved: branch('moved', develop, () => { git('mv', 'long.txt', 'moved.txt'); write('moved.txt', long(6).replace('changed', 'other')); }),
+  newer: branch('newer', develop, () => write('long.txt', long(9))),
+  old: branch('old', develop, () => write('long.txt', long(9).replace('changed', 'other'))),
+  top: branch('top', develop, () => write('long.txt', long(0))),
+});
+heads.onTwo = branch('onTwo', heads.two, () => write('child.txt', 'y\n'));
 heads.child = branch('child', heads.ref, () => write('child.txt', 'x\n'));
 
 const pr = (number, ref, base = 'develop', extra = {}) => ({ number, draft: false, user: { login: 'Haiethan1' },
@@ -80,6 +90,15 @@ async function main() {
   assert.strictEqual(out.code, 1, out.text);
   assert.match(out.text, /conflict: #2 with #1 in same\.txt/);
   assert.match(out.text, /passes with #1, #3 merged/);
+
+  // A rename hides the shared file name, and a shared file name does not mean the other PR is at fault.
+  out = await run([pr(1, 'edit'), pr(2, 'moved')]);
+  assert.match(out.text, /conflict: #2 with #1 in/);
+  out = await run([pr(1, 'top'), pr(2, 'old')], { base: heads.newer });
+  assert.match(out.text, /conflict: #2 with develop in long\.txt/);
+
+  out = await run([pr(1, 'one'), pr(2, 'two'), pr(3, 'onTwo', 'two')]);
+  assert.match(out.text, /#3 left out: it is stacked on #2/);
 
   out = await run([pr(1, 'one'), pr(2, 'rename'), pr(3, 'ref')]);
   assert.strictEqual(out.code, 1, out.text);

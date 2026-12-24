@@ -24,12 +24,14 @@ function openPrs(run, repo) {
   for (let next; (next = waiting.find(pr => bases.has(pr.base.ref)));) {
     waiting.splice(waiting.indexOf(next), 1);
     included.push({ number: next.number, head: next.head.sha, on: bases.get(next.base.ref) });
-    bases.set(next.head.ref, next.number);
+    if (!bases.has(next.head.ref)) bases.set(next.head.ref, next.number); // a PR from develop must not rename it
   }
   for (const pr of waiting) skip(pr, 'its base is neither develop nor an included PR');
   const develop = q.api(run, `repos/${repo}/git/ref/heads/develop`).object.sha;
   return { develop, included, skipped };
 }
+
+const why = r => r.error?.message || r.stderr.trim().split('\n')[0] || `exit ${r.status ?? r.signal}`;
 
 // A fresh clone with develop checked out, gone afterwards. git(...) and exec(...) return the finished process.
 function inClone({ url, develop, env, sandbox }, work) {
@@ -39,7 +41,7 @@ function inClone({ url, develop, env, sandbox }, work) {
   const git = (...args) => exec('git', '-c', 'user.name=queue', '-c', 'user.email=queue@localhost', '-c', `core.hooksPath=${os.devNull}`, ...args);
   const must = (...args) => {
     const r = git(...args);
-    if (r.status !== 0) q.refuse(`git ${args[0]} failed: ${q.firstLine(r)}`);
+    if (r.status !== 0) q.refuse(`git ${args[0]} failed: ${why(r)}`);
     return r.stdout.split('\n').filter(Boolean);
   };
   try {
@@ -67,10 +69,17 @@ function mergeable(target, prs) {
         continue;
       }
       const files = must('diff', '--name-only', '--diff-filter=U');
-      if (!files.length) q.refuse(`could not merge #${pr.number}: ${q.firstLine(r)}`);
+      if (!files.length) q.refuse(`could not merge #${pr.number}: ${why(r)}`);
       must('merge', '--abort');
-      const others = merged.filter(m => touched.get(m.number).some(f => files.includes(f)));
-      conflicts.push(`conflict: #${pr.number} with ${others.length ? names(others) : 'develop'} in ${files.slice(0, 5).join(', ')}`);
+      // File names cannot tell which side it conflicts with, so try it on develop alone.
+      const [at] = must('rev-parse', 'HEAD');
+      must('checkout', '--quiet', '--detach', target.develop);
+      const own = git(...merge(pr.head)).status !== 0;
+      if (own) must('merge', '--abort');
+      must('checkout', '--quiet', '--detach', at);
+      // A renamed file matches no name: then any of the merged PRs may be the other side.
+      const touching = merged.filter(m => touched.get(m.number).some(f => files.includes(f)));
+      conflicts.push(`conflict: #${pr.number} with ${own ? 'develop' : names(touching.length ? touching : merged)} in ${files.slice(0, 5).join(', ')}`);
     }
     return { merged, conflicts };
   });
