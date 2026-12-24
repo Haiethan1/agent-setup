@@ -362,7 +362,7 @@ switch (args[0]) {
         assert.match(refusal.error, error);
       }
       assert.deepStrictEqual(records(), []);
-      assert.strictEqual(probe('write', 'direct stub probe').exitCode, 0);
+      assert.strictEqual(probe('write', 'direct stub probe', { readOnly: [...readOnly, '/opt/none/bin/g['] }).exitCode, 0);
       assert.strictEqual(execs().length, 1);
       const rules = execs()[0].args.find(arg => arg.startsWith('permissions.worker-write.filesystem='));
       assert.ok(rules.includes(`${JSON.stringify(path.dirname(secret))}="deny"`), rules);
@@ -688,8 +688,25 @@ async function main() {
       if (starts) assert.strictEqual(require('./queue').readState(dir).workers['party-games#11'].solo, true);
     });
   }
+  // A continued issue keeps its writer, whatever the quota says now.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    let left = 60;
+    const running = new Set();
+    const { deps, launched } = makeDeps(world, dir, { running, codex: async () => ({ windows: [{ remaining: left }] }) });
+    await w.start(undefined, deps);
+    const q = require('./queue'), state = q.readState(dir);
+    assert.strictEqual(state.workers['party-games#11'].codex, true);
+    state.workers['party-games#11'].handedOff = true;
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+    left = 0;
+    running.clear();
+    const again = await w.start(undefined, deps);
+    assert.strictEqual(launched.length, 2, again.text);
+    assert.strictEqual(q.readState(dir).workers['party-games#11'].codex, true);
+  });
   assert.match(w.prompt('party-games#11', { solo: true }), /do this work yourself/);
-  assert.match(w.prompt('party-games#11', { solo: true, codex: true }), /Gemini is low: use Codex/);
+  assert.match(w.prompt('party-games#11', { solo: true, codex: true }), /Codex writes the code in this run/);
   assert.match(w.prompt('party-games#11'), /codex-run\.js/);
   for (const [label, windows, enabled, starts] of [
     ['', [40, 30], true, true], ['', [40, 29], true, false],
