@@ -971,7 +971,8 @@ const start = (spec, deps, { fresh: startOver = false, retry = false } = {}) => 
       lines.push(`${key} waits: Claude weekly usage is ${week.used}%, so only gemini-best and urgent issues start`);
       continue;
     }
-    const useCodex = codexReady && CODEX.repos.includes(repo) && !geminiBest;
+    // A continued issue keeps its writer: one writer per PR.
+    const useCodex = before && !startOver && !before.aside ? Boolean(before.codex) : Boolean(codexReady && CODEX.write && CODEX.repos.includes(repo) && !geminiBest);
     // High priority runs regardless, and so does everything while the owner is using up the week.
     if (low.length && !only && !high && raised === WEEKLY_STOP && (geminiBest || (!useCodex && soon))) {
       lines.push(`${key} waits: Gemini has ${Math.min(...low.map(x => x.left))}% left, and ${geminiBest ? 'it is labelled gemini-best' : 'is back within an hour'}`);

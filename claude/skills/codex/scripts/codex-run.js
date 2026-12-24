@@ -591,7 +591,7 @@ function filesystemOverride(mode, deny, readOnly, home, top) {
       // The read-only profile grants no write roots. A workspace profile may grant writes here.
       // The same holds in write mode outside the folders a workspace profile can write.
       const writable = [...roots, '/tmp', '/private/tmp', ...(process.env.TMPDIR ? [canonicalPath(process.env.TMPDIR), path.resolve(process.env.TMPDIR)] : [])];
-      if (mode === 'read' || !candidates.some(c => writable.some(w => within(c, w)))) continue;
+      if (mode === 'read' || !candidates.some(c => writable.some(w => within(c.toLowerCase(), w.toLowerCase())))) continue;
       throw new Error(`cannot encode literal Codex read path ${JSON.stringify(p)}`);
     }
     absolute.set(p, 'read');
