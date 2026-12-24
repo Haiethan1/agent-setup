@@ -17,8 +17,9 @@
 #   AGY_WARN_QUOTA warn below this % (default 25)
 #
 # Exit codes: 0 ok | 1 agy error | 2 usage | 3 model id gone | 4 quota low/exhausted
-#             5 non-Gemini model refused
+#             5 non-Gemini model refused | 6 limited GitHub login missing
 #
+# Every read/write run gets the limited GitHub login (~/.config/gh-worker), never the normal one.
 # Run from the directory the agent should work in (agy uses cwd as workspace).
 
 set -u
@@ -51,18 +52,15 @@ model="${AGY_MODEL:-gemini-helium-medium}"
 timeout="${AGY_TIMEOUT:-600s}"
 format="${AGY_FORMAT:-json}"
 
-# Policy: Google's own models only. agy also serves third-party models
-# (Claude, GPT, ...) - never use those through it.
-if grep -qiE 'claude|sonnet|opus|haiku|gpt|oss|llama|mistral|grok|deepseek|qwen' <<<"$model"; then
-  echo "AGY_MODEL_REFUSED: '$model' is a third-party model; only Google/Gemini models may be used via agy." >&2
-  exit 5
-fi
+. "$(dirname "$0")/agy-common.sh" || exit 1
+agy_check_model "$model" "$@" || exit $?
 
 case "$mode" in
   read)  perm=(--mode plan --sandbox --settings '{"permissions":{"allow":["command(*)"]}}') ;;
   write) perm=(--dangerously-skip-permissions) ;;
   *) echo "mode must be read or write" >&2; exit 2 ;;
 esac
+agy_login || exit $?
 
 # Pre-flight quota check (lowest remaining % across the Gemini windows).
 q="$(gemini_quota)"

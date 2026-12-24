@@ -1,0 +1,82 @@
+// node claude/skills/antigravity/scripts/agy.test.js - stub agy, gh and herdr-app; nothing real is called.
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-test-'));
+const bin = path.join(tmp, 'bin'), home = path.join(tmp, 'home'), bare = path.join(tmp, 'bare');
+for (const d of [bin, path.join(home, '.config', 'gh-worker'), bare]) fs.mkdirSync(d, { recursive: true });
+const seen = path.join(tmp, 'seen'), tabJson = path.join(tmp, 'tab.json');
+const stub = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+stub('agy', `[[ "$2" == /quota ]] && exit 0\n/usr/bin/env > "${seen}"; echo ran`);
+stub('gh', '[[ "$GH_CONFIG_DIR" == "$HOME/.config/gh-worker" && -z "$GH_TOKEN$GITHUB_TOKEN" ]] && echo "$STUB_TOKEN" || echo gho_owner');
+stub('herdr-app', `printf %s "$3" > "${tabJson}"`);
+stub('sleep', ':');
+
+const owner = { PATH: `${bin}:${process.env.PATH}`, HOME: home, HC_TERMINAL_ID: 't1', STUB_TOKEN: 'github_pat_limited',
+  GH_TOKEN: 'gho_owner', GITHUB_TOKEN: 'gho_owner', SSH_AUTH_SOCK: '/owner.sock' };
+const sh = (script, args, extra) => {
+  fs.rmSync(seen, { force: true });
+  fs.rmSync(tabJson, { force: true });
+  return spawnSync('bash', [path.join(__dirname, script), ...args], { env: { ...owner, ...extra }, encoding: 'utf8' });
+};
+const got = () => Object.fromEntries(fs.readFileSync(seen, 'utf8').split('\n').filter(Boolean).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+const limited = env => {
+  assert.strictEqual(env.GH_TOKEN, 'github_pat_limited');
+  assert.strictEqual(env.GH_CONFIG_DIR, path.join(env.HOME, '.config', 'gh-worker'));
+  assert.strictEqual(env.GITHUB_TOKEN, undefined);
+  assert.strictEqual(env.SSH_AUTH_SOCK, undefined);
+  assert.strictEqual(env.GIT_SSH_COMMAND, 'false');
+  assert.strictEqual(env.GIT_CONFIG_COUNT, '4');
+  assert.strictEqual(env.GIT_CONFIG_VALUE_2, ''); // drops the keychain helper
+  assert.strictEqual(env.GIT_CONFIG_VALUE_3, '!gh auth git-credential');
+};
+
+for (const mode of ['read', 'write']) {
+  const r = sh('agy-run.sh', [mode, 'hi']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  limited(got());
+}
+
+// The tab: the token stays out of what herdr is given, and the tab's own command logs in.
+let r = sh('agy-tab.sh', ['n', tmp, 'hi']);
+assert.strictEqual(r.status, 0, r.stderr);
+const json = fs.readFileSync(tabJson, 'utf8');
+assert.ok(!json.includes('github_pat_'));
+const [cmd, ...args] = JSON.parse(json).argv;
+r = spawnSync(cmd, args, { env: owner, encoding: 'utf8' });
+assert.strictEqual(r.status, 0, r.stderr);
+limited(got());
+fs.rmSync(seen);
+assert.strictEqual(spawnSync(cmd, args, { env: { ...owner, STUB_TOKEN: '' }, encoding: 'utf8' }).status, 6);
+assert.ok(!fs.existsSync(seen));
+
+// No usable limited login: nothing starts.
+for (const extra of [{ STUB_TOKEN: '' }, { STUB_TOKEN: 'gho_other' }, { HOME: bare }]) {
+  for (const [script, a] of [['agy-run.sh', ['write', 'hi']], ['agy-tab.sh', ['n', tmp, 'hi']]]) {
+    r = sh(script, a, extra);
+    assert.strictEqual(r.status, 6, `${script} ${JSON.stringify(extra)}: ${r.stderr}`);
+    assert.ok(!fs.existsSync(seen) && !fs.existsSync(tabJson));
+  }
+}
+
+// A queue worker keeps the login it was given and does not need the folder.
+r = sh('agy-run.sh', ['write', 'hi'], { HOME: bare, QUEUE_WORKER: '1', GH_TOKEN: 'github_pat_worker' });
+assert.strictEqual(r.status, 0, r.stderr);
+assert.strictEqual(got().GH_TOKEN, 'github_pat_worker');
+
+// One model check for both.
+for (const model of ['claude-x', 'Sonnet-5', 'OPUS', 'haiku', 'GPT-5', 'oss-120b', 'Llama-4', 'mistral', 'grok', 'deepseek', 'qwen']) {
+  for (const [script, a] of [['agy-run.sh', ['read', 'hi']], ['agy-tab.sh', ['n', tmp, 'hi']]]) {
+    r = sh(script, a, { AGY_MODEL: model });
+    assert.strictEqual(r.status, 5, `${script} ${model}`);
+    assert.ok(!fs.existsSync(seen) && !fs.existsSync(tabJson));
+  }
+}
+for (const extra of [['--model', 'claude-x'], ['--model=gpt-5'], ['-model', 'opus']]) assert.strictEqual(sh('agy-run.sh', ['read', 'hi', ...extra]).status, 5, extra.join(' '));
+assert.strictEqual(sh('agy-run.sh', ['read', 'hi', '--add-dir', '/x/opus', '--model', 'gemini-helium-low']).status, 0);
+
+fs.rmSync(tmp, { recursive: true, force: true });
+console.log('ok');
