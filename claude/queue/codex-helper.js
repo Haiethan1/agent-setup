@@ -4,6 +4,7 @@ const { run, quota } = require('../skills/codex/scripts/codex-run');
 
 const CODEX = { repos: ['ValorantApp', 'party-games'], write: false };
 const MAX_REQUEST = 200 * 1024;
+const MAX_CONNECTIONS = 8;
 const MIN_QUOTA = 20;
 
 function identity(folder) {
@@ -97,6 +98,7 @@ function serve({ socket, folder, original, mainRepo, issue, audit, deny, readOnl
       });
     });
   });
+  server.maxConnections = MAX_CONNECTIONS;
 
   const stop = () => {
     stopping = true;

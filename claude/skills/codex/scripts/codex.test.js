@@ -115,6 +115,9 @@ if (args[0] === 'app-server') {
         if (cfg.quotaFail) {
           process.exit(1);
         }
+        if (cfg.quotaFlood) {
+          process.stdout.write('é'.repeat(600000));
+        }
         const rateLimits = cfg.rateLimits || {
           primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: 1800000000 },
           secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: 1800100000 },
@@ -355,6 +358,11 @@ assert.strictEqual(qJson.windows[0].remaining, 75);
 
 setStubCfg(home, { quotaFail: true });
 assert.strictEqual(runCli(['quota'], mainRepo, env).status, 1);
+
+setStubCfg(home, { quotaFlood: true });
+r = runCli(['quota', '--json'], mainRepo, env);
+assert.strictEqual(r.status, 1, r.stderr);
+assert.match(r.stderr, /app-server output exceeds 1 MiB/);
 
 // Unreadable quota during job: warns and goes on.
 setStubCfg(home, { quotaFail: true, mcpServers: [] });

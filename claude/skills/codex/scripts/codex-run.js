@@ -8,6 +8,7 @@ const { spawn, spawnSync } = require('child_process');
 
 const ALLOWED_ENV_KEYS = ['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'TMPDIR'];
 const QUOTA_TIMEOUT_MS = 20000;
+const MAX_CHECK_OUTPUT = 1024 * 1024;
 const USAGE = 'usage: codex-run.js <read|write> "<prompt>" | codex-run.js quota [--json]';
 
 function getHome() {
@@ -158,7 +159,7 @@ function checkCodex(command, args, options, signal) {
     const timer = setTimeout(() => killGroup(child), 60000);
     child.stdout.setEncoding('utf8').on('data', chunk => {
       stdout += chunk;
-      if (stdout.length > 1024 * 1024) killGroup(child);
+      if (stdout.length > MAX_CHECK_OUTPUT) killGroup(child);
     });
     child.on('error', () => {});
     child.on('close', status => {
@@ -179,6 +180,7 @@ function quota({ signal, cwd } = {}) {
     const cleanEnv = buildCleanEnv();
     let settled = false;
     let buf = '';
+    let outputBytes = 0;
     let child;
     let timer;
 
@@ -266,9 +268,15 @@ function quota({ signal, cwd } = {}) {
 
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
+      if (settled) return;
+      outputBytes += Buffer.byteLength(chunk);
+      if (outputBytes > MAX_CHECK_OUTPUT) {
+        done(new Error('codex app-server output exceeds 1 MiB'));
+        return;
+      }
       buf += chunk;
       let nl;
-      while ((nl = buf.indexOf('\n')) !== -1) {
+      while (!settled && (nl = buf.indexOf('\n')) !== -1) {
         const line = buf.slice(0, nl);
         buf = buf.slice(nl + 1);
         handleLine(line);
@@ -276,7 +284,7 @@ function quota({ signal, cwd } = {}) {
     });
 
     child.on('close', (code) => {
-      if (buf.trim()) handleLine(buf);
+      if (!settled && buf.trim()) handleLine(buf);
       if (!settled) {
         done(new Error(`codex app-server exited before replying (code ${code})`));
       }
@@ -517,7 +525,22 @@ function runCodexExec({ codexBin, cleanEnv, cwd, timeoutSec, mode, projectsArg, 
   });
 }
 
-function filesystemOverride(mode, deny, readOnly) {
+const globChars = /[*?\[\]]/;
+
+function canonicalPath(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    const parent = path.dirname(p);
+    return parent === p ? p : path.join(canonicalPath(parent), path.basename(p));
+  }
+}
+
+function within(child, parent) {
+  return child === parent || child.startsWith(path.join(parent, path.sep));
+}
+
+function filesystemOverride(mode, deny, readOnly, home, top) {
   if (!deny.length && !readOnly.length) return [];
   const profile = `worker-${mode}`;
   const file = path.resolve(__dirname, '../../../../codex', `${profile}.config.toml`);
@@ -538,13 +561,38 @@ function filesystemOverride(mode, deny, readOnly) {
   if (absolute.get('~/.codex/auth.json') !== 'deny' || workspace.get('**/.env*') !== 'deny') {
     throw new Error('incomplete worker filesystem profile');
   }
-  for (const p of readOnly) if (!absolute.has(p)) absolute.set(p, 'read');
-  for (const p of deny) absolute.set(p, 'deny');
+  for (const p of deny) {
+    // Codex treats these keys as deny globs. Literal escaping has not been verified.
+    if (globChars.test(p)) throw new Error(`cannot encode literal Codex deny path ${JSON.stringify(p)}`);
+    absolute.set(p, 'deny');
+  }
   if (mode === 'write') {
     // Claude can load project settings outside its sandbox. Cover new names on case-insensitive disks too.
     const claude = '.[cC][lL][aA][uU][dD][eE]';
     workspace.set(claude, 'deny');
     workspace.set(`${claude}/**`, 'deny');
+  }
+  const denied = [...absolute].filter(([, access]) => access === 'deny').flatMap(([p]) => {
+    const expanded = p.startsWith('~/') ? path.join(home, p.slice(2)) : path.resolve(p);
+    return [expanded, canonicalPath(expanded)];
+  });
+  const roots = [top, canonicalPath(top)];
+  for (const p of readOnly) {
+    if (absolute.has(p)) continue;
+    const candidates = [path.resolve(p), canonicalPath(path.resolve(p))];
+    if (candidates.some(candidate => denied.some(d => within(candidate, d)))) continue;
+    const workspaceDenied = candidates.some(candidate => roots.some(root => {
+      if (!within(candidate, root)) return false;
+      const parts = path.relative(root, candidate).split(path.sep);
+      return parts.some(part => part.startsWith('.env')) || (mode === 'write' && parts[0].toLowerCase() === '.claude');
+    }));
+    if (workspaceDenied) continue;
+    if (globChars.test(p)) {
+      // The read-only profile grants no write roots. A workspace profile may grant writes here.
+      if (mode === 'read') continue;
+      throw new Error(`cannot encode literal Codex read path ${JSON.stringify(p)}`);
+    }
+    absolute.set(p, 'read');
   }
   const entries = rules => [...rules].map(([p, access]) => `${JSON.stringify(p)}=${JSON.stringify(access)}`).join(',');
   // CLI overrides split keys at dots, including dots inside quotes. Replace the table in one value.
@@ -585,7 +633,12 @@ async function run(mode, brief, opts = {}) {
 
   const projectsArg = buildProjectsArg(repo.worktree, repo.mainRepo);
   const features = ['--disable', 'plugins', '--disable', 'apps', '-c', projectsArg];
-  const permissions = filesystemOverride(mode, deny, readOnly);
+  let permissions;
+  try {
+    permissions = filesystemOverride(mode, deny, readOnly, home, top);
+  } catch (err) {
+    return { exitCode: 5, error: `refused: ${err.message}` };
+  }
   const check = (args, cwd) => {
     signal?.throwIfAborted();
     checkWorktree?.();

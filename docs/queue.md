@@ -19,9 +19,9 @@ The queue script runs `claude/queue/preflight.sh` under the worker's sandbox bef
 
 The two built-in public repos, `ValorantApp` and `party-games`, can use Codex for read jobs through `claude/skills/codex/scripts/codex-run.js`. Run `install.sh` with Codex already installed to link the worker profiles. Codex uses its own login and sandbox, with no network access for its commands.
 
-The queue starts a helper outside Claude's sandbox and gives the worker its socket in `QUEUE_CODEX`. The helper accepts one job at a time for the original issue worktree. Each request is limited to 200 KB, and each job has a 10-minute limit. The helper stops the job if the worker ends or the client disconnects. It requires at least 20% left in each reported Codex quota window. If it cannot read quota, it refuses the job.
+The queue starts a helper outside Claude's sandbox and gives the worker its socket in `QUEUE_CODEX`. Each worker's sandbox can connect only to its own helper socket. The helper accepts one job at a time for the original issue worktree. Each request is limited to 200 KB, and each job has a 10-minute limit. The helper terminates the job's process group if the worker ends or the client disconnects. It requires at least 20% left in each reported Codex quota window. If it cannot read quota, it refuses the job.
 
-To turn this off, set `CODEX.repos` to an empty list in `claude/queue/codex-helper.js`. The trial starts with `CODEX.write: false`. If the owner enables writes, each write job is recorded in `~/.claude/queue/codex/<worker>.jsonl` before it starts.
+To turn this off, set `CODEX.repos` to an empty list in `claude/queue/codex-helper.js`. Keep `CODEX.write` set to `false` until the helper can stop commands that call `setsid`. Those commands can outlive the job by leaving its process group. The helper records any write job in `~/.claude/queue/codex/<worker>.jsonl` before it starts.
 
 The planned Codex merge rule requires Claude and one eligible second reviewer, Gemini or Codex. A model that wrote the change is ineligible as the second reviewer. The current `queue merge` still uses the Claude and Gemini rules below.
 

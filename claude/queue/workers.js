@@ -167,11 +167,13 @@ function planted(repos) {
 
 // The sandbox for a worker's shell commands. Later rules win, so everything else is allowed first.
 // "locked: false" is for the queue's own git, which has to create and move worktrees.
-function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root = ROOT, repos = reposDir(), programs = hidden(), locked = true, uiPort = UI_PORT, unread = [], env = process.env } = {}) {
+function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root = ROOT, repos = reposDir(), programs = hidden(), locked = true, uiPort = UI_PORT, unread = [], env = process.env, stateDir = path.join(home, '.claude', 'queue'), codexSocket } = {}) {
   const both = list => [...new Set(list.flatMap(p => [p, real(p)]))];
-  const rule = (op, kind, list) => `(deny ${op} ${both(list).map(p => `(${kind} ${JSON.stringify(p)})`).join(' ')})`;
+  const rule = (op, kind, list, action = 'deny') => `(${action} ${op} ${both(list).map(p => `(${kind} ${JSON.stringify(p)})`).join(' ')})`;
   const herdr = ['.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'].map(n => path.join(home, n));
   const { secret, secretFiles, folders, files } = guarded({ home, root, repos, env });
+  folders.push(stateDir);
+  const sockets = path.join(stateDir, 'workers');
   // Renaming a folder above a protected path would take the protection off it.
   const above = both([...secret, ...secretFiles, ...folders, ...files, ...unread]).flatMap(p => {
     const up = [];
@@ -187,6 +189,9 @@ function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root =
     ...(unread.length ? [rule('file-read*', 'subpath', unread)] : []),
     ...(locked ? [`(deny file-write* ${planted(repos).map(re => `(regex #"${re}")`).join(' ')})`] : []),
     ...(programs.length ? [rule('process-exec', 'literal', programs)] : []),
+    rule('network-outbound', 'subpath', [path.join(home, '.claude', 'queue', 'workers'), sockets, path.join(real(stateDir), 'workers')]),
+    // The helper has not bound the socket yet, so resolve its parent directory.
+    ...(codexSocket ? [rule('network-outbound', 'literal', [codexSocket, path.join(real(sockets), path.basename(codexSocket))], 'allow')] : []),
     ...(sock ? [rule('network-outbound', 'literal', [sock])] : []),
     rule('network-outbound', 'subpath', herdr),
     rule('network-outbound', 'subpath', [path.join(home, '.codex', 'app-server-control'), codexDaemon()]),
@@ -250,8 +255,7 @@ const briefText = (key, { title, body, comments }) => [`# ${q.OWNER}/${key}: ${t
 // Written by "queue handoff"; the worker's hook reads it.
 const handoffFlag = (dir, name) => path.join(dir, 'workers', `${name}.handoff`);
 
-function startCodexHelper({ repo, number, key, dir, name, paths }) {
-  const socket = socketPath(dir, name);
+function startCodexHelper({ repo, number, key, dir, name, paths, socket }) {
   const repos = reposDir();
   const checkout = path.join(repos, repo);
   const folder = path.join(fs.realpathSync(`${checkout}-wt`), `queue-${number}`);
@@ -283,7 +287,6 @@ function worker(spec, deps = {}) {
   const settings = path.join(files, `${record.name}.json`), sb = path.join(files, `${record.name}.sb`);
   const paths = guarded();
   fs.writeFileSync(settings, JSON.stringify(workerSettings(paths)));
-  fs.writeFileSync(sb, sandbox());
   const skip = q.readSettings(dir).permissions[repo] === 'skip';
   const title = `${repo} #${number}`;
   const childEnv = { ...env(), QUEUE_WORKER: key, QUEUE_SB: sb };
@@ -291,13 +294,15 @@ function worker(spec, deps = {}) {
   delete childEnv.QUEUE_CODEX;
   let helper;
   try {
+    const socket = CODEX.repos.includes(repo) ? socketPath(dir, record.name) : undefined;
+    fs.writeFileSync(sb, sandbox({ stateDir: dir, codexSocket: socket }));
     // The script's own run, since a model can skip or misread the one in its prompt.
     const check = spawn(path.join(__dirname, 'worker-shell'), [`bash ${JSON.stringify(path.join(__dirname, 'preflight.sh'))}`], { env: childEnv, encoding: 'utf8', timeout: 60000 });
     const said = `${check.stdout || ''}${check.stderr || ''}`.trim();
     if (check.status !== 0 || !said.split('\n').includes('PREFLIGHT OK')) q.refuse(said || check.error?.message || 'preflight printed nothing');
     fs.writeFileSync(brief, briefText(key, q.approvedIssue(login(), repo, number, record.approved)), { mode: 0o600 });
-    if (CODEX.repos.includes(repo)) {
-      helper = startHelper({ repo, number, key, dir, name: record.name, paths });
+    if (socket) {
+      helper = startHelper({ repo, number, key, dir, name: record.name, paths, socket });
       childEnv.QUEUE_CODEX = helper.socket;
     }
   } catch (e) {

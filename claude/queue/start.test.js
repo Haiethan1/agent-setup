@@ -143,7 +143,7 @@ function fakeGh(world) {
 }
 
 function makeTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'queue-start-test-'));
+  return fs.mkdtempSync('/tmp/queue-start-test-');
 }
 
 function readJsonFile(file) {
@@ -243,9 +243,16 @@ async function codexHelperTests() {
     fs.symlinkSync(secret, alias);
     fs.symlinkSync(secret, path.join(folder, 'AGENTS.md'));
     put(quotaFile, '100,100');
-    const guards = w.guarded({ home, repos: fs.realpathSync(dir) });
+    const guards = w.guarded({ home, repos: fs.realpathSync(dir), env: { PATH: '' } });
     const deny = [...guards.secret, ...guards.secretFiles, path.join(home, '.config/gh-worker')];
-    const readOnly = [...guards.folders, ...guards.files, path.join(folder, '.claude')];
+    fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+    fs.symlinkSync('.claude', path.join(home, 'claude-alias'));
+    const deniedReads = [path.join(home, '.claude'), path.join(home, '.claude/settings.json'),
+      path.join(home, 'claude-alias/missing/settings.json'),
+      path.join(home, '.codex/auth.json'), path.join(dir, 'private/child'), path.join(folder, 'sub/.env-fixture/child')];
+    const readOnly = [...guards.folders, ...guards.files, path.join(folder, '.claude'), ...deniedReads];
+    const globFile = path.join(dir, 'tools/g[');
+    put(globFile, 'synthetic executable');
     const options = { socket, folder, mainRepo: fs.realpathSync(mainRepo), original: identity(folder),
       deny, readOnly, audit, issue: 'party-games#7', write: false };
     put(path.join(bin, 'codex'), `#!${process.execPath}
@@ -336,21 +343,39 @@ switch (args[0]) {
         opts.signal = new AbortController().signal;
         run(process.argv[3], process.argv[4], opts).then(res => console.log(JSON.stringify(res)));
       `;
-      const args = ['-e', program, wrapper, JSON.stringify({
+      const direct = (mode, prompt, overrides = {}) => ['-e', program, wrapper, JSON.stringify({
         repo: { worktree: folder, mainRepo: options.mainRepo }, deny, readOnly, minQuota: 20, timeout: 5,
-      })];
-      const res = spawnSync(process.execPath, [...args, 'write', 'direct stub probe'], { env, encoding: 'utf8', timeout: 10000 });
-      assert.ifError(res.error);
-      assert.strictEqual(res.status, 0, res.stderr);
-      assert.strictEqual(JSON.parse(res.stdout).exitCode, 0, res.stdout);
+        ...overrides,
+      }), mode, prompt];
+      const probe = (...args) => {
+        const res = spawnSync(process.execPath, direct(...args), { env, encoding: 'utf8', timeout: 10000 });
+        assert.ifError(res.error);
+        assert.strictEqual(res.status, 0, res.stderr);
+        return JSON.parse(res.stdout);
+      };
+      for (const [mode, overrides, error] of [
+        ['read', { deny: [...deny, globFile] }, /cannot encode literal Codex deny path/],
+        ['write', { readOnly: [...readOnly, globFile] }, /cannot encode literal Codex read path/],
+      ]) {
+        const refusal = probe(mode, 'invalid path rule', overrides);
+        assert.strictEqual(refusal.exitCode, 5);
+        assert.match(refusal.error, error);
+      }
+      assert.deepStrictEqual(records(), []);
+      assert.strictEqual(probe('write', 'direct stub probe').exitCode, 0);
       assert.strictEqual(execs().length, 1);
       const rules = execs()[0].args.find(arg => arg.startsWith('permissions.worker-write.filesystem='));
       assert.ok(rules.includes(`${JSON.stringify(path.dirname(secret))}="deny"`), rules);
       assert.ok(rules.includes('".[cC][lL][aA][uU][dD][eE]/**"="deny"'), rules);
+      assert.strictEqual(probe('read', 'read-only glob', { readOnly: [...readOnly, globFile] }).exitCode, 0);
+      const readRules = execs().at(-1).args.find(arg => arg.startsWith('permissions.worker-read.filesystem='));
+      for (const p of [...deniedReads, globFile]) assert.ok(!readRules.includes(`${JSON.stringify(p)}="read"`), p);
+      assert.ok(readRules.includes('"~/.claude"="deny"') && readRules.includes('"~/.codex/auth.json"="deny"'));
+      assert.ok(readRules.includes(`${JSON.stringify(path.join(folder, '.claude'))}="read"`));
 
-      const parent = spawn(process.execPath, [...args, 'read', 'wait for cancellation'], { env, stdio: 'ignore' });
+      const parent = spawn(process.execPath, direct('read', 'wait for cancellation'), { env, stdio: 'ignore' });
       children.push(parent);
-      await until(() => execs().length === 2);
+      await until(() => execs().length === 3);
       parent.kill('SIGKILL');
       await waitExit(parent);
       await new Promise(resolve => setTimeout(resolve, 4200));
@@ -359,6 +384,29 @@ switch (args[0]) {
     }
 
     let helper = await start();
+    const { once } = require('events');
+    const idle = [];
+    try {
+      for (let i = 0; i < 8; i++) {
+        const client = net.createConnection(socket);
+        idle.push(client);
+        await once(client, 'connect');
+      }
+      const excess = net.createConnection(socket);
+      idle.push(excess);
+      excess.on('error', error => assert.strictEqual(error.code, 'ECONNRESET'));
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('helper kept an excess connection open')), 1000);
+        excess.once('close', () => { clearTimeout(timer); resolve(); });
+      });
+      await Promise.all(idle.slice(0, 8).map(client => {
+        const closed = once(client, 'close');
+        client.end();
+        return closed;
+      }));
+    } finally {
+      for (const client of idle) client.destroy();
+    }
     for (const line of [
       '{"mode":"read","prompt":"x","cwd":"/tmp"}\n', '{"mode":"unknown","prompt":"x"}\n',
       '{"mode":"read","prompt":["x"]}\n', '{"mode":"read",\n',
@@ -410,7 +458,8 @@ switch (args[0]) {
 
     // The queue profile protects the socket and audit file while still permitting socket clients.
     if (process.platform === 'darwin') {
-      const sb = w.profile({ home, repos: fs.realpathSync(dir), sock: '', programs: [] });
+      const profileOptions = { home, repos: fs.realpathSync(dir), sock: '', programs: [] };
+      const sb = w.profile({ ...profileOptions, codexSocket: socket });
       const sandboxed = (...args) => spawnSync('/usr/bin/sandbox-exec', ['-p', sb, ...args], { env, cwd: folder, encoding: 'utf8' });
       const ping = spawn('/usr/bin/sandbox-exec', ['-p', sb, process.execPath, wrapper, 'read', 'sandboxed client'], {
         env: { ...env, QUEUE_WORKER: options.issue, QUEUE_CODEX: socket }, cwd: folder, stdio: ['ignore', 'ignore', 'pipe'],
@@ -418,6 +467,19 @@ switch (args[0]) {
       let stderr = '';
       ping.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
       assert.strictEqual(await new Promise(resolve => ping.on('close', resolve)), 0, stderr);
+      const otherSocket = socketPath(state, 'q-party-games-8');
+      const otherServer = net.createServer(client => client.destroy()).listen(otherSocket);
+      try {
+        await once(otherServer, 'listening');
+        const connect = `require('net').createConnection(process.argv[1])
+          .on('connect', () => process.exit(0))
+          .on('error', e => process.exit(['EPERM', 'EACCES'].includes(e.code) ? 3 : 1));`;
+        assert.strictEqual(sandboxed(process.execPath, '-e', connect, otherSocket).status, 3);
+        const noHelper = spawnSync('/usr/bin/sandbox-exec', ['-p', w.profile(profileOptions), process.execPath, '-e', connect, socket], { env, cwd: folder, encoding: 'utf8' });
+        assert.strictEqual(noHelper.status, 3, noHelper.stderr);
+      } finally {
+        await new Promise(resolve => otherServer.close(resolve));
+      }
       assert.notStrictEqual(sandboxed('rm', socket).status, 0);
       const other = path.join(dir, 'replacement');
       put(other, 'replacement');
@@ -974,7 +1036,11 @@ async function main() {
       return { status: 0 };
     };
     const env = () => ({ GH_TOKEN: token, GIT_SSH_COMMAND: 'false' });
-    const sandbox = () => '(version 1)\n(allow default)\n';
+    const profiles = [];
+    const sandbox = options => {
+      profiles.push(options);
+      return '(version 1)\n(allow default)\n';
+    };
     const issueWorld = makeWorld(x => {
       addIssue(x, 'ValorantApp', makeIssue(101, { body: 'do the thing' }));
       addIssue(x, 'party-games', makeIssue(11));
@@ -982,10 +1048,11 @@ async function main() {
     const login = () => fakeGh(issueWorld);
     const log = () => {};
     const helperCalls = [];
-    const startHelper = ({ name, paths }) => {
+    const startHelper = ({ name, paths, socket }) => {
       assert.ok(paths.secretFiles.some(f => f.endsWith('/.codex/auth.json')));
       helperCalls.push(name);
-      return { socket: path.join(dir, 'workers', `${name}.codex.sock`), close: () => helperCalls.push('closed') };
+      assert.strictEqual(socket, path.join(dir, 'workers', `${name}.codex.sock`));
+      return { socket, close: () => helperCalls.push('closed') };
     };
 
     assert.strictEqual(w.worker('ValorantApp#101', { dir, spawn, env, sandbox, login, log, startHelper }), 0);
@@ -1005,6 +1072,7 @@ async function main() {
     assert.strictEqual(calls[1].argv[0], '--dangerously-skip-permissions');
     assert.ok(!calls[1].argv.includes('--permission-mode'));
     assert.strictEqual(calls[1].opts.env.QUEUE_WORKER, 'party-games#11');
+    assert.deepStrictEqual(profiles, calls.map(call => ({ stateDir: dir, codexSocket: call.opts.env.QUEUE_CODEX })));
 
     for (const c of calls) {
       assert.ok(!c.argv.join(' ').includes(token), 'token leaked into argv');
