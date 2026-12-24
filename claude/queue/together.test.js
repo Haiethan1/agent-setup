@@ -48,6 +48,12 @@ Object.assign(heads, {
   old: branch('old', develop, () => write('long.txt', long(9).replace('changed', 'other'))),
   top: branch('top', develop, () => write('long.txt', long(0))),
 });
+Object.assign(heads, {
+  renameOnly: branch('renameOnly', develop, () => git('mv', 'long.txt', 'moved.txt')),
+  editToo: branch('editToo', develop, () => write('long.txt', long(6).replace('changed', 'other'))),
+  both: branch('both', develop, () => { write('long.txt', long(9).replace('changed', 'other')); write('same.txt', 'two\n'); }),
+  topOne: branch('topOne', develop, () => write('same.txt', 'one\n')),
+});
 heads.onTwo = branch('onTwo', heads.two, () => write('child.txt', 'y\n'));
 heads.child = branch('child', heads.ref, () => write('child.txt', 'x\n'));
 
@@ -96,6 +102,11 @@ async function main() {
   assert.match(out.text, /conflict: #2 with #1 in/);
   out = await run([pr(1, 'top'), pr(2, 'old')], { base: heads.newer });
   assert.match(out.text, /conflict: #2 with develop in long\.txt/);
+
+  out = await run([pr(1, 'edit'), pr(2, 'renameOnly'), pr(3, 'editToo')]);
+  assert.match(out.text, /conflict: #3 with #1 in/);
+  out = await run([pr(1, 'topOne'), pr(2, 'both')], { base: heads.newer });
+  assert.match(out.text, /conflict: #2 with develop, #1 in/);
 
   out = await run([pr(1, 'one'), pr(2, 'two'), pr(3, 'onTwo', 'two')]);
   assert.match(out.text, /#3 left out: it is stacked on #2/);

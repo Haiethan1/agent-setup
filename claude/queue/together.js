@@ -59,27 +59,37 @@ const names = prs => prs.map(p => `#${p.number}`).join(', ');
 // Merges in order without running anything from the PRs. A PR that conflicts is named and left out.
 function mergeable(target, prs) {
   return inClone(target, ({ git, must }) => {
-    const merged = [], conflicts = [], touched = new Map();
+    const merged = [], conflicts = [];
+    const unmerged = () => must('diff', '--name-only', '--diff-filter=U');
+    // The files that conflict when these are merged onto develop in turn.
+    const clash = heads => {
+      must('checkout', '--quiet', '--detach', target.develop);
+      for (const head of heads) {
+        if (git(...merge(head)).status === 0) continue;
+        const files = unmerged();
+        must('merge', '--abort');
+        return files;
+      }
+      return [];
+    };
     for (const pr of prs) {
       if (pr.on && !merged.some(m => m.number === pr.on)) { conflicts.push(`#${pr.number} left out: it is stacked on #${pr.on}`); continue; }
       const r = git(...merge(pr.head));
       if (r.status === 0) {
-        touched.set(pr.number, must('diff', '--name-only', `${target.develop}...${pr.head}`));
         merged.push(pr);
         continue;
       }
-      const files = must('diff', '--name-only', '--diff-filter=U');
+      const files = unmerged();
       if (!files.length) q.refuse(`could not merge #${pr.number}: ${why(r)}`);
       must('merge', '--abort');
-      // File names cannot tell which side it conflicts with, so try it on develop alone.
+      // File names cannot tell which side it conflicts with (renames), so try it: on develop alone, then with each PR.
       const [at] = must('rev-parse', 'HEAD');
-      must('checkout', '--quiet', '--detach', target.develop);
-      const own = git(...merge(pr.head)).status !== 0;
-      if (own) must('merge', '--abort');
+      const own = clash([pr.head]);
+      const partners = merged.filter(m => clash([m.head, pr.head]).some(f => !own.includes(f)));
       must('checkout', '--quiet', '--detach', at);
-      // A renamed file matches no name: then any of the merged PRs may be the other side.
-      const touching = merged.filter(m => touched.get(m.number).some(f => files.includes(f)));
-      conflicts.push(`conflict: #${pr.number} with ${own ? 'develop' : names(touching.length ? touching : merged)} in ${files.slice(0, 5).join(', ')}`);
+      // No single partner and develop is fine: it takes several of them together.
+      const sides = [...(own.length ? ['develop'] : []), ...(partners.length || own.length ? partners : merged).map(p => `#${p.number}`)];
+      conflicts.push(`conflict: #${pr.number} with ${sides.join(', ')} in ${files.slice(0, 5).join(', ')}`);
     }
     return { merged, conflicts };
   });
