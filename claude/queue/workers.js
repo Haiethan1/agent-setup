@@ -105,6 +105,9 @@ function linkTargets(home, more = []) {
   return { folders, files };
 }
 
+// Where Codex's background server listens: it runs whatever a client asks.
+const codexDaemon = () => `/private/tmp/codex-daemon-${process.getuid?.()}`;
+
 // What a worker may not touch. The sandbox (shell) and the permission rules (Claude's file tools) share this list.
 function guarded({ home = os.homedir(), root = ROOT, repos = reposDir(), env = process.env } = {}) {
   const at = (...names) => names.map(n => path.join(home, n));
@@ -116,18 +119,22 @@ function guarded({ home = os.homedir(), root = ROOT, repos = reposDir(), env = p
   links.folders = links.folders.filter(d => !holds(d));
   const paths = {
     secret: [...at('.ssh', '.config/gh'), ...unrelated(repos, root)],
-    secretFiles: [notify.webhookFile(home), ...at('.claude/.credentials.json', '.claude/history.jsonl', '.zsh_history')],
+    secretFiles: [notify.webhookFile(home), ...at('.claude/.credentials.json', '.claude/history.jsonl', '.zsh_history', '.codex/auth.json', '.claude/daemon/control.key')],
     folders: [...links.folders, ...at('.agents/skills', '.local/share/claude', '.local/share/herdr-core'), ...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.claude/shell-snapshots', '.claude/session-env', '.claude/skills', '.claude/agents', '.claude/commands', '.claude/plugins',
       // Claude puts a folder of its own first on a session's PATH, and you run queue merge from sessions.
       '.claude/rm-guard', '.local/bin', 'Library/LaunchAgents',
       ...AGY_FOLDERS,
-      '.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'), root,
+      '.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app',
+      // Codex's settings run programs outside any sandbox.
+      '.codex'), codexDaemon(), root,
+      // Claude's background daemon starts the sessions these describe, outside the sandbox.
+      ...at('.claude/jobs', '.claude/daemon'),
       // Homebrew is yours to write, and holds the node and gh that queue merge runs with your token.
       '/opt/homebrew', ...onPath, path.join(repos, 'agent-setup'),
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))],
     // A checkout's config can name programs that the owner's next git command runs. git still works without
     // writing it; only upstream tracking is not recorded.
-    files: [...links.files, ...at('.config/agy-otel.env', '.claude/statusline.js', '.gemini/antigravity-cli/settings.json', '.gemini/antigravity-cli/hooks.json', '.gemini/GEMINI.md', '.gemini/AGENTS.md'), ...worktreeFiles(repos),
+    files: [...links.files, ...at('.claude/daemon.json', '.config/agy-otel.env', '.claude/statusline.js', '.gemini/antigravity-cli/settings.json', '.gemini/antigravity-cli/hooks.json', '.gemini/GEMINI.md', '.gemini/AGENTS.md'), ...worktreeFiles(repos),
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'config.worktree')),
       ...at('.claude/settings.json', '.claude/settings.local.json', '.claude/CLAUDE.md', '.claude.json',
       '.zshrc', '.zshenv', '.zprofile', '.zlogin', '.bashrc', '.bash_profile', '.profile', '.gitconfig'),
@@ -179,6 +186,7 @@ function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root =
     rule('process-exec', 'literal', programs),
     ...(sock ? [rule('network-outbound', 'literal', [sock])] : []),
     rule('network-outbound', 'subpath', herdr),
+    rule('network-outbound', 'subpath', [path.join(home, '.codex', 'app-server-control'), codexDaemon()]),
     `(deny network-outbound (remote tcp "*:${uiPort}"))`,
     `(deny network-bind network-inbound (local tcp "*:${uiPort}"))`,
     // Any Node program of the owner's opens a debugger here on SIGUSR1: code run through it is outside this sandbox.
