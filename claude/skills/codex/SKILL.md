@@ -10,6 +10,7 @@ Use Codex via `scripts/codex-run.js` for bounded implementation, refactoring, te
 - **Research goes to Gemini** (`antigravity` skill), not Codex (Codex has no network access).
 - **Never use raw `codex exec`**: always call the wrapper so sandbox checks, clean env, MCP disablement, quota check, and timeouts apply.
 - **Codex cannot commit or use the network.** Claude reviews the diff, commits, and pushes.
+- Use Terra for almost all work. For advice on a plan or hard decision, or reviews touching auth, secrets, permissions, deletion, or CI, select Sol with `CODEX_MODEL=gpt-6.2-sol`.
 - A `write` job can also write `/private/tmp` and `$TMPDIR`, other sessions' scratch files included.
 
 ## How to call
@@ -26,7 +27,7 @@ Env settings:
 
 | Variable          | Default       | Meaning                                |
 | ----------------- | ------------- | -------------------------------------- |
-| `CODEX_MODEL`     | `gpt-6.2-sol` | Model id passed to `-m`                |
+| `CODEX_MODEL`     | `gpt-6.1-terra` | Model id passed to `-m`              |
 | `CODEX_EFFORT`    | `medium`      | Reasoning effort passed to `--effort`  |
 | `CODEX_TIMEOUT`   | `600`         | Timeout in seconds                     |
 | `CODEX_MIN_QUOTA` | `3`           | Refuse to run below this % remaining   |
