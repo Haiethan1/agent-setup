@@ -77,6 +77,12 @@ if [ "$(uname -s)" = Darwin ] && [ -d "$HOME/.codex" ]; then
   for m in read write; do link "$repo/codex/worker-$m.config.toml" "$HOME/.codex/worker-$m.config.toml" "codex-worker-$m.config.toml"; done
 fi
 
+# The herdr popup mod (agent board).
+if [ "$(uname -s)" = Darwin ] && [ -d "$HOME/.config/herdr-app" ]; then
+  mkdir -p "$HOME/.config/herdr-app/mods"
+  link "$repo/herdr/mods/agent-board" "$HOME/.config/herdr-app/mods/agent-board" herdr-agent-board
+fi
+
 echo "OK"
 if [ -d "$backup" ]; then echo "Replaced files are in $backup"; fi
 
