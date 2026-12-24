@@ -1,6 +1,6 @@
 ---
 name: ship-issue
-description: Take a GitHub issue, or a batch of them, from reading it to a reviewed PR in the user's own repos - agy develops, Claude specs and checks, verify, two fresh reviews, then merge only if the repo allows it. Use for "work on issue #N", a list of issues, an overnight run, opening your own PR, or wherever docs say "ship-pr" (ValorantApp, party-games).
+description: Take a GitHub issue, or a batch of them, from reading it to a reviewed PR in the user's own repos - agy or Codex develops, Claude specs and checks, verify, two fresh reviews, then merge only if the repo allows it. Use for "work on issue #N", a list of issues, an overnight run, opening your own PR, or wherever docs say "ship-pr" (ValorantApp, party-games).
 ---
 
 # Ship an issue
@@ -23,7 +23,7 @@ One issue per Claude session, start to finish (a release run below is the orches
 instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"`, see `hc --skill`).
 
 - Put in each task: the issue, this skill's name, the run's merge choice, and your terminal id.
-- Run 2 or 3 at a time. Check agy quota before starting each one.
+- Run 2 or 3 at a time. Check agy and Codex quota before starting each one.
 - Don't run two issues that change the same files at the same time.
 - End-to-end tests use fixed ports: one worker runs them at a time. A "port in use" failure means wait and retry.
 - Once a worker's report is checked and recorded, close it: `hc kill <t>; hc rm <t>` (an idle session never exits
@@ -46,11 +46,15 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
    a test, don't open secret files, don't commit or push, stop after 3 failed attempts.
    Claude writes the code itself only for auth, secrets, hidden information, money or points, CI and protected paths. A small change is not a reason to write it
    yourself; this overrides the "tiny tasks" exception in the user instructions.
+   Where agy is out of quota, use the `codex` skill (`write`) in the same worktree with the same brief (not in queue
+   runs: workers can't use Codex yet). **One writer per PR** besides Claude: Gemini or Codex, never both. If Gemini
+   has already written part of it, don't bring in Codex: the quota rule under "Report" applies.
 4. **Verify.** Claude runs every check `AGENTS.md` asks for, plus end-to-end tests for UI or server changes.
-   Confirm a new test fails without the fix. Read the diff against the done-when list and send fixes back to agy.
+   Confirm a new test fails without the fix. Read the diff against the done-when list and send fixes back to whichever wrote it.
    Stuck after 3 rounds: stop and report.
 5. **PR.** Commit, push and open it against the integration branch, with the issue link, what was verified,
-   the verdict, anything skipped, and screenshots for UI changes. Use the headings `## Needs the owner`, `## QA`, `## Deploy steps`, `## Known limits` (only those that apply), which `queue waiting` reads.
+   the verdict, anything skipped, and screenshots for UI changes. Name the writer on its own line: `Written by: Codex`,
+   `Written by: Gemini` or `Written by: Claude` (only when neither of the others wrote any of it). Use the headings `## Needs the owner`, `## QA`, `## Deploy steps`, `## Known limits` (only those that apply), which `queue waiting` reads.
 6. **Review** with the `review-pr` skill, passing the pushed head commit: two fresh reviewers, both posted on the PR.
    If it says the PR isn't the owner's alone, it saves a draft instead: hand off, the run can't merge it.
 7. **Fix.** Blocker and major findings must be fixed or answered on the PR with the reason; list unfixed minor
@@ -79,7 +83,7 @@ without waiting:
   owner label (`needs-owner` if it has none), add a "Needs the owner" section with exactly what is needed, and move
   to an independent issue (say on the PR if a later issue depends on it). Never use `--admin` or change rules to get past it.
 - Keep one running status comment on the roadmap issue (done, in review, needs-owner with links, next).
-- Stop when the scope is done, Claude or agy quota runs out (ask before moving work between them), or nothing is unblocked.
+- Stop when the scope is done, Claude quota or both agy and Codex quota run out (ask before moving work to Claude), or nothing is unblocked.
   End with: merged, waiting on the owner (exact asks), and what to QA before a release.
 - Never merge into the release branch; releases are the owner's.
 
@@ -128,5 +132,6 @@ instead, evidence link), also in a queue run's `queue-done` comment. Verified in
 others, and in a public repo no private or security details or quotes from the private entries. A proposal becomes an
 entry only by a PR to agent-setup that the owner merges (see the index).
 
-If agy runs out of quota (exit 4), stop and report. Don't move the work to Claude without asking. In a queue
+If agy runs out of quota (exit 4), use Codex as in step 3. If that isn't allowed or Codex is out too, stop and report.
+Don't move the work to Claude without asking. In a queue
 run, don't ask: follow "When the Gemini quota runs out" in the `antigravity` skill.

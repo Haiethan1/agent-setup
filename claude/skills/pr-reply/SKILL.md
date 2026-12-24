@@ -10,14 +10,14 @@ Anything posted to GitHub in the user's name carries a footer, and a human reads
 ## Footer
 
 Last line of every comment, review body and PR description we post, after a blank line. Name the model that
-wrote the text (Claude or Gemini; both if both drafted it):
+wrote the text (Claude, Gemini or Codex; each one that drafted it):
 
 - User read it first: `🤖 Written by Claude, reviewed and approved by Ethan`
 - Automated, nobody read it (own PRs, and `review-pr`'s `--post`): `🤖 Written by Gemini, automated review, not read by a human`
 
 Inline review comments: footer on the review summary only, not on every line.
 Never post without a footer. Never claim "approved by Ethan" for text he didn't see.
-Gemini (agy) workers follow this skill too, but never post on someone else's PR: they draft, Claude shows the user, then posts.
+Gemini (agy) and Codex workers follow this skill too, but never post on someone else's PR: they draft, Claude shows the user, then posts.
 The one exception to reading first is `review.js start <pr> --post`, under `review-pr`'s rules (Claude only).
 
 ## Who gets what
