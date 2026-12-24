@@ -50,7 +50,7 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
    runs: workers can't use Codex yet). **One writer per PR** besides Claude: Gemini or Codex, never both. If Gemini
    has already written part of it, don't bring in Codex: the quota rule under "Report" applies.
 4. **Verify.** Claude runs every check `AGENTS.md` asks for, plus end-to-end tests for UI or server changes.
-   Confirm a new test fails without the fix. Read the diff against the done-when list and send fixes back to agy.
+   Confirm a new test fails without the fix. Read the diff against the done-when list and send fixes back to whichever wrote it.
    Stuck after 3 rounds: stop and report.
 5. **PR.** Commit, push and open it against the integration branch, with the issue link, what was verified,
    the verdict, anything skipped, and screenshots for UI changes. Name the writer on its own line: `Written by: Codex`,
@@ -83,7 +83,7 @@ without waiting:
   owner label (`needs-owner` if it has none), add a "Needs the owner" section with exactly what is needed, and move
   to an independent issue (say on the PR if a later issue depends on it). Never use `--admin` or change rules to get past it.
 - Keep one running status comment on the roadmap issue (done, in review, needs-owner with links, next).
-- Stop when the scope is done, Claude or agy quota runs out (ask before moving work between them), or nothing is unblocked.
+- Stop when the scope is done, Claude quota or both agy and Codex quota run out (ask before moving work to Claude), or nothing is unblocked.
   End with: merged, waiting on the owner (exact asks), and what to QA before a release.
 - Never merge into the release branch; releases are the owner's.
 

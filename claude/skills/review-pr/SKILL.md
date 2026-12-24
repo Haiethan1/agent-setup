@@ -54,7 +54,8 @@ and keep it out of any commit, because agy and Codex may not read the scratchpad
   the review worktree: `agy-run.sh read`, or `~/.claude/skills/codex/scripts/codex-run.js read` (`codex` skill; no
   network, so put everything it needs in the prompt file).
 
-If the second reviewer can't run (exit 4, or Codex exit 5), use the other one unless it wrote the change. If neither
+**Queue runs** (`QUEUE_WORKER` set): workers can't use Codex yet, so the second reviewer is Gemini, even on its own change.
+If the second reviewer can't run or returns no review (quota, error, timeout), use the other one unless it wrote the change. If neither
 is allowed, post the Claude review alone and say why. (`queue merge` runs its own reviews and decides for itself whether one is enough.)
 
 Post each review as a comment via the `pr-reply` skill (automated footer naming the writer), headed
