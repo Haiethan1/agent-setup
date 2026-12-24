@@ -65,6 +65,9 @@ heads.pr1B = branch('pr1B', heads.devA, () => write('b.txt', 'one\n'));
 heads.pr2AB = branch('pr2AB', develop, () => { write('a.txt', 'two\n'); write('b.txt', 'two\n'); });
 heads.stackA = branch('stackA', develop, () => write('a.txt', 'one\n'));
 heads.stackB = branch('stackB', heads.stackA, () => write('b.txt', 'one\n'));
+heads.line6 = branch('line6', develop, () => write('long.txt', long(6)));
+heads.onB = branch('onB', develop, () => write('b.txt', 'first\n'));
+heads.onLine6 = branch('onLine6', heads.line6, () => { write('long.txt', long(6).replace('changed', 'again')); write('b.txt', 'second\n'); });
 
 const pr = (number, ref, base = 'develop', extra = {}) => ({ number, draft: false, user: { login: 'Haiethan1' },
   head: { ref, sha: heads[ref], repo: { full_name: 'Haiethan1/ValorantApp' } }, base: { ref: base }, ...extra });
@@ -130,6 +133,9 @@ async function main() {
   assert.match(out.text, /conflict: #2 with develop, #1 in/);
   out = await run([pr(1, 'stackA'), pr(2, 'stackB', 'stackA'), pr(3, 'pr2AB')]);
   assert.match(out.text, /conflict: #3 with #1, #2 in/);
+  // A PR stacked on #1 does not clash with #1, whatever else it edits.
+  out = await run([pr(1, 'line6'), pr(2, 'onB'), pr(3, 'onLine6', 'line6')]);
+  assert.match(out.text, /conflict: #3 with #2 in/);
 
   out = await run([pr(1, 'one'), pr(2, 'two'), pr(3, 'onTwo', 'two')]);
   assert.match(out.text, /#3 left out: it is stacked on #2/);

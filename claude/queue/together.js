@@ -81,7 +81,7 @@ function mergeable(target, prs) {
       // Use where m started as the merge base so only m's own commits are checked against pr.
       const partners = merged.filter(m => {
         const [fork] = must('merge-base', merged.find(x => x.number === m.on)?.head || target.develop, m.head);
-        return clashes(m.head, pr.head, fork);
+        return clashes(m.head, pr.head) && clashes(m.head, pr.head, fork); // the forced base alone ignores history they share
       });
       // No single partner and develop is fine: it takes several of them together.
       const sides = [...(own ? ['develop'] : []), ...(partners.length || own ? partners : merged).map(p => `#${p.number}`)];
