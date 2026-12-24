@@ -45,7 +45,7 @@ async function main() {
   assert.ok(page.headers.get('content-security-policy').startsWith("default-src 'none'"));
 
   const state = JSON.parse((await call('/api/state', { auth: good })).text);
-  assert.deepStrictEqual([state.on, state.paused, state.status.text, state.workers[0].key], [false, false, 'fake', 'party-games#1']);
+  assert.deepStrictEqual([state.local, state.on, state.paused, state.status.text, state.workers[0].key], [true, false, false, 'fake', 'party-games#1']);
   assert.ok(state.settings.max_workers);
   assert.deepStrictEqual(ran, [['status']]);
 
@@ -62,6 +62,37 @@ async function main() {
   assert.deepStrictEqual(ran, controls);
   app.closeAllConnections();
   app.close();
+
+  // Without fake rows they are read in a thread; with no workers that asks GitHub nothing.
+  const real = ui.server({ secret, dir, run: async () => ({ ok: true, text: '' }) });
+  const at2 = await listen(real, '127.0.0.1');
+  const answer = await (await fetch(`http://127.0.0.1:${at2}/api/state`, { headers: { authorization: good } })).json();
+  assert.deepStrictEqual(answer.workers, []);
+  real.closeAllConnections();
+  real.close();
+
+  // A worker's SIGUSR1 opens no debugger.
+  const child = spawn(process.execPath, ['-e', `require(${JSON.stringify(path.join(__dirname, 'ui'))}); console.log('up'); setTimeout(() => {}, 1500)`]);
+  let said = '';
+  child.stderr.on('data', d => { said += d; });
+  child.stdout.once('data', () => child.kill('SIGUSR1'));
+  assert.strictEqual(await new Promise(r => child.on('close', r)), 0);
+  assert.ok(!said.includes('Debugger'), said);
+
+  // Nor can a worker use a debugger that is already open (9229 may be in use, which tests the same).
+  const debug = http.createServer();
+  await new Promise(r => debug.once('error', r).listen(9229, '127.0.0.1', r));
+  const attach = node(`require('net').connect(9229, '127.0.0.1').on('connect', () => process.exit(0)).on('error', e => process.exit(e.code === 'EPERM' ? 3 : 1))`);
+  assert.strictEqual(await runs(null, attach), 0, 'control: 9229');
+  assert.strictEqual(await runs(w.profile({ home, repos: home }), attach), 3, 'reached a debugger');
+  debug.close();
+
+  // Nor read what the owner copied. The ruler pasteboard, so the clipboard is left alone.
+  const has = ['/bin/sh', '-c', '/usr/bin/pbpaste -pboard ruler | /usr/bin/grep -q queue-ui-test'];
+  assert.strictEqual(await runs(null, ['/bin/sh', '-c', 'printf queue-ui-test | /usr/bin/pbcopy -pboard ruler']), 0);
+  assert.strictEqual(await runs(null, has), 0, 'control: pasteboard');
+  assert.strictEqual(await runs(w.profile({ home, repos: home }), has), 1, 'read the pasteboard');
+  await runs(null, ['/bin/sh', '-c', "printf '' | /usr/bin/pbcopy -pboard ruler"]);
 
   // Workers cannot reach it, answer in its place, or read the token.
   assert.ok(w.profile({ home, repos: home }).includes(`(deny network-outbound (remote tcp "*:${w.UI_PORT}"))`));
@@ -91,6 +122,17 @@ async function main() {
   fs.writeFileSync(path.join(dir, 'workers', 'q-a-1.sb'), sb);
   fs.writeFileSync(path.join(dir, 'workers', 'q-a-2.sb'), '(version 1)');
   assert.deepStrictEqual(ui.oldWorkers(['q-a-1', 'q-a-2', 'q-a-3', 'mine'], dir, taken), ['q-a-2', 'q-a-3']);
+
+  // The branch is read as files, and a pipe planted there does not hang it.
+  const tree = path.join(home, 'queue-7');
+  fs.mkdirSync(path.join(tree, 'git'), { recursive: true });
+  fs.writeFileSync(path.join(tree, '.git'), 'gitdir: git\n');
+  const ref = path.join(tree, 'git', 'HEAD');
+  fs.writeFileSync(ref, 'ref: refs/heads/1-x\n');
+  assert.strictEqual(ui.branchOf('party-games#7', home), '1-x');
+  fs.rmSync(ref);
+  require('child_process').execFileSync('/usr/bin/mkfifo', [ref]);
+  assert.strictEqual(ui.branchOf('party-games#7', home), null);
 
   // Stages.
   const head = 'abcdef1234';

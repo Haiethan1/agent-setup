@@ -166,6 +166,10 @@ function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root =
     rule('network-outbound', 'subpath', herdr),
     `(deny network-outbound (remote tcp "*:${uiPort}"))`,
     `(deny network-bind network-inbound (local tcp "*:${uiPort}"))`,
+    // Any Node program of the owner's opens a debugger here on SIGUSR1: code run through it is outside this sandbox.
+    '(deny network-outbound (remote tcp "*:9229"))',
+    // The owner may copy the page's token (or any password).
+    '(deny mach-lookup (global-name "com.apple.pasteboard.1"))',
   ].join('\n') + '\n';
 }
 

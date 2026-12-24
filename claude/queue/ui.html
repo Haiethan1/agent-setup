@@ -47,22 +47,25 @@
 // Titles and names come from outside: textContent only, never innerHTML.
 const $ = id => document.getElementById(id);
 const KEY = 'queue-token';
+let token = localStorage.getItem(KEY); // saved only on other devices: see load()
 const el = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
 
 function show(signedIn) { $('login').hidden = signedIn; $('main').hidden = !signedIn; }
 
 async function api(path, args) {
-  const res = await fetch(path, { method: args ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + localStorage.getItem(KEY) }, body: args && JSON.stringify({ args }) });
-  if (res.status === 401) { localStorage.removeItem(KEY); show(false); }
+  const res = await fetch(path, { method: args ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + token }, body: args && JSON.stringify({ args }) });
+  if (res.status === 401) { token = null; localStorage.removeItem(KEY); show(false); }
   const data = await res.json();
   if (!res.ok) throw new Error(data.error);
   return data;
 }
 
 async function load(fresh) {
-  if (!localStorage.getItem(KEY)) return show(false);
+  if (!token) return show(false);
   try {
     const s = await api('/api/state' + (fresh ? '?fresh' : ''));
+    if (!token) return; // forgotten while this was loading
+    if (s.local) localStorage.removeItem(KEY); else localStorage.setItem(KEY, token);
     show(true);
     $('running').textContent = (s.on ? 'On' : 'Off') + (s.paused ? ', paused' : '');
     $('settings').textContent = JSON.stringify(s.settings, null, 2);
@@ -95,8 +98,8 @@ async function run(args, question) {
   load(true);
 }
 
-$('login').onsubmit = e => { e.preventDefault(); localStorage.setItem(KEY, $('token').value.trim()); $('token').value = ''; $('message').textContent = ''; load(); };
-$('forget').onclick = () => { localStorage.removeItem(KEY); show(false); };
+$('login').onsubmit = e => { e.preventDefault(); token = $('token').value.trim(); $('token').value = ''; $('message').textContent = ''; load(); };
+$('forget').onclick = () => { token = null; localStorage.removeItem(KEY); show(false); };
 $('refresh').onclick = () => load(true);
 for (const b of document.querySelectorAll('[data-run]')) b.onclick = () => run([b.dataset.run], b.dataset.run === 'stop' && 'Stop all workers?');
 for (const b of document.querySelectorAll('[data-issue]')) b.onclick = () => {

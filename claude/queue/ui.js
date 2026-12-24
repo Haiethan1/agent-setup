@@ -6,9 +6,13 @@
 // use the port (workers.js). It changes nothing itself: controls run the queue CLI.
 const { execFile } = require('child_process');
 const crypto = require('crypto'), fs = require('fs'), http = require('http'), os = require('os'), path = require('path');
+const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 const q = require('./queue');
 const w = require('./workers');
 const { latestReview, problem } = require('../hooks/merge-gate');
+
+// SIGUSR1, which a worker can send, would otherwise open Node's debugger.
+process.on('SIGUSR1', () => {});
 
 // Created once; delete the file and restart to log every device out.
 function token(file) {
@@ -42,11 +46,19 @@ const cli = args => new Promise(done => execFile(process.execPath, [path.join(__
   (error, stdout, stderr) => done({ ok: !error, text: `${stdout}${stderr}`.trim() })));
 
 // The branch in a worker's folder, read as plain files: git run there would obey what the worker planted.
-function branchOf(key) {
+function branchOf(key, trees = path.dirname(w.notePath(key))) {
   const number = key.split('#')[1];
-  const small = file => { const s = fs.lstatSync(file); if (!s.isFile() || s.size > 4096) throw new Error('not a small file'); return fs.readFileSync(file, 'utf8'); };
+  // Checked on the open file, which cannot be swapped; NONBLOCK so a planted pipe does not hang the page.
+  const small = file => {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const s = fs.fstatSync(fd);
+      if (!s.isFile() || s.size > 4096) throw new Error('not a small file');
+      return fs.readFileSync(fd, 'utf8');
+    } finally { fs.closeSync(fd); }
+  };
   try {
-    const dir = path.join(path.dirname(w.notePath(key)), `queue-${number}`);
+    const dir = path.join(trees, `queue-${number}`);
     const records = small(path.join(dir, '.git')).match(/^gitdir: (.+)$/m)[1];
     return small(path.resolve(dir, records, 'HEAD')).match(/^ref: refs\/heads\/([\w./-]{1,100})\s*$/)?.[1] ?? null;
   } catch { return null; }
@@ -75,14 +87,13 @@ function stage(record, { live, status, branch, pr }) {
 function prOf(run, key) {
   const [repo, number] = key.split('#');
   const nodes = q.api(run, 'graphql', '-f', `query=query { repository(owner: "${q.OWNER}", name: "${repo}") { issue(number: ${Number(number)}) {
-    closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { nodes { number url state } } } } }`)
+    closedByPullRequestsReferences(last: 20, includeClosedPrs: true) { nodes { number url state } } } } }`)
     .data.repository.issue.closedByPullRequestsReferences.nodes;
   const pr = nodes.find(p => p.state === 'OPEN') ?? nodes.sort((a, b) => b.number - a.number)[0];
   if (!pr) return null;
   return { ...pr, ...JSON.parse(run('pr', 'view', String(pr.number), '-R', `${q.OWNER}/${repo}`, '--json', 'headRefOid,comments')) };
 }
 
-// shortcut: gh runs synchronously, so the page waits while GitHub is slow; fine for one reader.
 function workerRows(state, { live = () => w.statuses(), login = q.DEPS.login, branch = branchOf } = {}) {
   let agents, run, liveError;
   try { agents = live(); } catch (e) { agents = new Map(); liveError = q.firstLine(e); }
@@ -97,18 +108,21 @@ function workerRows(state, { live = () => w.statuses(), login = q.DEPS.login, br
     });
 }
 
+// gh and hc run synchronously: in a thread of their own, so "Stop all" never waits for GitHub.
+const rowsInThread = state => new Promise((done, fail) => new Worker(__filename, { workerData: { rows: state } }).once('message', done).once('error', fail));
+
 // One run at a time, and the answer is kept for a while: each one asks GitHub.
 function cached(ms, read) {
   let at = 0, value;
   const get = (fresh, now = Date.now()) => {
-    if (!value || now - at > (fresh ? 10000 : ms)) { at = now; value = Promise.resolve().then(read); value.catch(() => { value = null; }); }
+    if (!value || now - at > (fresh ? 10000 : ms)) { at = now; const next = value = Promise.resolve().then(read); next.catch(() => { if (value === next) value = null; }); }
     return value;
   };
   get.drop = () => { value = null; };
   return get;
 }
 
-function server({ secret, dir = q.STATE_DIR, run = cli, rows = workerRows, page = path.join(__dirname, 'ui.html') }) {
+function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, page = path.join(__dirname, 'ui.html') }) {
   const expected = digest(`Bearer ${secret}`);
   const status = cached(5 * 60000, () => run(['status']));
   const workers = cached(60000, () => rows(q.readState(dir)));
@@ -131,7 +145,9 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = workerRows, page 
         const fresh = query === 'fresh';
         const state = q.readState(dir);
         const [plan, list] = await Promise.all([status(fresh), workers(fresh)]);
-        return send(res, 200, { on: Boolean(state.on), paused: Boolean(state.paused), settings: q.readSettings(dir), repos: Object.keys(q.REPOS), workers: list, status: plan });
+        // A browser on this Mac must not keep the token: workers can read its files.
+        const local = req.socket.remoteAddress === req.socket.localAddress;
+        return send(res, 200, { local, on: Boolean(state.on), paused: Boolean(state.paused), settings: q.readSettings(dir), repos: Object.keys(q.REPOS), workers: list, status: plan });
       }
       if (req.method === 'POST' && url === '/api/command') {
         let body = '';
@@ -160,7 +176,9 @@ function oldWorkers(names, dir = q.STATE_DIR, port = w.UI_PORT) {
 
 module.exports = { token, stage, workerRows, branchOf, server, oldWorkers };
 
-if (require.main === module) {
+if (!isMainThread && workerData?.rows) parentPort.postMessage(workerRows(workerData.rows));
+
+if (isMainThread && require.main === module) {
   const args = process.argv.slice(2);
   if (args.some(a => a !== '--lan')) { console.error('usage: node claude/queue/ui.js [--lan]'); process.exit(1); }
   const old = oldWorkers(w.liveNames());
