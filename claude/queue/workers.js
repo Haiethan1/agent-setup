@@ -108,7 +108,7 @@ function guarded({ home = os.homedir(), root = ROOT, repos = reposDir() } = {}) 
   const paths = {
     secret: [...at('.ssh', '.config/gh'), ...unrelated(repos, root)],
     secretFiles: [notify.webhookFile(home), ...at('.claude/.credentials.json', '.claude/history.jsonl', '.zsh_history')],
-    folders: [...links.folders, ...at('.agents/skills', '.local/share/claude', '.local/share/herdr-core'), ...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.claude/skills', '.claude/agents', '.claude/commands', '.claude/plugins', '.local/bin', 'Library/LaunchAgents',
+    folders: [...links.folders, ...at('.agents/skills', '.local/share/claude', '.local/share/herdr-core'), ...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.claude/shell-snapshots', '.claude/skills', '.claude/agents', '.claude/commands', '.claude/plugins', '.local/bin', 'Library/LaunchAgents',
       '.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'), root, path.join(repos, 'agent-setup'),
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))],
     // A checkout's config can name programs that the owner's next git command runs. git still works without
