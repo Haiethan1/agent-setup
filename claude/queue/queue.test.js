@@ -32,6 +32,11 @@ const replayLog = ({ base = 'origin/develop', verdict = 'IDENTICAL: the change d
   `${TS}${verdict}`,
 ].join('\n');
 
+const pgGuardLog = (body = 'No test-weakening findings (origin/develop...HEAD).') => [
+  `${TS}##[group]Run pnpm guard --base "origin/develop" --ci`,
+  `${TS}${body}`,
+].join('\n');
+
 function makeState(name = 'ValorantApp', mutate = () => {}) {
   const repo = `${OWNER}/${name}`;
   const cfg = REPOS[name];
@@ -72,7 +77,7 @@ function makeState(name = 'ValorantApp', mutate = () => {}) {
     runs: [{ id: 10, path: '.github/workflows/ci.yml', created_at: '2026-12-22T10:00:00Z', run_number: 1, status: 'completed', conclusion: 'success' }],
     jobsByRun: { 10: jobs },
     logs: {
-      'test-guard': guardLog(),
+      'test-guard': cfg.results ? guardLog() : pgGuardLog(),
       replay: replayLog(),
     },
     failApi: null,
@@ -346,6 +351,11 @@ async function main() {
   differs.pr.body = `${differs.pr.body || ''}\n\n## Check before release\nThe recap wording.`;
   const merged = await merge('ValorantApp#12', depsFor(differs));
   assert.strictEqual(merged.result, 'merged', `replay DIFFERENT: ${merged.reason}`);
+
+  const weakened = makeState('party-games', s => { s.logs['test-guard'] = pgGuardLog('Found 1 potential test-weakening change(s) (origin/develop...HEAD):'); });
+  const guarded = await merge('party-games#12', depsFor(weakened));
+  assert.match(guarded.reason, /test-weakening guard/, 'party-games guard finding');
+  assert.strictEqual(weakened.merges.length, 0);
 
   for (const line of ['**M**ERGE: owner', '1. MERGE: owner', '<!-- note -->MERGE: owner', 'MER<!-- x -->GE: owner', 'M\x08ERGE: owner', 'MER\x00GE: owner',
     '\x1b0mMERGE: owner', 'M\x1b[0mERGE: owner', 'MERGE\uff1a owner', 'MERGE: **owner**', '\u200bMERGE: owner']) assert.ok(asksOwner(`MERGE: claude\n${line}\nVERDICT: ok`), JSON.stringify(line));
