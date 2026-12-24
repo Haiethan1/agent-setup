@@ -9,7 +9,6 @@ const crypto = require('crypto'), fs = require('fs'), http = require('http'), os
 const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 const q = require('./queue');
 const w = require('./workers');
-const { latestReview, problem } = require('../hooks/merge-gate');
 
 // SIGUSR1, which a worker can send, would otherwise open Node's debugger.
 process.on('SIGUSR1', () => {});
@@ -62,6 +61,21 @@ function branchOf(key, trees = path.dirname(w.notePath(key))) {
     const records = small(path.join(dir, '.git')).match(/^gitdir: (.+)$/m)[1];
     return small(path.resolve(dir, records, 'HEAD')).match(/^ref: refs\/heads\/([\w./-]{1,100})\s*$/)?.[1] ?? null;
   } catch { return null; }
+}
+
+// The reviewer's last review comment, if any.
+const latestReview = (comments, who) => comments.filter(c => c.viewerDidAuthor && c.body.startsWith(`## Automated review (${who}`)).pop();
+
+// Why the posted reviews of this head are not all ok, or null. For the stage shown only: queue merge does not read comments.
+function problem(comments, head, required = ['Claude', 'Gemini']) {
+  // Others with write access can edit the owner's comments, even a review's heading away, so any edit counts.
+  if (comments.some(c => c.viewerDidAuthor && c.includesCreatedEdit)) return 'a comment of yours on this PR was edited: read it, delete it, and review again';
+  const bad = required.filter(who => {
+    const last = latestReview(comments, who);
+    const verdicts = last ? last.body.match(/^VERDICT: .*$/gm) : null;
+    return !(last && last.body.includes(head.slice(0, 7)) && verdicts && verdicts.every(v => v.trim() === 'VERDICT: ok'));
+  });
+  return bad.length ? `no "VERDICT: ok" review of head ${head.slice(0, 7)} from: ${bad.join(', ')}` : null;
 }
 
 // Where a worker is in the ship-issue steps. The queue records no stages, and workers cannot write its folder,
@@ -174,7 +188,7 @@ function oldWorkers(names, dir = q.STATE_DIR, port = w.UI_PORT) {
   });
 }
 
-module.exports = { token, stage, workerRows, branchOf, server, oldWorkers };
+module.exports = { token, stage, workerRows, branchOf, server, oldWorkers, problem };
 
 if (!isMainThread && workerData?.rows) parentPort.postMessage(workerRows(workerData.rows));
 

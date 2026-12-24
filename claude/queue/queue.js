@@ -8,7 +8,7 @@
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), net = require('net'), os = require('os'), path = require('path');
 const { parsePr, onlyOwnerPushed } = require('../skills/review-pr/review');
-const { problem, latestReview } = require('../hooks/merge-gate');
+const { reviewHead, readRecord, recordFile, lastGemini, asksOwner, agySync, bin, REVIEWERS } = require('./reviews');
 
 const OWNER = 'Haiethan1';
 const OWNER_LABELS = ['needs-owner', 'needs-human', 'agent:waiting'];
@@ -85,9 +85,9 @@ function pathList(run, repo, file, ref) {
 }
 
 // Gemini's two quota windows as [{ left, resets }], or null if unreadable. Costs no tokens.
-function geminiQuota(exec = execFileSync) {
+function geminiQuota(exec = agySync) {
   try {
-    const rows = exec('agy', ['-p', '/quota', '--print-timeout', '60s'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 90000 })
+    const rows = exec(bin('agy'), ['-p', '/quota', '--print-timeout', '60s'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 90000 })
       .split('\n').map(l => l.match(/^Gemini.*?\t(\d+)%\t(\S+)/)).filter(Boolean);
     return rows.length ? rows.map(([, left, resets]) => ({ left: Number(left), resets: Date.parse(resets) })) : null;
   } catch { return null; }
@@ -98,13 +98,12 @@ const geminiOut = () => Boolean(geminiQuota()?.some(w => w.left < 3));
 
 // The owner's label on the PR or on anything it names or closes, or a listed file. A PR naming no issue cannot be told apart.
 function highImpact(run, repo, pr, listed, linked) {
-  // Others with write access can remove what requires Gemini: a label, a review comment, the issue a PR names.
+  // Others with write access can remove what requires Gemini: a label, the issue a PR names.
   const [owner, name] = repo.split('/');
   const events = n => pages(run, `repos/${repo}/issues/${n}/events?per_page=100`).flat();
   const unlabelled = e => e.event === 'unlabeled' && e.label?.name === 'high-impact' && e.actor?.login !== OWNER;
-  // shortcut: GitHub records no event when you delete your own comment, and one for deleting another's is untested.
-  // A renamed label is not seen either. If someone else with write access cannot be trusted, never accept Claude alone.
-  const touched = e => e.event === 'comment_deleted' || (['renamed', 'disconnected'].includes(e.event) && e.actor?.login !== OWNER) || unlabelled(e);
+  // shortcut: a renamed label is not seen. If someone else with write access cannot be trusted, never accept Claude alone.
+  const touched = e => (['renamed', 'disconnected'].includes(e.event) && e.actor?.login !== OWNER) || unlabelled(e);
   if (events(pr.number).some(touched)) return true;
   const edits = query(run, name, `pullRequest(number:${pr.number}){userContentEdits(first:100){totalCount nodes{editor{login}}}}`).pullRequest.userContentEdits;
   if (edits.totalCount > edits.nodes.length || edits.nodes.some(n => n.editor?.login !== OWNER)) return true;
@@ -133,27 +132,37 @@ function checkFiles(run, repo, pr, develop) {
   return names.some(f => heavy.some(g => g.test(f)));
 }
 
-function checkReviews(run, repo, number, head, config, claudeAlone) {
-  // --admin would merge over a person's "Request changes".
+// What people said on GitHub. --admin would merge over a person's "Request changes". Returns the issues the PR closes.
+function checkPeople(run, repo, number, head) {
   const state = new Map();
   for (const r of pages(run, `repos/${repo}/pulls/${number}/reviews?per_page=100`).flat())
     if (r.state !== 'COMMENTED' && r.state !== 'PENDING') state.set(r.user?.login, r.state);
   const against = [...state].filter(([, s]) => s === 'CHANGES_REQUESTED').map(([who]) => who);
   if (against.length) refuse(`changes requested by ${against.join(', ')}`);
-  const { comments, headRefOid, closingIssuesReferences: closes = [] } = JSON.parse(run('pr', 'view', String(number), '-R', repo, '--json', 'headRefOid,comments,closingIssuesReferences'));
+  const { headRefOid, closingIssuesReferences: closes = [] } = JSON.parse(run('pr', 'view', String(number), '-R', repo, '--json', 'headRefOid,closingIssuesReferences'));
   if (headRefOid !== head) refuse('the PR got a new commit while being checked');
-  // Gemini's review may be missing only while it cannot run one, and only if it has not objected: nothing it
-  // posted covers this commit, and its newest review, if any, is ok.
-  const gemini = comments.filter(c => c.viewerDidAuthor && c.body.startsWith('## Automated review (Gemini'));
-  const said = gemini.at(-1)?.body.match(/^(VERDICT|MERGE):.*$/gm);
-  const silent = !gemini.some(c => c.body.includes(head.slice(0, 7))) && (!gemini.length || Boolean(said?.includes('VERDICT: ok') && said.every(l => ['VERDICT: ok', 'MERGE: claude'].includes(l.trim()))));
-  const required = silent && closes.every(i => `${i.repository?.owner.login}/${i.repository?.name}` === repo) && claudeAlone(closes.map(i => i.number)) ? ['Claude'] : ['Claude', 'Gemini'];
-  const why = problem(comments, head, required);
-  if (why) refuse(why);
-  if (!config.results) return;
+  return closes;
+}
+
+const inRepo = (issue, repo) => `${issue.repository?.owner.login}/${issue.repository?.name}` === repo;
+
+// The verdicts queue merge recorded itself (reviews.js). PR comments are not read.
+function checkReviews({ repo, number, config }, { head, closes }, dir, failed, claudeAlone) {
+  const file = recordFile(dir, repo, head);
+  const now = readRecord(file);
+  // Invisible characters and markup must not hide a "MERGE: owner".
+  const mergeLines = r => r.text.replace(/\p{Cf}/gu, '').split(/[\r\n\u{2028}\u{2029}]/u).filter(l => /^\W*MERGE\W*:/i.test(l));
+  const claudeMay = r => !config.results || (mergeLines(r).length > 0 && mergeLines(r).every(l => l.trim() === 'MERGE: claude') && !asksOwner(r.text));
+  // Gemini's review may be missing only while it cannot run one, and only if it has not objected: it has none of
+  // this commit, and its newest one of this PR, if any, passed.
+  const last = !now.Gemini && lastGemini(dir, repo, number);
+  const silent = !now.Gemini && (!last || (last.ok && claudeMay(last)));
+  const required = silent && closes.every(i => inRepo(i, repo)) && claudeAlone(closes.map(i => i.number)) ? ['Claude'] : ['Claude', 'Gemini'];
   for (const who of required) {
-    const lines = latestReview(comments, who).body.match(/^MERGE:.*$/gm) || [];
-    if (!lines.length || lines.some(l => l.trim() !== 'MERGE: claude')) refuse(`the ${who} review does not say "MERGE: claude"`);
+    const review = now[who];
+    if (!review) refuse(`no ${who} review of head ${head.slice(0, 7)}: ${failed[who] || 'none is recorded'}`);
+    if (!review.ok) refuse(`the ${who} review of head ${head.slice(0, 7)} does not say "VERDICT: ok"; read it in ${file}`);
+    if (!claudeMay(review)) refuse(`the ${who} review does not say "MERGE: claude"; read it in ${file}`);
   }
 }
 
@@ -202,8 +211,8 @@ function checkCi(run, repo, { number, created_at }, head, config) {
 
 const readPr = (run, repo, number) => api(run, `repos/${repo}/pulls/${number}`);
 
-// Checks 1 to 5. Returns the commits they hold for, or { merged } if there is nothing left to do.
-function inspect(run, { repo, number, config }, out) {
+// Every check but the reviews and the quick check. Returns what they hold for, or { merged } if there is nothing left to do.
+function inspect(run, { repo, number, config }) {
   const me = api(run, 'user').login;
   if (me !== OWNER) refuse(`the limited login belongs to ${me}, not ${OWNER}`);
   const pr = readPr(run, repo, number);
@@ -218,12 +227,12 @@ function inspect(run, { repo, number, config }, out) {
   if (!onlyOwnerPushed(run, repo, pr.head.ref, head, me)) refuse(`cannot show that only ${OWNER} pushed to ${pr.head.ref}`);
   const develop = api(run, `repos/${repo}/git/ref/heads/develop`).object.sha;
   const listed = checkFiles(run, repo, pr, develop);
-  checkReviews(run, repo, number, head, config, linked => out() && !highImpact(run, repo, pr, listed, linked));
+  const closes = checkPeople(run, repo, number, head);
   checkCi(run, repo, pr, head, config);
-  return { head, develop };
+  return { pr, head, develop, listed, closes };
 }
 
-// Check 6: merge the PR into that develop in a throwaway clone and run the repo's quick check there.
+// The last check: merge the PR into that develop in a throwaway clone and run the repo's quick check there.
 // The check runs the PR's code, so it gets the worker sandbox and no login. The git steps run none of it.
 function quickCheck({ url, head, develop, commands, env }) {
   // Workers read their token from gh-worker; the PR's code has no need to.
@@ -320,11 +329,13 @@ const DEPS = {
   wait: ms => new Promise(r => setTimeout(r, ms)),
   log: writeLog,
   geminiOut,
+  reviewers: REVIEWERS,
+  reviewDir: path.join(os.homedir(), '.claude', 'queue', 'reviews'),
 };
 
 // { result: 'merged' | 'refused' | 'unknown', reason }, also written to the log.
 async function merge(spec, deps = {}) {
-  const { login, check, wait, log, geminiOut: out } = { ...DEPS, ...deps };
+  const { login, check, wait, log, geminiOut: out, reviewers, reviewDir } = { ...DEPS, ...deps };
   let at = { spec }, held, outcome, unchecked;
   try {
     const t = target(spec);
@@ -332,13 +343,21 @@ async function merge(spec, deps = {}) {
     if (t.config.merge === false) refuse(`agents cannot merge in ${t.repo}: leave the PR for the owner`);
     held = await lock(t.config.port);
     const run = login();
-    let seen = inspect(run, t, out);
+    let seen = inspect(run, t);
     if (!seen.merged) {
+      const file = recordFile(reviewDir, t.repo, seen.head);
+      // Both reviews pass before the quick check, which runs the PR's code.
+      const issues = seen.closes.filter(i => inRepo(i, t.repo)).map(i => api(run, `repos/${t.repo}/issues/${i.number}`)).filter(i => i.user?.login === OWNER);
+      const { partial, failed = {} } = await reviewHead({ run, ...seen, repo: t.repo, issues, owner: OWNER, file, reviewers });
+      if (partial) refuse('part of the change cannot be reviewed (binary, omitted or too long): the owner merges');
+      const judge = at => checkReviews(t, at, reviewDir, failed, linked => out() && !highImpact(run, t.repo, at.pr, at.listed, linked));
+      judge(seen);
       check({ url: `https://github.com/${t.repo}.git`, head: seen.head, develop: seen.develop, commands: t.config.check });
       const tested = seen;
-      seen = inspect(run, t, out); // labels, reviews, CI and develop can all change while the check runs
+      seen = inspect(run, t); // labels, reviews, CI and develop can all change while the check runs
       if (!seen.merged && (seen.head !== tested.head || seen.develop !== tested.develop))
         refuse('the PR or develop moved while being checked; run it again');
+      if (!seen.merged) judge(seen);
       if (seen.head !== tested.head) unchecked = tested.head;
     }
     at.head = seen.head;

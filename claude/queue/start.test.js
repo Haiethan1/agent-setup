@@ -715,22 +715,40 @@ async function main() {
       put(repos, 'private/.git/HEAD'), put(repos, 'private/notes'), put(repos, 'private-wt/branch/notes')];
     const readable = [put(repos, 'agent-setup/.git/HEAD'), put(repos, 'ValorantApp/.git/HEAD'), put(repos, 'ValorantApp-wt/queue-1/code'), put(repos, 'plain/notes')];
     const unwritable = [put(home, '.config/agy-otel.env'), put(home, '.agents/skills/a/SKILL.md'), put(home, '.local/share/claude/versions/1'),
-      put(home, '.local/share/herdr-core/current/hc'), put(home, '.claude/statusline.js'), put(elsewhere, 'skill/SKILL.md'), put(elsewhere, 'bin/tool')];
+      put(home, '.local/share/herdr-core/current/hc'), put(home, '.claude/statusline.js'),
+      put(home, '.gemini/config/mcp_config.json'), put(home, '.gemini/config/hooks.json'), put(home, '.gemini/antigravity-cli/bin/tool'),
+      put(home, '.gemini/config/plugins.json'), put(home, '.gemini/config/rules/r.md'), put(home, '.gemini/antigravity-cli/settings.json'), put(home, '.gemini/antigravity-cli/hooks.json'),
+      put(home, '.gemini/antigravity-cli/skills/x/SKILL.md'), put(home, '.gemini/skills/x/SKILL.md'), put(home, '.gemini/extensions/x/e.json'),
+      put(home, '.gemini/GEMINI.md'), put(home, '.gemini/AGENTS.md'), put(elsewhere, 'skill/SKILL.md'), put(elsewhere, 'bin/tool')];
     link(path.join(home, '.claude/skills/linked'), path.join(elsewhere, 'skill'));
     link(path.join(home, '.local/bin/tool'), path.join(elsewhere, 'bin/tool'));
     link(path.join(home, '.local/bin/later'), path.join(elsewhere, 'bin/not-yet'));
+    for (const d of ['config', 'config/rules', 'antigravity-cli/bin', 'antigravity-cli/builtin', 'antigravity-cli/plugins', 'antigravity-cli/plugin_cli_shims']) {
+      const target = put(elsewhere, 'dotfiles', d, 'f');
+      link(path.join(home, '.gemini', d, 'linked'), target);
+      unwritable.push(target);
+    }
     const writable = [put(home, '.local/share/other/cache'), put(elsewhere, 'bin/neighbour')];
     // Other sessions source these into their shell: no changing one, no adding one, still readable.
     const snapshot = put(home, '.claude/shell-snapshots/snapshot-zsh-old.sh');
     readable.push(snapshot);
     unwritable.push(snapshot, path.join(path.dirname(snapshot), 'snapshot-zsh-new.sh'));
 
-    const sb = w.profile({ home, repos, sock: '', programs: ['/usr/bin/security'] });
+    // A folder on your PATH, one not there yet, and what a link in one points at.
+    const tools = path.join(dir, 'tools');
+    unwritable.push(put(elsewhere, 'linked-tool'), put(home, '.claude/rm-guard/s/gh'), path.join(dir, 'later-bin', 'gh'));
+    link(path.join(tools, 'tool'), path.join(elsewhere, 'linked-tool'));
+    fs.mkdirSync(path.join(dir, 'later-bin'));
+
+    const sb = w.profile({ home, repos, sock: '', programs: ['/usr/bin/security'], env: { PATH: [tools, path.join(dir, 'later-bin'), path.join(dir, 'no-such-bin')].join(path.delimiter) } });
     const can = (...a) => spawnSync('/usr/bin/sandbox-exec', ['-p', sb, ...a]).status === 0;
+    assert.ok(!can('mkdir', path.join(dir, 'no-such-bin')), 'a missing PATH folder can be created');
     for (const f of unread) assert.ok(!can('cat', f), `readable: ${f}`);
     for (const f of readable) assert.ok(can('cat', f), `unreadable: ${f}`);
     for (const f of [...unwritable, path.join(elsewhere, 'bin/not-yet')]) assert.ok(!can('touch', f), `writable: ${f}`);
     for (const f of writable) assert.ok(can('touch', f), `not writable: ${f}`);
+    // touch on an existing file only moves its time if the rule is missing.
+    for (const f of ['/opt/homebrew/bin/gh', '/opt/homebrew/bin/node']) if (fs.existsSync(f)) assert.ok(!can('touch', f), `writable: ${f}`);
 
     const deny = w.workerSettings(w.guarded({ home, repos }), repos).permissions.deny;
     for (const f of unread.slice(0, 3)) assert.ok(deny.includes(`Read(/${f})`), f);
@@ -738,6 +756,15 @@ async function main() {
     for (const d of ['.agents/skills', '.claude/shell-snapshots', '.local/share/claude', '.local/share/herdr-core']) assert.ok(deny.includes(`Edit(/${path.join(home, d)}/**)`), d);
     assert.ok(deny.includes(`Edit(/${path.join(elsewhere, 'skill')}/**)`));
     for (const f of [path.join(elsewhere, 'bin/tool'), path.join(home, '.config/agy-otel.env')]) assert.ok(deny.includes(`Edit(/${f})`), f);
+  });
+
+  // A folder on your PATH is closed, also before it exists; one that holds your home or the repos is left alone.
+  await withDir(dir => {
+    const home = path.join(dir, 'home'), repos = path.join(dir, 'repos'), bin = path.join(dir, 'tools');
+    for (const d of [home, repos]) fs.mkdirSync(d);
+    const { folders } = w.guarded({ home, repos, env: { PATH: [bin, dir, '/', 'relative'].join(path.delimiter) } });
+    assert.ok(folders.includes(bin));
+    for (const d of [dir, '/', 'relative']) assert.ok(!folders.includes(d), d);
   });
 
   // 16. workerEnv(env, login stub): drops SSH_AUTH_SOCK, sets GIT_SSH_COMMAND=false.

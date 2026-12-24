@@ -59,9 +59,10 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
 8. **Merge or hand off.** Merge only if the repo's merge policy allows it and the run didn't say leave open, and only
    with `queue merge <repo>#<number>` (ValorantApp and party-games). The `merge-gate` hook blocks every direct merge,
    so in any other repo, hand off. The queue checks the author and pushers, the base, CI, the guard and replay results,
-   both reviews of the current head, owner labels, protected files and the quick check on the PR merged into
-   `develop`, then merges that exact commit. Run it in the background: the quick check can outlast a tool call.
-   - Exit 0: merged. Exit 1: refused; fix what it names (a new commit needs both reviews again) or hand off.
+   owner labels, protected files and the quick check on the PR merged into
+   `develop`, then merges that exact commit. It also reviews the head itself and records the result: your PR comments
+   do not count. Run it in the background: the reviews and quick check can outlast a tool call.
+   - Exit 0: merged. Exit 1: refused; fix what it names (its own review is in the file it names) or hand off.
    - Exit 2: unknown. Look at the PR before anything else; never run it again blind.
 
    The owner saying "merge it" does not replace a review: get the reviews first, or they merge it themselves. Never work

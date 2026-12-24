@@ -3,7 +3,6 @@ require('../../queue/test-home');
 const assert = require('assert');
 const { spawnSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
-const { problem } = require('../../hooks/merge-gate');
 const { verdictEvent, identifies, parsePr, onlyOwnerPushed, classify, rules, buildPrompt, compose, unsafe, runReviewer, post, hash, start, MAX_DIFF } = require('./review');
 
 const ME = 'owner';
@@ -294,8 +293,7 @@ assert.strictEqual(identifies(`<${os.userInfo().username}>`), true);
 // compose
 {
   const okBody = compose('sonnet', HEAD, 'Looks good.\nVERDICT: ok', false);
-  const geminiOk = { viewerDidAuthor: true, body: `## Automated review (Gemini)\n\nCommit ${HEAD.slice(0, 7)}\n\nVERDICT: ok\n\nfooter` };
-  assert.strictEqual(problem([{ viewerDidAuthor: true, body: okBody }, geminiOk], HEAD), null);
+  assert.match(okBody, /^VERDICT: ok$/m);
 
   assert.match(compose('sonnet', HEAD, 'Looks good without a verdict.', false), /^VERDICT: changes needed$/m);
   assert.match(compose('sonnet', HEAD, 'Looks good.\nVERDICT: ok', true), /^VERDICT: changes needed$/m);
