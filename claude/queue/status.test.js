@@ -585,6 +585,15 @@ async function main() {
     assert.match(body, /\| #102 \| Developing \|/);
   }
 
+  // 15. "queue start <repo>#<n>" on a finished, blocked issue hands it off: its open PR must not refuse that.
+  {
+    const w = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101, { labels: ['agent:developing'], prs: [{ number: 77, state: 'OPEN' }] }), { listInRelease: 100 });
+    });
+    const out = await runStatus(w, { state: { handoff: { 'ValorantApp#101': T2 }, workers: { 'ValorantApp#101': { name: 'q-valorantapp-101', finished: true } } } });
+    assert.doesNotMatch(out.text, /has an open PR #77/);
+  }
+
   console.log('ok');
 }
 

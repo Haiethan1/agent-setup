@@ -499,7 +499,7 @@ function judge(issue, key, inRelease, state) {
   const approved = ownerLabelled(issue, 'agent:ready') || handed;
   if (waiting) return no('Waiting for you', `labelled ${waiting}`);
   const pr = issue.closedByPullRequestsReferences.nodes.find(p => p.state === 'OPEN');
-  if (pr && (!busy || state.workers?.[key]?.finished)) return no('Reviewing', `has an open PR #${pr.number}`);
+  if (pr && !handed && (!busy || state.workers?.[key]?.finished)) return no('Reviewing', `has an open PR #${pr.number}`);
   if (!handed && busy) return no(busy === 'agent:reviewing' ? 'Reviewing' : 'Developing', `already labelled ${busy}`);
   if (!approved) return no('Not approved', labels.includes('agent:ready') ? `agent:ready was not added by ${OWNER}, or the label changed since: remove and add it again` : 'needs agent:ready');
   const urgent = Boolean(ownerLabelled(issue, 'bug') && ownerLabelled(issue, 'urgent'));
