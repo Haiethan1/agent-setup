@@ -570,6 +570,21 @@ async function main() {
     assert.ok(w.calls.some(c => String(c[3]).includes('renames:timelineItems(last:1,itemTypes:[RENAMED_TITLE_EVENT])')));
   }
 
+  // 14. An issue labelled agent:developing with an open PR and a finished worker shows as waiting for review.
+  {
+    const w = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101, { labels: ['agent:developing'], prs: [{ number: 77, state: 'OPEN' }] }), { listInRelease: 100 });
+      addIssue(w, 'ValorantApp', makeIssue(102, { labels: ['agent:developing'], prs: [{ number: 78, state: 'OPEN' }] }), { listInRelease: 100 });
+    });
+    const out = await runStatus(w, { comment: true, state: { workers: { 'ValorantApp#101': { name: 'q-valorantapp-101', finished: true } } } });
+    assert.strictEqual(out.ok, true, out.text);
+    assert.match(out.text, /ValorantApp#101\s+has an open PR #77/);
+    assert.match(out.text, /ValorantApp#102\s+already labelled agent:developing/); // its worker is still going
+    const body = w.createdComments.find(c => c.repo === 'ValorantApp').body;
+    assert.match(body, /\| #101 \| Reviewing \| #77 \|/);
+    assert.match(body, /\| #102 \| Developing \|/);
+  }
+
   console.log('ok');
 }
 

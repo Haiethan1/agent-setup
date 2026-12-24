@@ -322,7 +322,9 @@ function signedIn() {
 }
 
 // A worker's last step is an issue comment that starts with one of these. The repos are public, so only the owner's counts.
+const READY = '<!-- queue-done: ready -->', BLOCKED = '<!-- queue-done: blocked -->';
 const FINISHED = '<!-- queue-done -->', HANDED_OFF = '<!-- queue-handoff -->';
+const MARKERS = [READY, BLOCKED, FINISHED, HANDED_OFF];
 
 // Closes finished workers so they free their slots. The record stays, so the issue is not restarted on its own.
 function closeFinished(run, state, running, { busy, claudes, boot, kill, log, note }, save, { tell, unread }) {
@@ -333,18 +335,20 @@ function closeFinished(run, state, running, { busy, claudes, boot, kill, log, no
     if (w.finished || w.handedOff || working(w)) continue;
     if ((w.stopped || w.failed) && !running.has(w.name)) continue; // nothing to close, and it may be the owner's by now
     const [repo, number] = key.split('#');
-    let how;
+    let how, reported;
     try {
       const said = q.pages(run, `repos/${q.OWNER}/${repo}/issues/${number}/comments?since=${w.started}&per_page=100`).flat()
         // Others with write access can edit the owner's comment into a marker, so an edited one does not count.
         .filter(c => q.ownUnedited(c) && Date.parse(c.created_at) >= Date.parse(w.started))
-        .map(c => [FINISHED, HANDED_OFF].find(m => c.body?.startsWith(m))).filter(Boolean);
+        .map(c => MARKERS.find(m => c.body?.startsWith(m))).filter(Boolean);
       if (!said.length || working(w)) continue; // it may have woken during the read
-      how = said.includes(FINISHED) ? 'finished' : 'handedOff'; // a finished issue is never restarted as a handoff
+      const outcome = said.filter(m => m !== HANDED_OFF).at(-1); // the latest word wins
+      how = outcome ? 'finished' : 'handedOff'; // a finished issue is never restarted as a handoff
+      reported = outcome === READY ? 'ready' : outcome === BLOCKED ? 'blocked' : 'ready or blocked';
       if (running.has(w.name)) { kill(w.name); running.delete(w.name); }
       // Also for one already gone: "queue stats" counts these lines.
       lines.push(how === 'handedOff' ? `closed ${w.name}: it handed off, and a new worker continues it when usage allows`
-        : `closed ${w.name}: it reported ready or blocked on the issue (to ask it something: cd to its worktree, then claude --resume "${repo} #${number}")`);
+        : `closed ${w.name}: it reported ${reported} on the issue (to ask it something: cd to its worktree, then claude --resume "${repo} #${number}")`);
       log({ command: 'workers', result: lines.at(-1) }); // a later refusal would drop the line
     } catch (e) { unread.add(key); lines.push(`could not close ${w.name}: ${q.firstLine(e)}`); continue; }
     if (how === 'finished') fs.rmSync(note(key), { force: true }); // a later run must not follow it
@@ -354,7 +358,7 @@ function closeFinished(run, state, running, { busy, claudes, boot, kill, log, no
       w.failed = true;
       lines.push(`${key} is held: it ran over 2 hours. "queue retry ${key}" gives it 2 more.`);
       tell(`${key}: held after 2 hours`);
-    } else tell(`${key}: ${how === 'finished' ? 'ready or blocked' : 'handed off'}`);
+    } else tell(`${key}: ${how === 'finished' ? reported : 'handed off'}`);
     save();
   }
   return lines;
