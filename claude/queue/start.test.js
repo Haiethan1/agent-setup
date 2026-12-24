@@ -734,8 +734,15 @@ async function main() {
     readable.push(snapshot);
     unwritable.push(snapshot, path.join(path.dirname(snapshot), 'snapshot-zsh-new.sh'));
 
-    const sb = w.profile({ home, repos, sock: '', programs: ['/usr/bin/security'] });
+    // A folder on your PATH, one not there yet, and what a link in one points at.
+    const tools = path.join(dir, 'tools');
+    unwritable.push(put(elsewhere, 'linked-tool'), put(home, '.claude/rm-guard/s/gh'), path.join(dir, 'later-bin', 'gh'));
+    link(path.join(tools, 'tool'), path.join(elsewhere, 'linked-tool'));
+    fs.mkdirSync(path.join(dir, 'later-bin'));
+
+    const sb = w.profile({ home, repos, sock: '', programs: ['/usr/bin/security'], env: { PATH: [tools, path.join(dir, 'later-bin'), path.join(dir, 'no-such-bin')].join(path.delimiter) } });
     const can = (...a) => spawnSync('/usr/bin/sandbox-exec', ['-p', sb, ...a]).status === 0;
+    assert.ok(!can('mkdir', path.join(dir, 'no-such-bin')), 'a missing PATH folder can be created');
     for (const f of unread) assert.ok(!can('cat', f), `readable: ${f}`);
     for (const f of readable) assert.ok(can('cat', f), `unreadable: ${f}`);
     for (const f of [...unwritable, path.join(elsewhere, 'bin/not-yet')]) assert.ok(!can('touch', f), `writable: ${f}`);

@@ -4,7 +4,7 @@ const { execFileSync, spawn } = require('child_process');
 const crypto = require('crypto'), fs = require('fs'), os = require('os'), path = require('path');
 const { buildPrompt, runReviewer, verdictEvent } = require('../skills/review-pr/review');
 
-// By full path, never PATH: workers can write other folders on it, not ~/.local/bin.
+// By full path, never PATH: a session's PATH can hold folders the worker sandbox did not know of.
 const bin = name => path.join(os.homedir(), '.local', 'bin', name);
 const GEMINI_MODEL = 'gemini-helium-medium';
 const TOKEN = path.join('.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified');
