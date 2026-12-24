@@ -98,6 +98,16 @@ If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` a
 - `queue worker <repo>#<number>` — internal entrypoint run inside the worker's `hc` terminal.
 - `queue merge <repo>#<number>` — run all checks and the quick check, then merge that exact commit (`0` merged, `1` refused, `2` unknown).
 
+## Web page
+
+`node ~/path/to/agent-setup/claude/queue/ui.js --lan` (from the main checkout) serves one page on port `47620`: on or paused, the settings, each worker with its issue, PR and stage, the `queue status` text, and the controls (start, stop, pause, resume, settings). It runs the `queue` commands above; `merge`, `add`, `undo` and `retry` are not offered. Without `--lan` only this Mac can open it. Nothing starts it for you; stop it with ctrl+c.
+
+- **Sign in** with the token in `~/.claude/queue/ui-token` (`pbcopy < ~/.claude/queue/ui-token`; Universal Clipboard carries it to an iPhone). Another device keeps it until "Forget the token"; a browser on this Mac keeps it only until the tab is reloaded or closed, because workers can read browser files. To log every device out, delete the file and restart the page.
+- **Plain HTTP:** anyone who can read your network's traffic can take the token and control the queue. Use it only on a network you trust, until Tailscale. Never forward the port on the router.
+- **Workers:** their sandbox cannot read the token or the clipboard, connect to the port or listen on it, so they cannot imitate the page either. It also blocks port `9229`, where Node opens a debugger for any of your programs a worker signals; a program you gave another debugger port is not covered. The same limits as below apply (a local daemon such as Docker is outside the sandbox). The page refuses to start beside a worker whose sandbox is older than this rule; a worker started by an older copy of the queue while the page runs is not noticed.
+- **Stages** are worked out from the worker's branch, PR and review comments: reading the issue, developing (verifying looks the same), in review, fixing review findings, both reviews ok, then finished, handed off, held or stopped.
+- `status` asks GitHub and is kept for 5 minutes, workers for 1. "Refresh" reads again.
+
 ## Background run
 
 `install.sh` writes `~/Library/LaunchAgents/com.agent-setup.queue.plist`, which runs `queue tick` every 5 minutes. It loads at your next login, or now with the `launchctl bootstrap` line `install.sh` prints. Re-run `install.sh` after moving `node`, `gh`, `hc`, `claude` or `agy`, because the job keeps the `PATH` it saw.
@@ -125,7 +135,7 @@ Errors that stop the job itself go to `~/.claude/queue/tick.err`. To remove it: 
 - **Messages:** each held issue, pause, handoff, and finished or blocked worker raises a Mac notification, sent when a `queue` command notices it. For your phone too, create a Discord webhook and save its address in `~/.claude/queue/discord-webhook` (`(umask 077; pbpaste > ~/.claude/queue/discord-webhook)`). Workers can't read that file. Unsent messages are kept and retried.
 - **Pause or take over:** use `queue pause` to stop new launches, or `queue take <repo>#<number>` to stop one worker and claim its issue.
 
-State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/settings.json`. Only one `queue status --comment` or worker command runs at a time (port `47610`), and one `queue merge` per repo (`47611`, `47612`).
+State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/settings.json`. Only one `queue status --comment` or worker command runs at a time (port `47610`), and one `queue merge` per repo (`47611`, `47612`). The web page uses `47620`.
 
 ## Current limitations
 
