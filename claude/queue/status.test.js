@@ -570,6 +570,42 @@ async function main() {
     assert.ok(w.calls.some(c => String(c[3]).includes('renames:timelineItems(last:1,itemTypes:[RENAMED_TITLE_EVENT])')));
   }
 
+  // 14. An issue labelled agent:developing with an open PR and a finished worker shows as waiting for review.
+  {
+    const w = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101, { labels: ['agent:developing'], prs: [{ number: 77, state: 'OPEN' }] }), { listInRelease: 100 });
+      addIssue(w, 'ValorantApp', makeIssue(102, { labels: ['agent:developing'], prs: [{ number: 78, state: 'OPEN' }] }), { listInRelease: 100 });
+    });
+    const out = await runStatus(w, { comment: true, state: { workers: { 'ValorantApp#101': { name: 'q-valorantapp-101', finished: true } } } });
+    assert.strictEqual(out.ok, true, out.text);
+    assert.match(out.text, /ValorantApp#101\s+has an open PR #77/);
+    assert.match(out.text, /ValorantApp#102\s+already labelled agent:developing/); // its worker is still going
+    const body = w.createdComments.find(c => c.repo === 'ValorantApp').body;
+    assert.match(body, /\| #101 \| Reviewing \| #77 \|/);
+    assert.match(body, /\| #102 \| Developing \|/);
+  }
+
+  // 15. "queue start <repo>#<n>" on a finished, blocked issue hands it off: its open PR must not refuse that.
+  {
+    const w = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101, { labels: ['agent:developing'], prs: [{ number: 77, state: 'OPEN' }] }), { listInRelease: 100 });
+    });
+    const out = await runStatus(w, { state: { handoff: { 'ValorantApp#101': T2 }, workers: { 'ValorantApp#101': { name: 'q-valorantapp-101', finished: true } } } });
+    assert.doesNotMatch(out.text, /has an open PR #77/);
+  }
+
+  // 16. A worker that reported blocked is waiting for you, even with an open PR.
+  {
+    const w = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101, { labels: ['agent:developing'], prs: [{ number: 77, state: 'OPEN' }] }), { listInRelease: 100 });
+    });
+    const out = await runStatus(w, { state: { workers: { 'ValorantApp#101': { name: 'q-valorantapp-101', finished: true, reportedBlocked: true } } } });
+    assert.match(out.text, /ValorantApp#101\s+its worker reported blocked/);
+    // "blocked" alone is watch()'s flag for a live question, which outlives a later queue-done: ready.
+    const later = await runStatus(w, { state: { workers: { 'ValorantApp#101': { name: 'q-valorantapp-101', finished: true, blocked: true } } } });
+    assert.match(later.text, /ValorantApp#101\s+has an open PR #77/);
+  }
+
   console.log('ok');
 }
 

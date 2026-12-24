@@ -103,7 +103,10 @@ function main() {
     j({ time: at(-3 * DAY + 2000), repo: 'Haiethan1/ValorantApp', pr: 12, result: 'refused', reason: 'ci red' }),
     // party-games#5 starts and finishes in 30m.
     j({ time: at(-2 * DAY), command: 'workers', result: ['started party-games#5 in q-party-games-5'] }),
-    j({ time: at(-2 * DAY + 1800e3), command: 'workers', result: ['closed q-party-games-5: it reported ready or blocked on the issue (to ask it something: cd to its worktree, then claude --resume "party-games #5")'] }),
+    j({ time: at(-2 * DAY + 1800e3), command: 'workers', result: ['closed q-party-games-5: it reported ready on the issue (to ask it something: cd to its worktree, then claude --resume "party-games #5")'] }),
+    // party-games#6 starts and reports blocked in 10m.
+    j({ time: at(-1 * DAY), command: 'workers', result: ['started party-games#6 in q-party-games-6'] }),
+    j({ time: at(-1 * DAY + 600e3), command: 'workers', result: ['closed q-party-games-6: it reported blocked on the issue (to ask it something: cd to its worktree, then claude --resume "party-games #6")'] }),
     // Future event ignored.
     j({ time: at(1 * DAY), repo: 'Haiethan1/ValorantApp', pr: 999, result: 'merged', reason: 'future' }),
   ], dir => {
@@ -111,8 +114,8 @@ function main() {
     assert.deepStrictEqual(out, [
       'Last 7 days:',
       'ValorantApp: started 2, finished 2, handed off 1, failed/held 2, merged 1, median 25h',
-      'party-games: started 1, finished 1, handed off 0, failed/held 0, merged 0, median 30m',
-      'total: started 3, finished 3, handed off 1, failed/held 2, merged 1, median 2h',
+      'party-games: started 2, finished 2, handed off 0, failed/held 0, merged 0, median 20m',
+      'total: started 4, finished 4, handed off 1, failed/held 2, merged 1, median 1h 15m',
     ]);
   });
 

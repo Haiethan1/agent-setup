@@ -275,6 +275,57 @@ async function main() {
     assert.deepStrictEqual([launched.length, fs.existsSync(deps.note('party-games#11'))], [1, false]);
   });
 
+  // 0c. queue-done: ready and queue-done: blocked send different messages; bare queue-done still works; untrusted/edited still ignored.
+  for (const [marker, expected, closes] of [
+    ['<!-- queue-done: ready -->\nPR open', 'party-games#11: ready', true],
+    ['<!-- queue-done: blocked -->\nneeds owner', 'party-games#11: blocked', true],
+    ['<!-- queue-done -->\nready', 'party-games#11: ready or blocked', true],
+  ]) {
+    await withDir(async dir => {
+      const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+      const gh = fakeGh(world);
+      const comment = (author, edited) => ({ user: { login: author }, body: marker, created_at: '2099-01-01T00:00:00Z', updated_at: edited ? '2099-01-02T00:00:00Z' : '2099-01-01T00:00:00Z' });
+      let current = comment('stranger', false);
+      const { deps, killed, pings } = makeDeps(world, dir, {
+        busy: () => new Set(),
+        login: () => (...args) => (/\/comments\?/.test(args[1]) ? JSON.stringify([[current]]) : gh(...args)),
+      });
+      await w.start(undefined, deps);
+      await w.start(undefined, deps);
+      assert.deepStrictEqual(killed, [], `stranger ${marker}`);
+      current = comment(OWNER, true);
+      await w.start(undefined, deps);
+      assert.deepStrictEqual(killed, [], `edited ${marker}`);
+      current = comment(OWNER, false);
+      // As watch() leaves it after a live question: that flag is not a reported block.
+      const stored = path.join(dir, 'state.json');
+      const before = JSON.parse(fs.readFileSync(stored, 'utf8'));
+      before.workers['party-games#11'].blocked = true;
+      fs.writeFileSync(stored, JSON.stringify(before));
+      const out = await w.start(undefined, deps);
+      assert.strictEqual(killed.length, closes ? 1 : 0, out.text);
+      const record = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).workers['party-games#11'];
+      assert.strictEqual(Boolean(record.reportedBlocked), marker.includes('blocked'), marker);
+      assert.ok(pings.includes(expected), `${marker}: expected ping ${JSON.stringify(expected)}, got ${JSON.stringify(pings)}`);
+      assert.ok(out.text.includes(`it reported ${expected.split(': ')[1]} on the issue`), `${marker}: ${out.text}`);
+    });
+  }
+
+  // The latest word wins, and a handoff posted after it does not undo it.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    const gh = fakeGh(world);
+    const said = body => ({ user: { login: OWNER }, body, created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' });
+    const { deps, pings } = makeDeps(world, dir, {
+      busy: () => new Set(),
+      login: () => (...args) => (/\/comments\?/.test(args[1])
+        ? JSON.stringify([['<!-- queue-done: blocked -->', '<!-- queue-done: ready -->', '<!-- queue-handoff -->'].map(said)]) : gh(...args)),
+    });
+    await w.start(undefined, deps);
+    await w.start(undefined, deps);
+    assert.ok(pings.includes('party-games#11: ready'), JSON.stringify(pings));
+  });
+
   // Gemini under 30%: gemini-best waits, mixed waits only if Gemini is back soon, high priority always runs.
   for (const [labels, hours, raise, starts] of [
     [[], 20, false, true], [[], 0.5, false, false],

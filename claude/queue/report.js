@@ -114,7 +114,7 @@ function stats(dir, { days = 7, now = Date.now() } = {}) {
       } else {
         recentClosed.set(line, ms);
       }
-      const m = line.match(/^closed q-(.+)-(\d+): (it reported ready or blocked|it handed off)/);
+      const m = line.match(/^closed q-(.+)-(\d+): (it reported (?:ready or blocked|ready|blocked)|it handed off)/);
       if (!m) return;
       const repo = canonRepo(m[1]), key = `${repo}#${m[2]}`;
       if (m[3] === 'it handed off') {
