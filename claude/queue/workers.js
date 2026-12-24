@@ -143,13 +143,13 @@ function planted(repos) {
 
 // The sandbox for a worker's shell commands. Later rules win, so everything else is allowed first.
 // "locked: false" is for the queue's own git, which has to create and move worktrees.
-function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root = ROOT, repos = reposDir(), programs = hidden(), locked = true, uiPort = UI_PORT } = {}) {
+function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root = ROOT, repos = reposDir(), programs = hidden(), locked = true, uiPort = UI_PORT, unread = [] } = {}) {
   const both = list => [...new Set(list.flatMap(p => [p, real(p)]))];
   const rule = (op, kind, list) => `(deny ${op} ${both(list).map(p => `(${kind} ${JSON.stringify(p)})`).join(' ')})`;
   const herdr = ['.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'].map(n => path.join(home, n));
   const { secret, secretFiles, folders, files } = guarded({ home, root, repos });
   // Renaming a folder above a protected path would take the protection off it.
-  const above = both([...secret, ...secretFiles, ...folders, ...files]).flatMap(p => {
+  const above = both([...secret, ...secretFiles, ...folders, ...files, ...unread]).flatMap(p => {
     const up = [];
     for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d)) up.push(d);
     return up;
@@ -160,6 +160,7 @@ function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root =
     rule('file-write*', 'subpath', folders),
     rule('file-read* file-write*', 'literal', secretFiles),
     rule('file-write*', 'literal', [...files, ...above]),
+    ...(unread.length ? [rule('file-read*', 'subpath', unread)] : []),
     ...(locked ? [`(deny file-write* ${planted(repos).map(re => `(regex #"${re}")`).join(' ')})`] : []),
     rule('process-exec', 'literal', programs),
     ...(sock ? [rule('network-outbound', 'literal', [sock])] : []),
