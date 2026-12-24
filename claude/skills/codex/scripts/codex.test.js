@@ -6,7 +6,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const script = path.join(__dirname, 'codex-run.js');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-test-'));
@@ -141,7 +141,9 @@ if (args[0] === 'exec') {
     if (cfg.sleepMs) {
       // Spawn a grandchild to verify process-group kill.
       const pidFile = path.join(process.env.HOME, '.grandchild.pid');
-      const child = spawn('sleep', ['30'], { stdio: 'ignore' });
+      // Like the real Codex: the command gets its own process group, and only Codex stops it.
+      const child = spawn('sleep', ['30'], { stdio: 'ignore', detached: true });
+      process.on('SIGTERM', () => { process.kill(-child.pid, 'SIGKILL'); process.exit(143); });
       fs.writeFileSync(pidFile, String(child.pid));
       setTimeout(() => {}, cfg.sleepMs);
       return;
@@ -398,4 +400,15 @@ const mod = require('./codex-run.js');
 assert.strictEqual(typeof mod.run, 'function');
 assert.strictEqual(typeof mod.quota, 'function');
 
-console.log('ok');
+// 9. Stopping the wrapper stops the job's commands too.
+(async () => {
+  setStubCfg(home, { sleepMs: 30000 });
+  fs.rmSync(pidFile, { force: true });
+  const job = spawn(process.execPath, [script, 'read', 'hang'], { cwd: mainRepo, env, stdio: 'ignore' });
+  const code = new Promise((done) => job.on('close', done));
+  while (!fs.existsSync(pidFile) || !fs.readFileSync(pidFile, 'utf8')) await new Promise((done) => setTimeout(done, 50));
+  job.kill('SIGTERM');
+  assert.strictEqual(await code, 143);
+  assert.throws(() => process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 0), 'command left running');
+  console.log('ok');
+})();

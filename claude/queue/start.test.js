@@ -835,7 +835,7 @@ async function main() {
     assert.ok(sb.split('\n').some(l => l.startsWith('(deny file-write* (subpath') && l.includes(daemon)), 'codex daemon folder');
 
     const deny = w.workerSettings(w.guarded({ home, repos }), repos).permissions.deny;
-    for (const f of [...unread.slice(0, 3), codexLogin]) assert.ok(deny.includes(`Read(/${f})`), f);
+    for (const f of [...unread.slice(0, 3), codexLogin, path.join(home, '.claude/daemon/control.key')]) assert.ok(deny.includes(`Read(/${f})`), f);
     for (const d of ['private', 'private-wt']) assert.ok(deny.includes(`Read(/${path.join(repos, d)}/**)`), d);
     for (const d of ['.agents/skills', '.claude/shell-snapshots', '.claude/session-env', '.local/share/claude', '.local/share/herdr-core', '.codex', '.claude/jobs', '.claude/daemon']) assert.ok(deny.includes(`Edit(/${path.join(home, d)}/**)`), d);
     assert.ok(deny.includes(`Edit(/${path.join(elsewhere, 'skill')}/**)`));

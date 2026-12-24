@@ -285,7 +285,7 @@ function runCodexExec({ codexBin, cleanEnv, cwd, timeoutSec, mode, projectsArg, 
     const argv = [
       '-e',
       'alarm shift; exec @ARGV',
-      String(timeoutSec),
+      String(Math.ceil(timeoutSec) + 10), // later than our own timer, which lets Codex clean up
       codexBin,
       'exec',
       '-p',
@@ -337,7 +337,7 @@ function runCodexExec({ codexBin, cleanEnv, cwd, timeoutSec, mode, projectsArg, 
     let lastMessage = '';
     let turnCompleted = false;
     let usage = null;
-    const commands = [];
+    const commands = new Map(); // by item, so a command still running at the end counts too
     const errorEvents = [];
     const stderrLines = [];
 
@@ -348,19 +348,25 @@ function runCodexExec({ codexBin, cleanEnv, cwd, timeoutSec, mode, projectsArg, 
       } catch {}
     };
 
-    const forceKill = () => killGroup('SIGKILL');
+    // Codex runs each command in its own process group, which only Codex can stop: ask it first.
+    // shortcut: a wrapper killed outright leaves only the perl alarm, which can orphan a running command.
+    let graceTimer;
+    const stop = () => {
+      killGroup('SIGTERM');
+      graceTimer ??= setTimeout(() => killGroup('SIGKILL'), 5000);
+    };
 
     const timeoutTimer = setTimeout(() => {
       if (finished) return;
       timedOut = true;
-      forceKill();
+      stop();
     }, timeoutSec * 1000);
 
+    let signalled = 0;
     const onSignal = (sig) => {
       if (finished) return;
-      forceKill();
-      const codes = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
-      process.exit(codes[sig] || 1);
+      signalled = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 }[sig];
+      stop(); // and exit once Codex has
     };
 
     for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
@@ -382,11 +388,12 @@ function runCodexExec({ codexBin, cleanEnv, cwd, timeoutSec, mode, projectsArg, 
       } catch {
         return;
       }
+      if (ev.item?.type === 'command_execution' && typeof ev.item.command === 'string') {
+        commands.set(ev.item.id ?? commands.size, ev.item.command);
+      }
       if (ev.type === 'item.completed' && ev.item) {
         if (ev.item.type === 'agent_message' && typeof ev.item.text === 'string') {
           lastMessage = ev.item.text;
-        } else if (ev.item.type === 'command_execution' && typeof ev.item.command === 'string') {
-          commands.push(ev.item.command);
         }
       } else if (ev.type === 'turn.completed') {
         turnCompleted = true;
@@ -426,7 +433,9 @@ function runCodexExec({ codexBin, cleanEnv, cwd, timeoutSec, mode, projectsArg, 
       if (finished) return;
       finished = true;
       clearTimeout(timeoutTimer);
-      forceKill(); // nothing Codex started stays behind
+      clearTimeout(graceTimer);
+      killGroup('SIGKILL'); // whatever is left in Codex's own group
+      if (signalled) process.exit(signalled);
       detachSignals();
       if (outBuf.trim()) processLine(outBuf);
       if (errBuf.trim()) stderrLines.push(errBuf.trim());
@@ -436,7 +445,7 @@ function runCodexExec({ codexBin, cleanEnv, cwd, timeoutSec, mode, projectsArg, 
       resolve({
         exitCode: ok ? 0 : 1,
         message: lastMessage,
-        commands,
+        commands: [...commands.values()],
         usage,
         errorEvents,
         stderrLines: stderrLines.slice(-20),

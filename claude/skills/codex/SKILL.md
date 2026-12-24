@@ -10,6 +10,7 @@ Use Codex via `scripts/codex-run.js` for bounded implementation, refactoring, te
 - **Research goes to Gemini** (`antigravity` skill), not Codex (Codex has no network access).
 - **Never use raw `codex exec`**: always call the wrapper so sandbox checks, clean env, MCP disablement, quota check, and timeouts apply.
 - **Codex cannot commit or use the network.** Claude reviews the diff, commits, and pushes.
+- A `write` job can also write `/private/tmp` and `$TMPDIR`, other sessions' scratch files included.
 
 ## How to call
 
