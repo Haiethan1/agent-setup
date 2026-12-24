@@ -117,7 +117,7 @@ function guarded({ home = os.homedir(), root = ROOT, repos = reposDir(), env = p
   const paths = {
     secret: [...at('.ssh', '.config/gh'), ...unrelated(repos, root)],
     secretFiles: [notify.webhookFile(home), ...at('.claude/.credentials.json', '.claude/history.jsonl', '.zsh_history')],
-    folders: [...links.folders, ...at('.agents/skills', '.local/share/claude', '.local/share/herdr-core'), ...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.claude/shell-snapshots', '.claude/skills', '.claude/agents', '.claude/commands', '.claude/plugins',
+    folders: [...links.folders, ...at('.agents/skills', '.local/share/claude', '.local/share/herdr-core'), ...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.claude/shell-snapshots', '.claude/session-env', '.claude/skills', '.claude/agents', '.claude/commands', '.claude/plugins',
       // Claude puts a folder of its own first on a session's PATH, and you run queue merge from sessions.
       '.claude/rm-guard', '.local/bin', 'Library/LaunchAgents',
       ...AGY_FOLDERS,
