@@ -106,9 +106,13 @@ function linkTargets(home) {
 }
 
 // What a worker may not touch. The sandbox (shell) and the permission rules (Claude's file tools) share this list.
-function guarded({ home = os.homedir(), root = ROOT, repos = reposDir() } = {}) {
+function guarded({ home = os.homedir(), root = ROOT, repos = reposDir(), env = process.env } = {}) {
   const at = (...names) => names.map(n => path.join(home, n));
   const links = linkTargets(home);
+  // Every folder on your PATH: a gh or node planted in an earlier one would run instead of Homebrew's. Not a folder
+  // that holds your home or the repos, which would close them all.
+  const onPath = (env.PATH || '').split(path.delimiter).filter(d => path.isAbsolute(d)
+    && ![home, repos].some(k => `${real(k)}${path.sep}`.startsWith(path.join(real(d), path.sep))));
   const paths = {
     secret: [...at('.ssh', '.config/gh'), ...unrelated(repos, root)],
     secretFiles: [notify.webhookFile(home), ...at('.claude/.credentials.json', '.claude/history.jsonl', '.zsh_history')],
@@ -116,7 +120,7 @@ function guarded({ home = os.homedir(), root = ROOT, repos = reposDir() } = {}) 
       ...AGY_FOLDERS,
       '.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'), root,
       // Homebrew is yours to write, and holds the node and gh that queue merge runs with your token.
-      '/opt/homebrew', path.join(repos, 'agent-setup'),
+      '/opt/homebrew', ...onPath, path.join(repos, 'agent-setup'),
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))],
     // A checkout's config can name programs that the owner's next git command runs. git still works without
     // writing it; only upstream tracking is not recorded.

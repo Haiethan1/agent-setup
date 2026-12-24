@@ -749,6 +749,15 @@ async function main() {
     for (const f of [path.join(elsewhere, 'bin/tool'), path.join(home, '.config/agy-otel.env')]) assert.ok(deny.includes(`Edit(/${f})`), f);
   });
 
+  // A folder on your PATH is closed, also before it exists; one that holds your home or the repos is left alone.
+  await withDir(dir => {
+    const home = path.join(dir, 'home'), repos = path.join(dir, 'repos'), bin = path.join(dir, 'tools');
+    for (const d of [home, repos]) fs.mkdirSync(d);
+    const { folders } = w.guarded({ home, repos, env: { PATH: [bin, dir, '/', 'relative'].join(path.delimiter) } });
+    assert.ok(folders.includes(bin));
+    for (const d of [dir, '/', 'relative']) assert.ok(!folders.includes(d), d);
+  });
+
   // 16. workerEnv(env, login stub): drops SSH_AUTH_SOCK, sets GIT_SSH_COMMAND=false.
   {
     const stubEnv = {
