@@ -363,7 +363,7 @@ function closeFinished(run, state, running, { busy, claudes, boot, kill, log, no
       if (outcome === BLOCKED) w.reportedBlocked = true; // not "blocked": watch() uses that for a live question
       // Also for one already gone: "queue stats" counts these lines.
       lines.push(how === 'handedOff' ? `closed ${w.name}: it handed off, and a new worker continues it when usage allows`
-        : `closed ${w.name}: it reported ${reported} on the issue (to ask it something: cd to its worktree, then claude --resume "${repo} #${number}")`);
+        : `closed ${w.name}: it reported ${reported} on the issue (to ask it something before the PR merges: cd to its worktree, then claude --resume "${repo} #${number}"; the folder is removed once the PR merges)`);
       log({ command: 'workers', result: lines.at(-1) }); // a later refusal would drop the line
     } catch (e) { unread.add(key); lines.push(`could not close ${w.name}: ${q.firstLine(e)}`); continue; }
     if (how === 'finished') fs.rmSync(note(key), { force: true }); // a later run must not follow it
@@ -375,6 +375,83 @@ function closeFinished(run, state, running, { busy, claudes, boot, kill, log, no
       tell(`${key}: held after 2 hours`);
     } else tell(`${key}: ${how === 'finished' ? reported : 'handed off'}`);
     save();
+  }
+  return lines;
+}
+
+// Removes busy labels and the queue's own worktree once a PR merges and its issue closes.
+function tidy(run, state, running, { repos = reposDir(), env = workerEnv, log }, save, tell) {
+  const lines = [];
+  const emit = line => { lines.push(line); log({ command: 'workers', result: line }); };
+  for (const [key, w] of Object.entries(state.workers)) {
+    if (w.cleaned || running.has(w.name) || state.taken.includes(key)) continue;
+    const [repo, number] = key.split('#');
+    if (!Object.hasOwn(q.REPOS, repo)) continue;
+    try {
+      const issue = q.api(run, 'graphql', '-f', `query=query { repository(owner: "${q.OWNER}", name: "${repo}") { issue(number: ${number}) {
+        state stateReason labels(first: 50) { nodes { name } }
+        closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { nodes { number state headRefName headRefOid } } } } }`).data.repository.issue;
+      const prs = issue?.closedByPullRequestsReferences?.nodes || [];
+      const merged = prs.filter(p => p.state === 'MERGED');
+      if (!issue || issue.state !== 'CLOSED' || issue.stateReason !== 'COMPLETED' || !merged.length || prs.some(p => p.state === 'OPEN')) continue;
+      w.finished = true;
+      save();
+      let labelOk = true;
+      const labels = (issue.labels?.nodes || []).map(l => l.name);
+      for (const label of ['agent:developing', 'agent:reviewing']) {
+        if (!labels.includes(label)) continue;
+        try {
+          run('api', '-X', 'DELETE', `repos/${q.OWNER}/${repo}/issues/${number}/labels/${encodeURIComponent(label)}`);
+          emit(`removed ${label} from ${key}`);
+        } catch (e) {
+          if (!/HTTP 404/.test(`${e.message} ${e.stderr || ''}`)) {
+            labelOk = false;
+            emit(`could not remove ${label} from ${key}: ${q.firstLine(e)}`);
+          }
+        }
+      }
+      const checkout = path.join(repos, repo), dir = path.join(`${checkout}-wt`, `queue-${number}`);
+      let present = false;
+      try { fs.lstatSync(dir); present = true; } catch (e) { if (e.code !== 'ENOENT') throw e; }
+      const keep = reason => {
+        const line = `kept ${dir}: ${reason}`;
+        if (w.keptReason === reason) return void lines.push(line); // shown every run, logged and sent once
+        w.keptReason = reason;
+        save();
+        emit(line);
+        tell(`${key}: kept worktree ${dir} (${reason})`);
+      };
+      if (present) {
+        let git, headOid, branch;
+        try {
+          git = sandboxedGit(repos, env);
+          checkReused(git, checkout, dir);
+          headOid = git(dir, 'rev-parse', 'HEAD').trim();
+          branch = git(dir, 'branch', '--show-current').trim();
+          if (git(dir, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none').trim()) {
+            keep('uncommitted or untracked files'); continue;
+          }
+          if (git(dir, 'ls-files', '-v').split('\n').some(line => /^[a-zS]/.test(line))) {
+            keep('hidden changes'); continue;
+          }
+          git(checkout, 'fetch', '--quiet', 'origin', 'develop');
+          for (const p of merged) git(checkout, 'fetch', '--quiet', 'origin', `pull/${p.number}/head`);
+          if (merged.every(p => git(dir, 'rev-list', '--count', 'HEAD', '--not', p.headRefOid, 'origin/develop').trim() !== '0')) {
+            keep('unpushed commits'); continue;
+          }
+          git(checkout, 'worktree', 'remove', dir);
+        } catch (e) {
+          keep(q.firstLine(e)); continue;
+        }
+        emit(`removed ${dir}`);
+        if (branch && !['main', 'master', 'develop'].includes(branch) && merged.some(p => p.headRefName === branch)) {
+          try { git(checkout, 'update-ref', '-d', `refs/heads/${branch}`, headOid); } catch { /* ignored */ }
+        }
+      }
+      if (labelOk) { w.cleaned = true; delete w.keptReason; save(); }
+    } catch (e) {
+      emit(`could not tidy ${key}: ${q.firstLine(e)}`);
+    }
   }
   return lines;
 }
@@ -530,7 +607,7 @@ function launch({ name, cwd, key, repo }) {
 
 const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), busy: () => busyNames(), note: notePath, gemini: () => q.geminiQuota(), ping: notify.mac, send: (texts, dir) => notify.discord(texts, { file: path.join(dir, 'discord-webhook') }), setAside, launch, worktree, kill: killWorker, usage: claudeUsage,
   status: () => statuses(), claudes: () => new Set(marked(processes()).map(p => p.name)), say: (name, text) => out('hc', ['send', name, text]),
-  boot: () => Date.now() - os.uptime() * 1000, now: () => Date.now(), signedIn, wait: q.DEPS.wait, patience: 60, summarize };
+  boot: () => Date.now() - os.uptime() * 1000, now: () => Date.now(), signedIn, wait: q.DEPS.wait, patience: 60, summarize, tidy };
 
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -753,6 +830,7 @@ const start = (spec, deps, { fresh: startOver = false, retry = false } = {}) => 
   }
   const unread = new Set();
   const closed = closeFinished(run, state, running, d, save, { tell, unread });
+  if (!auto || state.on) closed.push(...d.tidy(run, state, running, d, save, tell));
   if (auto) watch(d, state, running, save, tell);
   // Not worth failing the run over: a missed one is tried again in 5 minutes.
   if (auto && state.on) try { d.summarize(d, run, state, save, tell); } catch (e) { closed.push(`no morning summary yet: ${q.firstLine(e)}`); }
@@ -938,4 +1016,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')} (for new workers)`];
 });
 
-module.exports = { UI_PORT, uiToken, guarded, add, summarize, undo, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };
+module.exports = { UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };
