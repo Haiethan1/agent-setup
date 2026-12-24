@@ -177,6 +177,7 @@ function makeDeps(world, dir, overrides = {}) {
     wait: async () => {},
     patience: 0,
     summarize: () => {}, // by the real clock it would add a message after 7 only
+    tidy: () => [],
     usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used: 0, resets_at: 1 }, fresh: true }),
     ...overrides,
   };
@@ -1688,6 +1689,16 @@ async function main() {
     assert.strictEqual((await w.start('ValorantApp#101', m.deps)).ok, false);
     const released = await w.start('ValorantApp#101', m.deps, { retry: true });
     assert.strictEqual(m.launched.length, 1, released.text);
+  });
+
+  // The cleanup after a merge runs with a typed or armed start, not with the queue off, and its lines are reported.
+  await withDir(async dir => {
+    let calls = 0;
+    const m = makeDeps(makeWorld(), dir, { tidy: () => { calls++; return ['kept /x: uncommitted']; } });
+    assert.match((await w.start(undefined, m.deps)).text, /kept \/x/);
+    await w.stop(undefined, m.deps);
+    await w.start(undefined, { ...m.deps, auto: true });
+    assert.strictEqual(calls, 1);
   });
 
   console.log('ok');
