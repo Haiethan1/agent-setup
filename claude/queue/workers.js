@@ -10,6 +10,8 @@ const report = require('./report');
 
 const ROOT = path.resolve(__dirname, '..', '..'); // this copy of agent-setup
 const MAX_WORKERS = 3;
+const UI_PORT = 47620; // the owner's status page (ui.js): workers can neither reach it nor answer in its place
+const uiToken = home => path.join(home, '.claude', 'queue', 'ui-token');
 const PER_WORKER = 7; // percent of the 5-hour window to leave for each worker already running
 const FIVE_HOUR_STOP = 80, WEEKLY_STOP = 90, WEEKLY_GEMINI_BEST = 80;
 const HANDOFF_FIVE = 90, HANDOFF_WEEK = 97; // a running worker saves its work and closes
@@ -106,7 +108,7 @@ function guarded({ home = os.homedir(), root = ROOT, repos = reposDir() } = {}) 
   const paths = {
     secret: [...at('.ssh', '.config/gh'), ...unrelated(repos, root)],
     secretFiles: [notify.webhookFile(home), ...at('.claude/.credentials.json', '.claude/history.jsonl', '.zsh_history')],
-    folders: [...links.folders, ...at('.agents/skills', '.local/share/claude', '.local/share/herdr-core'), ...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.claude/skills', '.claude/agents', '.claude/commands', '.claude/plugins', '.local/bin', 'Library/LaunchAgents',
+    folders: [...links.folders, ...at('.agents/skills', '.local/share/claude', '.local/share/herdr-core'), ...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.claude/shell-snapshots', '.claude/skills', '.claude/agents', '.claude/commands', '.claude/plugins', '.local/bin', 'Library/LaunchAgents',
       '.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'), root, path.join(repos, 'agent-setup'),
       ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'hooks'))],
     // A checkout's config can name programs that the owner's next git command runs. git still works without
@@ -117,6 +119,7 @@ function guarded({ home = os.homedir(), root = ROOT, repos = reposDir() } = {}) 
       '.zshrc', '.zshenv', '.zprofile', '.zlogin', '.bashrc', '.bash_profile', '.profile', '.gitconfig'),
     ...Object.keys(q.REPOS).map(r => path.join(repos, r, '.git', 'config'))],
   };
+  paths.secretFiles.push(uiToken(home));
   // Also where each path really is: the permission rules do not follow links.
   return Object.fromEntries(Object.entries(paths).map(([kind, list]) => [kind, [...new Set(list.flatMap(p => [p, real(p)]))]]));
 }
@@ -140,13 +143,13 @@ function planted(repos) {
 
 // The sandbox for a worker's shell commands. Later rules win, so everything else is allowed first.
 // "locked: false" is for the queue's own git, which has to create and move worktrees.
-function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root = ROOT, repos = reposDir(), programs = hidden(), locked = true } = {}) {
+function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root = ROOT, repos = reposDir(), programs = hidden(), locked = true, uiPort = UI_PORT, unread = [] } = {}) {
   const both = list => [...new Set(list.flatMap(p => [p, real(p)]))];
   const rule = (op, kind, list) => `(deny ${op} ${both(list).map(p => `(${kind} ${JSON.stringify(p)})`).join(' ')})`;
   const herdr = ['.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'].map(n => path.join(home, n));
   const { secret, secretFiles, folders, files } = guarded({ home, root, repos });
   // Renaming a folder above a protected path would take the protection off it.
-  const above = both([...secret, ...secretFiles, ...folders, ...files]).flatMap(p => {
+  const above = both([...secret, ...secretFiles, ...folders, ...files, ...unread]).flatMap(p => {
     const up = [];
     for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d)) up.push(d);
     return up;
@@ -157,10 +160,17 @@ function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root =
     rule('file-write*', 'subpath', folders),
     rule('file-read* file-write*', 'literal', secretFiles),
     rule('file-write*', 'literal', [...files, ...above]),
+    ...(unread.length ? [rule('file-read*', 'subpath', unread)] : []),
     ...(locked ? [`(deny file-write* ${planted(repos).map(re => `(regex #"${re}")`).join(' ')})`] : []),
     rule('process-exec', 'literal', programs),
     ...(sock ? [rule('network-outbound', 'literal', [sock])] : []),
     rule('network-outbound', 'subpath', herdr),
+    `(deny network-outbound (remote tcp "*:${uiPort}"))`,
+    `(deny network-bind network-inbound (local tcp "*:${uiPort}"))`,
+    // Any Node program of the owner's opens a debugger here on SIGUSR1: code run through it is outside this sandbox.
+    '(deny network-outbound (remote tcp "*:9229"))',
+    // The owner may copy the page's token (or any password).
+    '(deny mach-lookup (global-name "com.apple.pasteboard.1"))',
   ].join('\n') + '\n';
 }
 
@@ -909,4 +919,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')} (for new workers)`];
 });
 
-module.exports = { guarded, add, summarize, undo, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };
+module.exports = { UI_PORT, uiToken, guarded, add, summarize, undo, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };

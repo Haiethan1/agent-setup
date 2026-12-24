@@ -45,7 +45,7 @@ Every listed job must succeed in the newest `pull_request` run on the PR head:
 - `ValorantApp`: `build-and-test`, `linked-issue`, `docker`, `digest-tools`, `test-guard`, `replay`. Its logs for `test-guard` and `replay` are also parsed (`--base "origin/develop"`, zero guard findings, one `IDENTICAL:` replay verdict).
 - `party-games`: `build-and-test`, `branch-and-commit-names`, `linked-issue`, `e2e`, `images`.
 
-`queue merge` also checks that the PR is open, non-draft, not from a fork, opened by `Haiethan1`, targets `develop`, has only owner pushes, has no `CHANGES_REQUESTED` review, and passes `merge-gate` review checks (for `ValorantApp`, both Claude and Gemini reviews must say `MERGE: claude`). It then merges the PR into `develop` in a temp clone and runs the repo's quick check before merging that exact commit.
+`queue merge` also checks that the PR is open, non-draft, not from a fork, opened by `Haiethan1`, targets `develop`, has only owner pushes, has no `CHANGES_REQUESTED` review, and passes `merge-gate` review checks (for `ValorantApp`, both Claude and Gemini reviews must say `MERGE: claude`). It then merges the PR into `develop` in a temp clone and runs the repo's quick check before merging that exact commit. The check runs the PR's code, so it runs in the worker sandbox, without `GH_TOKEN` and also unable to read `~/.config/gh-worker`.
 
 For `ship-issue` and `shape-repo`, repos are also expected to state commands, naming, merge policy, and hard stops in `AGENTS.md`, plus a `REVIEW.md` ending in `VERDICT: ok` or `VERDICT: changes needed`.
 
@@ -99,6 +99,16 @@ If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` a
 - `queue together <repo>` — merge every open queue PR into `develop` in a throwaway clone and run the repo's quick check, to catch PRs that pass alone but not together (`0` they pass, `1` a conflict or failure, naming the PRs, `2` could not check). Included: your non-draft PRs, pushed only by you, onto `develop` or stacked on an included one, in number order (a stacked PR after its base). A conflicting PR is left out and the rest are checked. Git and the check run in the worker sandbox without a login; GitHub is only read. It holds the repo's merge lock, so no `queue merge` runs beside it. Nothing runs it for you, and it is not a condition of `queue merge`. The sandbox limits below apply.
 - `queue merge <repo>#<number>` — run all checks and the quick check, then merge that exact commit (`0` merged, `1` refused, `2` unknown).
 
+## Web page
+
+`node ~/path/to/agent-setup/claude/queue/ui.js --lan` (from the main checkout) serves one page on port `47620`: on or paused, the settings, each worker with its issue, PR and stage, the `queue status` text, and the controls (start, stop, pause, resume, settings). It runs the `queue` commands above; `merge`, `add`, `undo` and `retry` are not offered. Without `--lan` only this Mac can open it. Nothing starts it for you; stop it with ctrl+c.
+
+- **Sign in** with the token in `~/.claude/queue/ui-token` (`pbcopy < ~/.claude/queue/ui-token`; Universal Clipboard carries it to an iPhone). Another device keeps it until "Forget the token"; a browser on this Mac keeps it only until the tab is reloaded or closed, because workers can read browser files. To log every device out, delete the file and restart the page.
+- **Plain HTTP:** anyone who can read your network's traffic can take the token and control the queue. Use it only on a network you trust, until Tailscale. Never forward the port on the router.
+- **Workers:** their sandbox cannot read the token or the clipboard, connect to the port or listen on it, so they cannot imitate the page either. It also blocks port `9229`, where Node opens a debugger for any of your programs a worker signals; a program you gave another debugger port is not covered. The same limits as below apply (a local daemon such as Docker is outside the sandbox). The page refuses to start beside a worker whose sandbox is older than this rule; a worker started by an older copy of the queue while the page runs is not noticed.
+- **Stages** are worked out from the worker's branch, PR and review comments: reading the issue, developing (verifying looks the same), in review, fixing review findings, both reviews ok, then finished, handed off, held or stopped.
+- `status` asks GitHub and is kept for 5 minutes, workers for 1. "Refresh" reads again.
+
 ## Background run
 
 `install.sh` writes `~/Library/LaunchAgents/com.agent-setup.queue.plist`, which runs `queue tick` every 5 minutes. It loads at your next login, or now with the `launchctl bootstrap` line `install.sh` prints. Re-run `install.sh` after moving `node`, `gh`, `hc`, `claude` or `agy`, because the job keeps the `PATH` it saw.
@@ -126,13 +136,14 @@ Errors that stop the job itself go to `~/.claude/queue/tick.err`. To remove it: 
 - **Messages:** each held issue, pause, handoff, and finished or blocked worker raises a Mac notification, sent when a `queue` command notices it. For your phone too, create a Discord webhook and save its address in `~/.claude/queue/discord-webhook` (`(umask 077; pbpaste > ~/.claude/queue/discord-webhook)`). Workers can't read that file. Unsent messages are kept and retried.
 - **Pause or take over:** use `queue pause` to stop new launches, or `queue take <repo>#<number>` to stop one worker and claim its issue.
 
-State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/settings.json`. Only one `queue status --comment` or worker command runs at a time (port `47610`), and one `queue merge` per repo (`47611`, `47612`).
+State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/settings.json`. Only one `queue status --comment` or worker command runs at a time (port `47610`), and one `queue merge` per repo (`47611`, `47612`). The web page uses `47620`.
 
 ## Current limitations
 
 - **macOS only:** sandboxing uses `/usr/bin/sandbox-exec` and hides macOS keychain tools; Windows is not set up or tested.
-- **Worker folders:** a worker's shell cannot write its folder's `.claude`, replace the folder or its `.git` file, or redirect git's records, because Claude and git use those outside the sandbox. A folder that no longer matches is not reused. An issue that must change `.claude` ends as blocked.
+- **Worker folders:** a worker's shell cannot write its folder's `.claude`, replace the folder or its `.git` file, or redirect git's records, because Claude and git use those outside the sandbox. It can read but not write `~/.claude/shell-snapshots`, which your other sessions load into their shell. A folder that no longer matches is not reused. An issue that must change `.claude` ends as blocked.
 - **The sandbox is a list of denials:** anything not listed stays readable and writable, including programs on your `PATH` such as Homebrew's, `~/.claude/projects` and `~/.gemini/config`. Of the folders beside the queue repos, only git checkouts (and their `-wt` folders) are closed, and only those there when the worker starts. A worker that posts as you can still write a comment that a later worker trusts.
+- **Quick check:** it has the sandbox's limits above. The PR's code can still write caches your own builds reuse (the pnpm store, NuGet packages) and programs on your `PATH`, including the `gh` that `queue merge` runs next. It can connect to local sockets (Docker, a .NET build server already running): the check only tells an honest build not to use build servers. Processes it leaves in the background stay sandboxed but are not stopped, and one can read the token from the environment of the later `gh` or of a running worker. It keeps your real home folder.
 - **Sandboxing is best-effort:** Claude itself runs outside the sandbox so it can stay signed in via the keychain; only its shell commands and file tools are restricted. `worker-gate.js` blocks direct `queue`, review, label, and issue-edit `gh` calls in Bash, but a script file or `curl` can bypass it.
 - **Hardcoded config:** `OWNER` and the two merging repos live in code.
 - **No automatic merge:** neither `queue start` nor the timer runs `queue merge` when a PR opens.

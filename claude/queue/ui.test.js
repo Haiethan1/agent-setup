@@ -1,0 +1,159 @@
+require('./test-home');
+// node claude/queue/ui.test.js. Never runs the real queue CLI or touches ~/.claude/queue.
+const assert = require('assert');
+const { spawn } = require('child_process');
+const fs = require('fs'), http = require('http'), os = require('os'), path = require('path');
+const ui = require('./ui');
+const w = require('./workers');
+
+const listen = (s, host) => new Promise(r => s.listen(0, host, () => r(s.address().port)));
+
+// Async, so a server in this process can answer while the sandboxed program connects.
+const runs = (sb, args) => new Promise(done => {
+  const child = sb ? spawn('/usr/bin/sandbox-exec', ['-p', sb, ...args]) : spawn(args[0], args.slice(1));
+  child.on('close', done);
+});
+const node = code => [process.execPath, '-e', code];
+
+async function main() {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-ui-')));
+  const dir = path.join(home, '.claude', 'queue');
+  const file = w.uiToken(home);
+  const secret = ui.token(file);
+  assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+  assert.strictEqual(ui.token(file), secret, 'kept across restarts');
+
+  const ran = [];
+  const app = ui.server({ secret, dir, run: async args => { ran.push(args); return { ok: true, text: 'fake' }; }, rows: () => [{ key: 'party-games#1' }] });
+  const port = await listen(app, '127.0.0.1');
+  const call = async (url, { auth, args, body } = {}) => {
+    const res = await fetch(`http://127.0.0.1:${port}${url}`, { method: args || body ? 'POST' : 'GET', headers: auth ? { authorization: auth } : {}, body: body ?? (args && JSON.stringify({ args })) });
+    return { code: res.status, headers: res.headers, text: await res.text() };
+  };
+  const good = `Bearer ${secret}`;
+
+  // Owner only: nothing is read or run without the token.
+  for (const auth of [undefined, 'Bearer wrong', secret, `Bearer ${secret}x`]) {
+    assert.strictEqual((await call('/api/state', { auth })).code, 401);
+    assert.strictEqual((await call('/api/command', { auth, args: ['stop'] })).code, 401);
+  }
+  assert.strictEqual((await call(`/api/state?token=${secret}`)).code, 401);
+  assert.deepStrictEqual(ran, []);
+
+  const page = await call('/');
+  assert.strictEqual(page.code, 200);
+  assert.ok(!page.text.includes(secret) && !page.text.includes('NONCE'));
+  assert.ok(page.headers.get('content-security-policy').startsWith("default-src 'none'"));
+
+  const state = JSON.parse((await call('/api/state', { auth: good })).text);
+  assert.deepStrictEqual([state.local, state.on, state.paused, state.status.text, state.workers[0].key], [true, false, false, 'fake', 'party-games#1']);
+  assert.ok(state.settings.max_workers);
+  assert.deepStrictEqual(ran, [['status']]);
+
+  // Only the page's own commands.
+  ran.length = 0;
+  for (const args of [['merge', 'party-games#1'], ['worker', 'party-games#1'], ['add', '/tmp/x'], ['undo', 'party-games#1'], ['tick'], ['start', '--fresh'],
+    ['start', 'other#1'], ['start', 'party-games#1;id'], ['pause', 'x'], ['set', 'max_workers', '9'], ['set', '__proto__', 'permissions', 'skip'], ['start', 1], 'start', []])
+    assert.strictEqual((await call('/api/command', { auth: good, args })).code, 400, JSON.stringify(args));
+  assert.strictEqual((await call('/api/command', { auth: good, body: 'x'.repeat(2000) })).code, 413);
+  assert.deepStrictEqual(ran, []);
+  const controls = [['start'], ['start', 'party-games#1'], ['stop'], ['stop', 'ValorantApp#2'], ['pause'], ['resume'],
+    ['set', 'max_workers', '2'], ['set', 'party-games', 'permissions', 'auto'], ['set', 'weekly_stop', '95', '--until-reset']];
+  for (const args of controls) assert.strictEqual((await call('/api/command', { auth: good, args })).code, 200, JSON.stringify(args));
+  assert.deepStrictEqual(ran, controls);
+  app.closeAllConnections();
+  app.close();
+
+  // Without fake rows they are read in a thread; with no workers that asks GitHub nothing.
+  const real = ui.server({ secret, dir, run: async () => ({ ok: true, text: '' }) });
+  const at2 = await listen(real, '127.0.0.1');
+  const answer = await (await fetch(`http://127.0.0.1:${at2}/api/state`, { headers: { authorization: good } })).json();
+  assert.deepStrictEqual(answer.workers, []);
+  real.closeAllConnections();
+  real.close();
+
+  // A worker's SIGUSR1 opens no debugger.
+  const child = spawn(process.execPath, ['-e', `require(${JSON.stringify(path.join(__dirname, 'ui'))}); console.log('up'); setTimeout(() => {}, 1500)`]);
+  let said = '';
+  child.stderr.on('data', d => { said += d; });
+  child.stdout.once('data', () => child.kill('SIGUSR1'));
+  assert.strictEqual(await new Promise(r => child.on('close', r)), 0);
+  assert.ok(!said.includes('Debugger'), said);
+
+  // Nor can a worker use a debugger that is already open (9229 may be in use, which tests the same).
+  const debug = http.createServer();
+  await new Promise(r => debug.once('error', r).listen(9229, '127.0.0.1', r));
+  const attach = node(`require('net').connect(9229, '127.0.0.1').on('connect', () => process.exit(0)).on('error', e => process.exit(e.code === 'EPERM' ? 3 : 1))`);
+  assert.strictEqual(await runs(null, attach), 0, 'control: 9229');
+  assert.strictEqual(await runs(w.profile({ home, repos: home }), attach), 3, 'reached a debugger');
+  debug.close();
+
+  // Nor read what the owner copied. The ruler pasteboard, so the clipboard is left alone.
+  const has = ['/bin/sh', '-c', '/usr/bin/pbpaste -pboard ruler | /usr/bin/grep -q queue-ui-test'];
+  assert.strictEqual(await runs(null, ['/bin/sh', '-c', 'printf queue-ui-test | /usr/bin/pbcopy -pboard ruler']), 0);
+  assert.strictEqual(await runs(null, has), 0, 'control: pasteboard');
+  assert.strictEqual(await runs(w.profile({ home, repos: home }), has), 1, 'read the pasteboard');
+  await runs(null, ['/bin/sh', '-c', "printf '' | /usr/bin/pbcopy -pboard ruler"]);
+
+  // Workers cannot reach it, answer in its place, or read the token.
+  assert.ok(w.profile({ home, repos: home }).includes(`(deny network-outbound (remote tcp "*:${w.UI_PORT}"))`));
+  const other = http.createServer();
+  const taken = await listen(other, '0.0.0.0');
+  const sb = w.profile({ home, repos: home, uiPort: taken });
+  const hosts = ['127.0.0.1', 'localhost', ...Object.values(os.networkInterfaces()).flat().filter(i => i.family === 'IPv4' && !i.internal).map(i => i.address)];
+  for (const host of hosts) {
+    const connect = node(`require('net').connect(${taken}, '${host}').on('connect', () => process.exit(0)).on('error', () => process.exit(1))`);
+    assert.strictEqual(await runs(null, connect), 0, `control: ${host}`);
+    assert.strictEqual(await runs(sb, connect), 1, `reached ${host}`);
+  }
+  await new Promise(r => other.close(r));
+  for (const host of ['127.0.0.1', '0.0.0.0', '::']) {
+    const bind = node(`require('net').createServer().on('error', () => process.exit(1)).listen(${taken}, '${host}', () => process.exit(0))`);
+    assert.strictEqual(await runs(null, bind), 0, `control: ${host}`);
+    assert.strictEqual(await runs(sb, bind), 1, `bound ${host}`);
+  }
+  const link = path.join(home, 'link');
+  assert.strictEqual(await runs(null, ['/bin/cat', file]), 0);
+  for (const args of [['/bin/cat', file], ['/bin/cat', path.join(dir, 'UI-TOKEN')], ['/bin/ln', file, link], ['/bin/cp', file, link], ['/bin/mv', dir, `${dir}2`], ['/bin/rm', file]])
+    assert.notStrictEqual(await runs(sb, args), 0, args.join(' '));
+  assert.ok(w.workerSettings(w.guarded({ home, repos: home }), home).permissions.deny.includes(`Read(/${file})`), "Claude's file tools");
+
+  // It does not start beside a worker whose sandbox predates it.
+  fs.mkdirSync(path.join(dir, 'workers'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'workers', 'q-a-1.sb'), sb);
+  fs.writeFileSync(path.join(dir, 'workers', 'q-a-2.sb'), '(version 1)');
+  assert.deepStrictEqual(ui.oldWorkers(['q-a-1', 'q-a-2', 'q-a-3', 'mine'], dir, taken), ['q-a-2', 'q-a-3']);
+
+  // The branch is read as files, and a pipe planted there does not hang it.
+  const tree = path.join(home, 'queue-7');
+  fs.mkdirSync(path.join(tree, 'git'), { recursive: true });
+  fs.writeFileSync(path.join(tree, '.git'), 'gitdir: git\n');
+  const ref = path.join(tree, 'git', 'HEAD');
+  fs.writeFileSync(ref, 'ref: refs/heads/1-x\n');
+  assert.strictEqual(ui.branchOf('party-games#7', home), '1-x');
+  fs.rmSync(ref);
+  require('child_process').execFileSync('/usr/bin/mkfifo', [ref]);
+  assert.strictEqual(ui.branchOf('party-games#7', home), null);
+
+  // Stages.
+  const head = 'abcdef1234';
+  const review = (who, verdict) => ({ viewerDidAuthor: true, body: `## Automated review (${who})\n${head.slice(0, 7)}\nVERDICT: ${verdict}` });
+  const pr = comments => ({ state: 'OPEN', headRefOid: head, comments });
+  const at = (facts, record = {}) => ui.stage(record, { live: true, ...facts });
+  assert.strictEqual(at({}), 'reading the issue');
+  assert.strictEqual(at({ branch: '1-x' }), 'developing');
+  assert.strictEqual(at({ pr: pr([]) }), 'PR open, in review');
+  assert.strictEqual(at({ pr: pr([review('Claude', 'changes needed')]) }), 'fixing review findings');
+  assert.strictEqual(at({ pr: pr([review('Claude', 'ok'), review('Gemini', 'ok')]) }), 'PR open, both reviews ok');
+  assert.strictEqual(at({ live: false }), 'no terminal');
+  assert.strictEqual(at({}, { finished: true }), 'finished: ready or blocked, see the issue');
+
+  const rows = ui.workerRows({ workers: { 'party-games#1': { name: 'q-party-games-1' }, 'party-games#2': { name: 'gone', finished: true } } },
+    { live: () => new Map([['q-party-games-1', 'working']]), login: () => { throw new Error('no login'); }, branch: () => '1-x' });
+  assert.deepStrictEqual(rows.map(r => [r.key, r.stage, r.error]), [['party-games#1', 'developing', 'no login']]);
+
+  fs.rmSync(home, { recursive: true, force: true });
+  console.log('ok');
+}
+
+main().catch(e => { console.error(e); process.exit(1); });

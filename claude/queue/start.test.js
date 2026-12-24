@@ -1,4 +1,5 @@
 // node claude/queue/start.test.js
+require('./test-home');
 const assert = require('assert');
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
@@ -719,6 +720,10 @@ async function main() {
     link(path.join(home, '.local/bin/tool'), path.join(elsewhere, 'bin/tool'));
     link(path.join(home, '.local/bin/later'), path.join(elsewhere, 'bin/not-yet'));
     const writable = [put(home, '.local/share/other/cache'), put(elsewhere, 'bin/neighbour')];
+    // Other sessions source these into their shell: no changing one, no adding one, still readable.
+    const snapshot = put(home, '.claude/shell-snapshots/snapshot-zsh-old.sh');
+    readable.push(snapshot);
+    unwritable.push(snapshot, path.join(path.dirname(snapshot), 'snapshot-zsh-new.sh'));
 
     const sb = w.profile({ home, repos, sock: '', programs: ['/usr/bin/security'] });
     const can = (...a) => spawnSync('/usr/bin/sandbox-exec', ['-p', sb, ...a]).status === 0;
@@ -730,7 +735,7 @@ async function main() {
     const deny = w.workerSettings(w.guarded({ home, repos }), repos).permissions.deny;
     for (const f of unread.slice(0, 3)) assert.ok(deny.includes(`Read(/${f})`), f);
     for (const d of ['private', 'private-wt']) assert.ok(deny.includes(`Read(/${path.join(repos, d)}/**)`), d);
-    for (const d of ['.agents/skills', '.local/share/claude', '.local/share/herdr-core']) assert.ok(deny.includes(`Edit(/${path.join(home, d)}/**)`), d);
+    for (const d of ['.agents/skills', '.claude/shell-snapshots', '.local/share/claude', '.local/share/herdr-core']) assert.ok(deny.includes(`Edit(/${path.join(home, d)}/**)`), d);
     assert.ok(deny.includes(`Edit(/${path.join(elsewhere, 'skill')}/**)`));
     for (const f of [path.join(elsewhere, 'bin/tool'), path.join(home, '.config/agy-otel.env')]) assert.ok(deny.includes(`Edit(/${f})`), f);
   });
