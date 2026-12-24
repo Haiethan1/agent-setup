@@ -594,6 +594,15 @@ async function main() {
     assert.doesNotMatch(out.text, /has an open PR #77/);
   }
 
+  // 16. A worker that reported blocked is waiting for you, even with an open PR.
+  {
+    const w = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101, { labels: ['agent:developing'], prs: [{ number: 77, state: 'OPEN' }] }), { listInRelease: 100 });
+    });
+    const out = await runStatus(w, { state: { workers: { 'ValorantApp#101': { name: 'q-valorantapp-101', finished: true, blocked: true } } } });
+    assert.match(out.text, /ValorantApp#101\s+its worker reported blocked/);
+  }
+
   console.log('ok');
 }
 

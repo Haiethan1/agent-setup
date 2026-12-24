@@ -498,6 +498,7 @@ function judge(issue, key, inRelease, state) {
   const handed = busy ? handoff : null;
   const approved = ownerLabelled(issue, 'agent:ready') || handed;
   if (waiting) return no('Waiting for you', `labelled ${waiting}`);
+  if (busy && !handed && state.workers?.[key]?.blocked) return no('Waiting for you', 'its worker reported blocked: answer on the issue, then queue start it');
   const pr = issue.closedByPullRequestsReferences.nodes.find(p => p.state === 'OPEN');
   if (pr && !handed && (!busy || state.workers?.[key]?.finished)) return no('Reviewing', `has an open PR #${pr.number}`);
   if (!handed && busy) return no(busy === 'agent:reviewing' ? 'Reviewing' : 'Developing', `already labelled ${busy}`);
