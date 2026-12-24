@@ -26,6 +26,8 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
 - Run 2 or 3 at a time. Check agy quota before starting each one.
 - Don't run two issues that change the same files at the same time.
 - End-to-end tests use fixed ports: one worker runs them at a time. A "port in use" failure means wait and retry.
+- Once a worker's report is checked and recorded, close it: `hc kill <t>; hc rm <t>` (an idle session never exits
+  by itself). Keep blocked ones. Before ending the run, `hc ls --all`: none of your finished workers should be left.
 - A blocked worker: read its screen. Never approve a prompt that merges, deletes, force-pushes or leaves the repo.
 
 ## Steps
