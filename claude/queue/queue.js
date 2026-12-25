@@ -348,7 +348,7 @@ const DEPS = {
 // { result: 'merged' | 'refused' | 'unknown', reason }, also written to the log.
 async function merge(spec, deps = {}) {
   const { login, check, wait, log, quotas, reviewers, reviewDir,
-    codexLogDir = path.join(reviewDir, '..', 'codex') } = { ...DEPS, ...deps };
+    codexLogDir = path.join(reviewDir, '..', 'codex'), stillWanted = () => true } = { ...DEPS, ...deps };
   let at = { spec }, held, outcome, unchecked;
   try {
     const t = target(spec);
@@ -382,6 +382,7 @@ async function merge(spec, deps = {}) {
     else if (seen.merged) outcome = { result: 'merged', reason: 'it was already merged; nothing was sent' };
     else {
       if (developFailures(run, t.repo).length && !fixesUrgent(run, t)) refuse('develop is broken: only the fix for an urgent bug merges until it is green');
+      if (!stillWanted()) refuse('paused, stopped or turned off while it was being checked');
       log({ ...at, result: 'merging', reason: `all checks passed on develop ${seen.develop}` });
       outcome = await mergeOnce(run, t, seen.head, wait);
     }
@@ -668,7 +669,12 @@ function workers(command, args) {
   }
   if (command === 'together' && args.length === 1) return require('./together').together(spec);
   if (command === 'waiting' && !args.length) return require('./waiting').waiting();
-  if (command === 'tick' && !args.length) return w.start(undefined, { auto: true });
+  if (command === 'tick' && !args.length) return w.start(undefined, { auto: true }).then(done => {
+    // Its own process group, so launchd does not stop it when the tick ends.
+    require('child_process').spawn(process.execPath, [__filename, 'automerge'], { detached: true, stdio: 'ignore' }).unref();
+    return done;
+  });
+  if (command === 'automerge' && !args.length) return require('./automerge').automerge().then(lines => ({ ok: true, text: lines.join('\n') }));
   if (command === 'retry' && spec && (args.length === 1 || (args.length === 2 && args[1] === '--fresh'))) return w.start(spec, {}, { retry: true, fresh: args.length === 2 });
   if (command === 'stop' && args.length <= 1) return w.stop(spec);
   if (command === 'handoff' && args.length <= 1) return w.handoff(spec);
@@ -696,7 +702,7 @@ if (require.main === module) {
     });
   } else if (command !== 'merge' || !spec || extra.length) {
     console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue together <repo>', 'queue waiting', 'queue start|stop|handoff [<repo>#<number>]', 'queue tick (the background job: what "queue start" does, plus watching the workers)', 'queue pause|resume', 'queue logs [<repo>[#<n>]]', 'queue stats [days]', 'queue undo <repo>#<pr>', 'queue add <path>', 'queue retry <repo>#<n> [--fresh]',
-      'queue take <repo>#<number>', 'queue set max_workers 1|2|3', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
+      'queue take <repo>#<number>', 'queue automerge (queue merge for finished workers; the timer runs it)', 'queue set max_workers 1|2|3', 'queue set <repo> automerge on|off', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
     process.exit(1);
   } else {
     merge(spec).then(({ result, reason }) => {

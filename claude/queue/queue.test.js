@@ -420,6 +420,10 @@ async function main() {
     assert.strictEqual(state.merges.length, 0, `${label}: must not merge`);
   }
 
+  const unwanted = makeState('ValorantApp');
+  assert.match((await merge('ValorantApp#12', depsFor(unwanted, { stillWanted: () => false }))).reason, /turned off while/);
+  assert.strictEqual(unwanted.merges.length, 0);
+
   // 3. Changes during deps.check and already merged.
   for (const [label, pattern, during] of [
     ['PR moved during check', /moved while being checked/, s => {

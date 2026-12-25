@@ -1074,13 +1074,14 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   const [a, b, c] = args;
   if (a === 'max_workers' && /^[1-3]$/.test(b) && args.length === 2) settings.max_workers = Number(b);
   else if (Object.hasOwn(q.REPOS, a) && b === 'permissions' && ['auto', 'skip'].includes(c) && args.length === 3) settings.permissions = { ...settings.permissions, [a]: c };
+  else if (Object.hasOwn(q.REPOS, a) && b === 'automerge' && ['on', 'off'].includes(c) && args.length === 3) settings.automerge = { ...settings.automerge, [a]: c === 'on' };
   else if (a === 'weekly_stop' && /^(9\d|100)$/.test(b) && c === '--until-reset' && args.length === 3) {
     const { resets_at } = readUsage(usage).seven_day;
     if (!resets_at) q.refuse('this week has no usage reading yet, so there is no reset to wait for');
     settings.weekly_stop = { percent: Number(b), resets_at };
-  } else q.refuse('usage: queue set max_workers 1|2|3\n       queue set <repo> permissions auto|skip\n       queue set weekly_stop 90..100 --until-reset');
+  } else q.refuse('usage: queue set max_workers 1|2|3\n       queue set <repo> permissions auto|skip\n       queue set <repo> automerge on|off\n       queue set weekly_stop 90..100 --until-reset');
   writeJson(path.join(dir, 'settings.json'), settings);
-  return [`set ${args.join(' ')} (for new workers)`];
+  return [`set ${args.join(' ')}${b === 'automerge' ? '' : ' (for new workers)'}`];
 });
 
 module.exports = { CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };
