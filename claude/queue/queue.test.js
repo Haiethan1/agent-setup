@@ -270,6 +270,8 @@ function testWriterLines() {
     ['Written by: Codex\nThe payload is never rewritten by the filter.', ['Gemini']],
     ['Written by: Codex\nIt was rewritten by Gemini after review.', []],
     ['Cowritten by: Gemini', []],
+    ['Written by: Codex\nRewritten by the author (Gemini).', []],
+    ['Written by: Codex\nRewritten by me and _Gemini_', []],
     ['**Written by:** Unknown', []],
     ['Written by: Claude\n> Written by: Unknown (reviewed by Codex)', []],
     ['- Written by:', []],
