@@ -1,0 +1,77 @@
+// node claude/queue/automerge.test.js
+require('./test-home');
+const assert = require('assert'), fs = require('fs'), os = require('os'), path = require('path');
+const q = require('./queue');
+const { automerge } = require('./automerge');
+
+const O = q.OWNER;
+const pr = (number, over = {}) => ({ number: number + 100, state: 'OPEN', isDraft: false, isCrossRepository: false, author: { login: O },
+  headRefName: `PG-${number}-x`, headRefOid: `head${number}`, baseRefName: 'develop', updatedAt: '1', repository: { nameWithOwner: `${O}/party-games` },
+  baseRef: { target: { oid: 'dev1' } }, commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] }, ...over });
+
+async function main() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'automerge-'));
+  const issues = {}, merged = [], sent = [];
+  let result = () => ({ result: 'refused', reason: 'no verdict' });
+  const worker = (number, over = {}, issue = {}) => {
+    issues[number] = { prs: [pr(number)], blockers: [], ...issue };
+    return [`party-games#${number}`, { finished: true, ...over }];
+  };
+  const state = over => fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ on: true, ...over }));
+  const login = () => (...args) => {
+    const number = /issue\(number: (\d+)\)/.exec(args.join(' '))[1];
+    const { prs, blockers } = issues[number];
+    return JSON.stringify({ data: { repository: { issue: { blockedBy: { pageInfo: {}, nodes: blockers }, closedByPullRequestsReferences: { nodes: prs } } } } });
+  };
+  const once = async () => {
+    merged.length = 0;
+    await automerge({ dir, login, log: () => {}, send: async texts => { sent.push(...texts); return []; },
+      merge: async spec => { merged.push(spec); return result(spec); } });
+    return [...merged];
+  };
+
+  // Only the PR of a finished worker's own issue, and only one that is plainly the queue's.
+  const workers = Object.fromEntries([
+    worker(1),
+    worker(2, {}, { prs: [pr(2, { author: { login: 'stranger' } })] }),
+    worker(3, {}, { prs: [pr(3, { isCrossRepository: true })] }),
+    worker(4, {}, { prs: [pr(4, { baseRefName: 'main' })] }),
+    worker(5, {}, { prs: [pr(5, { headRefName: 'someone-else' })] }),
+    worker(6, { finished: false }),
+    worker(7, { reportedBlocked: true }),
+    worker(8, {}, { blockers: [{ state: 'OPEN' }] }),
+    worker(9, {}, { prs: [pr(9, { isDraft: true })] }),
+    worker(10, {}, { prs: [pr(10, { commits: { nodes: [{ commit: { statusCheckRollup: { state: 'PENDING' } } }] } })] }),
+    worker(11, {}, { prs: [pr(11), pr(12)] }),
+  ]);
+  issues[99] = { prs: [pr(99)], blockers: [] }; // an open PR on an issue no worker had
+  state({ workers });
+  assert.deepStrictEqual(await once(), ['party-games#101']);
+  assert.deepStrictEqual(sent, ['queue: party-games#101: refused: no verdict']);
+
+  // A refusal is not tried or reported again until something changes, even though merge() itself moved updatedAt.
+  assert.deepStrictEqual(await once(), []);
+  result = () => { issues[1].prs[0].updatedAt = '2'; return { result: 'refused', reason: 'no verdict' }; };
+  issues[1].prs[0].baseRef.target.oid = 'dev2';
+  assert.deepStrictEqual(await once(), ['party-games#101']);
+  assert.deepStrictEqual(await once(), []);
+  assert.strictEqual(sent.length, 1);
+
+  // Paused, off, the timer not on, or taken by the owner: nothing is tried.
+  issues[1].prs[0].headRefOid = 'new';
+  for (const over of [{ workers, paused: true }, { workers, on: false }, { workers, taken: ['party-games#1'] }]) {
+    state(over);
+    assert.deepStrictEqual(await once(), []);
+  }
+  state({ workers });
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ automerge: { 'party-games': false } }));
+  assert.deepStrictEqual(await once(), []);
+  fs.rmSync(path.join(dir, 'settings.json'));
+
+  result = () => ({ result: 'merged', reason: 'at new' });
+  assert.deepStrictEqual(await once(), ['party-games#101']);
+  assert.strictEqual(sent.at(-1), 'queue: party-games#101: merged');
+  fs.rmSync(dir, { recursive: true, force: true });
+  console.log('automerge: ok');
+}
+main();

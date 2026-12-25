@@ -112,7 +112,17 @@ If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` a
 - `queue worker <repo>#<number>` — internal entrypoint run inside the worker's `hc` terminal.
 - `queue together <repo>` — merge every open queue PR into `develop` in a throwaway clone and run the repo's quick check, to catch PRs that pass alone but not together (`0` they pass, `1` a conflict or failure, naming the PRs, `2` could not check). Included: your non-draft PRs, pushed only by you, onto `develop` or stacked on an included one, in number order (a stacked PR after its base). A conflicting PR is left out and the rest are checked. Git and the check run in the worker sandbox without a login; GitHub is only read. It holds the repo's merge lock, so no `queue merge` runs beside it. Nothing runs it for you, and it is not a condition of `queue merge`. The sandbox limits below apply.
 - `queue waiting` — print one merge-day summary of open PRs in queue repos (merge order including stacks, why each waits, QA, deploy steps, known limits). CI, reviews and past `queue merge` refusals are not checked here. Terminal only; nothing is sent to Discord, and it covers queue repos only.
+- `queue automerge` — what the timer runs after each tick, see "Automatic merge".
+- `queue set <repo> automerge on|off` — default `on`.
 - `queue merge <repo>#<number>` — run all checks and the quick check, then merge that exact commit (`0` merged, `1` refused, `2` unknown).
+
+## Automatic merge
+
+After each timer run, `queue tick` starts `queue automerge` as its own process. It runs `queue merge`, with every check that has, on the open PR of each finished queue worker. It is on by default; `queue set <repo> automerge on|off` changes it per repo, and nothing is merged while the queue is stopped or paused.
+
+- **Only queue work:** the issue has a finished worker (not one that reported blocked, was taken or is held), and it has exactly one open PR: yours, from this repo, not a draft, onto `develop`, on a branch named for the issue (`PG-12`, `VAL-12-...`). Any other PR is left for you, stacked ones included.
+- **Order:** an issue with a blocker that is not closed as completed waits for it.
+- **Refusals:** reported once, then tried again only when the PR, its CI result or `develop` changes. "could not check" is tried again after an hour. After an unknown result only a new commit is tried.
 
 ## Web page
 
@@ -163,7 +173,7 @@ State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/set
 - **Sandboxing is best-effort:** Claude itself runs outside the sandbox so it can stay signed in via the keychain; only its shell commands and file tools are restricted. `worker-gate.js` blocks direct `queue`, review, label, and issue-edit `gh` calls in Bash, but a script file or `curl` can bypass it.
 - **Reviews:** a PR's text is written by whoever opened it and can still try to talk a reviewer into "ok". A worker holds the same GitHub token as `queue merge`, so it could call the merge API itself; `worker-gate.js` does not stop that. The record is only as safe as the programs that write it: `claude` and `agy` in `~/.local/bin` are closed to workers, as are `node` and `gh` from Homebrew. A worker that uses up the second reviewer's quota still gets the Claude-alone rule on low-impact work when every eligible second reviewer is out of quota.
 - **Hardcoded config:** `OWNER` and the two merging repos live in code.
-- **No automatic merge:** neither `queue start` nor the timer runs `queue merge` when a PR opens.
+- **Automatic merge is for queue work only:** see [Automatic merge](#automatic-merge). `queue start` typed by hand merges nothing.
 - **External disk:** the job reads the repos on the external volume through `node`'s macOS file access. A different `node` may need that access granted again; `tick.err` would show "Operation not permitted".
 - **Outages are not tested live:** the tests fake them. Turning Wi-Fi off for 1 and 15 minutes is part of the supervised trial (#13).
 - **Admin flag on `party-games`:** `queue merge` passes `--admin` only to skip the approval nobody can give yet.
