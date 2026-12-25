@@ -339,13 +339,20 @@ function claudeUsage(base = process.env.AI_DASH_DATA || path.join(os.homedir(), 
   ].filter(r => r.windows && now - r.at <= MAX_AGE);
   const usage = { fresh: true };
   for (const name of ['five_hour', 'seven_day']) {
-    const all = readings.map(r => ({ at: r.at, ...r.windows[name] }))
+    const all = readings.map(r => ({ at: r.at, five: r.windows.five_hour?.resets_at, ...r.windows[name] }))
       .filter(w => Number.isFinite(w.used_percentage) && Number.isFinite(w.resets_at));
     if (!all.length) return null;
     const current = all.filter(w => w.resets_at * 1000 > now);
     // Sessions report at different times: take the newest window, then the highest number seen in it.
     const resets = Math.max(0, ...current.map(w => w.resets_at));
-    const window = current.filter(w => sameWindow(w.resets_at, resets));
+    let window = current.filter(w => sameWindow(w.resets_at, resets));
+    // A usage reset keeps the weekly reset time but starts a new 5-hour window, so older windows' weekly figures
+    // are from before it. written_at can't tell: an idle session saves old figures again.
+    if (name === 'seven_day') {
+      const newestFive = Math.max(0, ...readings.map(r => r.windows.five_hour?.resets_at).filter(Number.isFinite));
+      const since = window.filter(w => sameWindow(w.five, newestFive));
+      if (since.length) window = since;
+    }
     usage[name] = { used: Math.max(0, ...window.map(w => w.used_percentage)), resets_at: resets };
     if (!window.length || (name === 'five_hour' && !window.some(w => now - w.at <= FRESH))) usage.fresh = false;
   }

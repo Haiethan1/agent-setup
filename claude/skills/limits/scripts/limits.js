@@ -9,8 +9,6 @@ const run = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', timeout: 
 const when = ms => new Date(ms).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const line = (name, window, used, reset) => `${name.padEnd(7)} ${window.padEnd(7)} ${String(Math.round(used)).padStart(3)}% used, resets ${when(reset)}`;
 
-// shortcut: claudeUsage takes the highest reading in a window, so a usage reset that keeps the reset time shows the
-// old figure until then. Fix in claudeUsage (the queue gates on it too) if resets become common.
 function claude(u) {
   if (!u) return ['Claude  no saved reading'];
   return [['5-hour', u.five_hour], ['weekly', u.seven_day]].map(([label, w]) => !w.resets_at ? `Claude  ${label.padEnd(7)} no reading since the last reset`

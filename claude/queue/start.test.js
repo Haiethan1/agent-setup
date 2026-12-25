@@ -1500,6 +1500,22 @@ async function main() {
       assert.strictEqual(w.claudeUsage(base, now), null);
     });
 
+    // After a usage reset (new 5-hour window, same week) the older weekly figure is ignored.
+    const five = sec + 3600, week = sec + 86400;
+    const reading = (at, seven, fiveReset) => ({ written_at: at, rate_limits: {
+      seven_day: { used_percentage: seven, resets_at: week },
+      ...(fiveReset && { five_hour: { used_percentage: 10, resets_at: fiveReset } }),
+    } });
+    for (const [want, readings] of [
+      [19, [reading(now - 2000, 96, five - 7200), reading(now - 1000, 19, five)]],
+      [19, [reading(now - 2000, 96, five - 7200), reading(now - 1000, 19, five), reading(now, 35)]],
+      [19, [reading(now - 2000, 96, sec - 7200), reading(now - 1000, 19, sec - 60)]], // every 5-hour window over
+      [87, [reading(now - 1000, 87, five), reading(now, 83, five)]],
+    ]) await withDir(base => {
+      readings.forEach((r, i) => write(base, `claude-limits/${i}.json`, r));
+      assert.strictEqual(w.claudeUsage(base, now).seven_day.used, want);
+    });
+
     // A window never seen -> null.
     await withDir(base => {
       write(base, 'claude-limits/a.json', { written_at: now, rate_limits: { five_hour: { used_percentage: 10, resets_at: sec + 3600 } } });
