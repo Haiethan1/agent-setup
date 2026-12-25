@@ -268,6 +268,8 @@ function testWriterLines() {
     ['Written by: `Codex` (implementation)', []],
     ['Work written by Claude', []],
     ['Written by: Codex\nThe payload is never rewritten by the filter.', ['Gemini']],
+    ['Written by: Codex\nIt was rewritten by Gemini after review.', []],
+    ['Cowritten by: Gemini', []],
     ['**Written by:** Unknown', []],
     ['Written by: Claude\n> Written by: Unknown (reviewed by Codex)', []],
     ['- Written by:', []],
@@ -356,10 +358,6 @@ async function main() {
   const merged = await merge('ValorantApp#12', depsFor(differs));
   assert.strictEqual(merged.result, 'merged', `replay DIFFERENT: ${merged.reason}`);
 
-  const quoting = makeState('ValorantApp', s => { s.says.Claude = reply('ok', '`MERGE: claude` is only the merge class.\nMERGE: claude'); });
-  const quoted = await merge('ValorantApp#12', depsFor(quoting));
-  assert.strictEqual(quoted.result, 'merged', `a sentence quoting the verdict: ${quoted.reason}`);
-
   const weakened = makeState('party-games', s => { s.logs['test-guard'] = pgGuardLog('Found 1 potential test-weakening change(s) (origin/develop...HEAD):'); });
   const guarded = await merge('party-games#12', depsFor(weakened));
   assert.match(guarded.reason, /test-weakening guard/, 'party-games guard finding');
@@ -387,7 +385,6 @@ async function main() {
     ['reply without a verdict', 'ValorantApp#12', /does not say "VERDICT: ok"/, s => { s.says.Claude = 'looks fine'; }],
     ['MERGE: owner', 'ValorantApp#12', /Claude review.*owner's merge/, s => { s.says.Claude = reply('ok', 'MERGE: owner'); }],
     ['split MERGE: owner beside MERGE: claude', 'ValorantApp#12', /Claude review.*owner's merge/, s => { s.says.Claude = reply('ok', 'MERGE: claude\n**M**ERGE: owner'); }],
-    ['only a sentence quoting MERGE', 'ValorantApp#12', /MERGE: claude/, s => { s.says.Gemini = '`MERGE: claude` would apply.\nVERDICT: ok'; }],
     ['no MERGE line', 'ValorantApp#12', /MERGE: claude/, s => { s.says.Gemini = 'VERDICT: ok'; }],
     ['binary file in the diff', 'ValorantApp#12', /cannot be reviewed/, s => { s.diff += 'Binary files a/x and b/x differ\n'; }],
     ['damaged record', 'ValorantApp#12', /could not check/, s => { fs.writeFileSync(recordPath(s), '{'); }],

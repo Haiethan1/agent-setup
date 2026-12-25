@@ -191,7 +191,8 @@ function secondReviewers(repo, pr, closes, logDir) {
   if (!require('./workers').CODEX.repos.includes(repo.split('/')[1])) return ['Gemini']; // today's rule, even if Gemini wrote it
   const writers = new Set();
   for (const line of strippedLines(pr.body || '')) {
-    if (!/(?<![\p{L}\p{N}])written\W*by/iu.test(line)) continue; // not "rewritten by"
+    // "rewritten by the filter" is prose; "rewritten by Gemini" still names a writer.
+    if (!/written\W*by/i.test(line.replace(/(?<![\p{L}\p{N}])rewritten\W*by(?!\W*(?:claude|codex|gemini))/giu, ''))) continue;
     if (/^🤖 Written by \w+, (?:automated|reviewed)[\w, ]*$/u.test(line)) continue; // pr-reply's footer on the text, not the code's writer
     const words = line.toLowerCase().replace(/written\W*by/, '').match(/[\p{L}\p{M}\p{N}]+/gu) || [];
     const names = words.filter(word => word !== 'and');

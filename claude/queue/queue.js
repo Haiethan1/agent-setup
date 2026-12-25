@@ -150,9 +150,7 @@ async function checkReviews({ repo, number, config }, { head, closes }, dir, fai
   const now = readRecord(file);
   // Invisible characters and markup must not hide a "MERGE: owner".
   const mergeLines = r => r.text.replace(/\p{Cf}/gu, '').split(/[\r\n\u{2028}\u{2029}]/u).filter(l => /^\W*MERGE\W*:/i.test(l));
-  // A sentence that only quotes "MERGE: claude" is not a second verdict.
-  const claudeMay = r => !config.results || (mergeLines(r).length > 0 && mergeLines(r).some(l => l.trim() === 'MERGE: claude') &&
-    mergeLines(r).every(l => l.trim() === 'MERGE: claude' || /^`MERGE: claude` (?!.*owner)/i.test(l)) && !asksOwner(r.text));
+  const claudeMay = r => !config.results || (mergeLines(r).length > 0 && mergeLines(r).every(l => l.trim() === 'MERGE: claude') && !asksOwner(r.text));
   if (!allowed.length) refuse('no eligible second reviewer: the owner merges');
   const check = who => {
     const review = now[who];
