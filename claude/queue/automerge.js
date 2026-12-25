@@ -17,10 +17,10 @@ const DEPS = {
 function workerPr(run, repo, number) {
   const issue = q.api(run, 'graphql', '-f', `query=query { repository(owner: "${q.OWNER}", name: "${repo}") { issue(number: ${number}) {
     blockedBy(first: 50) { pageInfo { hasNextPage } nodes { state stateReason } }
-    closedByPullRequestsReferences(first: 20) { nodes { number state isDraft isCrossRepository author { login } headRefName headRefOid
+    closedByPullRequestsReferences(first: 20) { pageInfo { hasNextPage } nodes { number state isDraft isCrossRepository author { login } headRefName headRefOid
       baseRefName updatedAt repository { nameWithOwner } baseRef { target { oid } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } } } }`)
     .data.repository.issue;
-  if (!issue || issue.blockedBy.pageInfo.hasNextPage || issue.blockedBy.nodes.some(b => b.state !== 'CLOSED' || b.stateReason !== 'COMPLETED')) return null;
+  if (!issue || issue.blockedBy.pageInfo.hasNextPage || issue.closedByPullRequestsReferences.pageInfo.hasNextPage || issue.blockedBy.nodes.some(b => b.state !== 'CLOSED' || b.stateReason !== 'COMPLETED')) return null;
   const open = issue.closedByPullRequestsReferences.nodes.filter(p => p.state === 'OPEN' && p.repository.nameWithOwner === `${q.OWNER}/${repo}`);
   const [pr] = open;
   return open.length === 1 && pr.author?.login === q.OWNER && !pr.isCrossRepository && !pr.isDraft && pr.baseRefName === 'develop'
@@ -64,13 +64,13 @@ async function automerge(deps = {}) {
       if (!candidates().includes(key)) continue;
       const [repo, number] = key.split('#');
       const last = saved.seen[key];
+      if (last?.until > now()) continue;
       try {
         const pr = workerPr(run, repo, number);
         const checks = pr && checksOf(pr);
         if (!checks || checks === 'PENDING' || checks === 'EXPECTED') continue;
         // Tried again only when something changed. After an unknown result, only a new head is.
         if (last && (last.result === 'unknown' ? last.head === pr.headRefOid : last.now === fingerprint(pr))) continue;
-        if (last?.until > now()) continue;
         const spec = `${repo}#${pr.number}`;
         const { result, reason } = await merge(spec);
         if (reason === 'another queue merge holds this repo') continue;

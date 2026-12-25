@@ -21,7 +21,7 @@ async function main() {
   const login = () => (...args) => {
     const number = /issue\(number: (\d+)\)/.exec(args.join(' '))[1];
     const { prs, blockers } = issues[number];
-    return JSON.stringify({ data: { repository: { issue: { blockedBy: { pageInfo: {}, nodes: blockers }, closedByPullRequestsReferences: { nodes: prs } } } } });
+    return JSON.stringify({ data: { repository: { issue: { blockedBy: { pageInfo: {}, nodes: blockers }, closedByPullRequestsReferences: { pageInfo: {}, nodes: prs } } } } });
   };
   const once = async () => {
     merged.length = 0;
