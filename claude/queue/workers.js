@@ -730,7 +730,7 @@ async function locked(deps, work, tick) {
       const saved = q.readState(d.dir);
       if (tick) {
         const text = [tick.reason, ...skippedLines(tick.skippedRepos)].filter(Boolean).join('\n');
-        const key = text ? JSON.stringify([tick.key, [...tick.skippedRepos.keys()].sort()]) : '';
+        const key = text ? JSON.stringify([tick.key, [...(tick.skippedRepos.keyed ?? [])].sort()]) : '';
         if (key !== (saved.tickRefusal || '')) {
           saved.tickRefusal = key;
           if (text) tell(`queue: ${text}`.slice(0, 1900), saved);
@@ -743,11 +743,17 @@ async function locked(deps, work, tick) {
   }
 }
 
+// The reason is shown as is; refusals are also compared, other errors vary from run to run.
+function skip(skippedRepos, name, e) {
+  skippedRepos.set(name, q.firstLine(e));
+  (skippedRepos.keyed ||= new Map()).set(name, e instanceof q.Refused ? e.message : 'error');
+}
+
 function releasesFor(run, skippedRepos) {
   const releases = new Map();
   for (const name of Object.keys(q.REPOS)) {
     try { releases.set(name, q.readRelease(run, name)); }
-    catch (e) { skippedRepos.set(name, q.firstLine(e)); }
+    catch (e) { skip(skippedRepos, name, e); }
   }
   return releases;
 }
@@ -758,7 +764,7 @@ function reposFor(run, state, releases, skippedRepos) {
   const repos = [];
   for (const [name, release] of releases) {
     try { repos.push(q.readRepo(run, name, state, release)); }
-    catch (e) { skippedRepos.set(name, q.firstLine(e)); }
+    catch (e) { skip(skippedRepos, name, e); }
   }
   return repos;
 }
@@ -934,8 +940,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
   const releases = releasesFor(run, skippedRepos);
   if (!auto && !only) { // armed even if usage refuses below: the timer starts work once it allows
     state.on = true;
-    for (const [key, w] of Object.entries(state.workers)) {
-      if (skippedRepos.has(key.split('#')[0])) continue;
+    for (const w of Object.values(state.workers)) {
       if (w.parked && !w.overtime) fs.rmSync(handoffFlag(dir, w.name), { force: true }); // else it still hands off
       delete w.parked;
     }

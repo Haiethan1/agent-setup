@@ -1727,11 +1727,13 @@ async function main() {
     const umbrella = world.repos.ValorantApp.issues[100];
     delete world.repos.ValorantApp.issues[100];
     assert.match((await tick()).text, /skipped ValorantApp.*cannot read ValorantApp#100/);
-    assert.deepStrictEqual(m.pings, firstPings);
+    assert.strictEqual(m.pings.length, firstPings.length + 1); // a new reason for the same repo is news
+    assert.match(m.pings.at(-1), /cannot read ValorantApp#100/);
 
     world.repos.ValorantApp.issues[100] = { ...umbrella, lastEditedAt: T2, editor: { login: 'someone-else' } };
     assert.match((await tick()).text, /skipped ValorantApp.*was not written by Haiethan1/);
-    assert.deepStrictEqual(m.pings, firstPings);
+    assert.strictEqual(m.pings.length, firstPings.length + 2);
+    assert.match(m.pings.at(-1), /was not written by Haiethan1/);
 
     m.deps.signedIn = () => false;
     const before = m.pings.length;
