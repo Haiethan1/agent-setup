@@ -55,7 +55,7 @@ async function automerge(deps = {}) {
       if (!state.on || state.paused) return [];
       const off = q.readSettings(dir).automerge || {};
       return Object.entries(state.workers)
-        .filter(([key, w]) => w.finished && !w.cleaned && !w.reportedBlocked && !state.taken.includes(key) && !state.held[key])
+        .filter(([key, w]) => w.finished && !w.cleaned && !w.handedOff && !w.reportedBlocked && !state.taken.includes(key) && !state.held[key])
         .map(([key]) => key)
         .filter(key => { const repo = key.split('#')[0]; return Object.hasOwn(q.REPOS, repo) && q.REPOS[repo].merge !== false && off[repo] !== false; })
         .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
@@ -72,16 +72,17 @@ async function automerge(deps = {}) {
         // Tried again only when something changed. After an unknown result, only a new head is.
         if (last && (last.result === 'unknown' ? last.head === pr.headRefOid : last.now === fingerprint(pr))) continue;
         const spec = `${repo}#${pr.number}`;
-        const { result, reason } = await merge(spec);
-        if (reason === 'another queue merge holds this repo') continue;
+        const stillWanted = () => candidates().includes(key);
+        const { result, reason } = await merge(spec, { stillWanted });
+        if (reason === 'another queue merge holds this repo' || (result === 'refused' && !stillWanted())) continue;
         const text = `${spec}: ${result === 'merged' ? 'merged' : `${result}: ${reason}`}`;
         if (text !== last?.text) { tell(text); lines.push(text); }
         if (String(reason).startsWith('could not check:')) saved.seen[key] = { until: now() + RETRY_MS, text };
         else {
-          // The reviews merge() posts move updatedAt, so read again. A new head still gets its own try.
+          // The reviews merge() posts move updatedAt, so read that again. Only that: develop may have moved meanwhile.
           let after = null;
           try { after = result === 'refused' ? workerPr(run, repo, number) : null; } catch { /* tried again */ }
-          saved.seen[key] = { head: pr.headRefOid, now: fingerprint(after?.headRefOid === pr.headRefOid ? after : pr), result, text };
+          saved.seen[key] = { head: pr.headRefOid, now: fingerprint(after?.headRefOid === pr.headRefOid ? { ...pr, updatedAt: after.updatedAt } : pr), result, text };
         }
         save();
       } catch (e) {

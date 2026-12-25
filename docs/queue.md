@@ -118,7 +118,7 @@ If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` a
 
 ## Automatic merge
 
-After each timer run, `queue tick` starts `queue automerge` as its own process. It runs `queue merge`, with every check that has, on the open PR of each finished queue worker. It is on by default; `queue set <repo> automerge on|off` changes it per repo, and nothing is merged while the queue is stopped or paused.
+After each timer run, `queue tick` starts `queue automerge` as its own process. It runs `queue merge`, with every check that has, on the open PR of each finished queue worker. It is on by default; `queue set <repo> automerge on|off` changes it per repo, and nothing is merged while the queue is stopped or paused. Turning it off, stopping or pausing also stops a merge that is still being checked.
 
 - **Only queue work:** the issue has a finished worker (not one that reported blocked, was taken or is held), and it has exactly one open PR: yours, from this repo, not a draft, onto `develop`, on a branch named for the issue (`PG-12`, `VAL-12-...`). Any other PR is left for you, stacked ones included.
 - **Order:** an issue with a blocker that is not closed as completed waits for it.

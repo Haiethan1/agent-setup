@@ -348,7 +348,7 @@ const DEPS = {
 // { result: 'merged' | 'refused' | 'unknown', reason }, also written to the log.
 async function merge(spec, deps = {}) {
   const { login, check, wait, log, quotas, reviewers, reviewDir,
-    codexLogDir = path.join(reviewDir, '..', 'codex') } = { ...DEPS, ...deps };
+    codexLogDir = path.join(reviewDir, '..', 'codex'), stillWanted = () => true } = { ...DEPS, ...deps };
   let at = { spec }, held, outcome, unchecked;
   try {
     const t = target(spec);
@@ -382,6 +382,7 @@ async function merge(spec, deps = {}) {
     else if (seen.merged) outcome = { result: 'merged', reason: 'it was already merged; nothing was sent' };
     else {
       if (developFailures(run, t.repo).length && !fixesUrgent(run, t)) refuse('develop is broken: only the fix for an urgent bug merges until it is green');
+      if (!stillWanted()) refuse('paused, stopped or turned off while it was being checked');
       log({ ...at, result: 'merging', reason: `all checks passed on develop ${seen.develop}` });
       outcome = await mergeOnce(run, t, seen.head, wait);
     }

@@ -43,6 +43,7 @@ async function main() {
     worker(9, {}, { prs: [pr(9, { isDraft: true })] }),
     worker(10, {}, { prs: [pr(10, { commits: { nodes: [{ commit: { statusCheckRollup: { state: 'PENDING' } } }] } })] }),
     worker(11, {}, { prs: [pr(11), pr(12)] }),
+    worker(12, { handedOff: true }),
   ]);
   issues[99] = { prs: [pr(99)], blockers: [] }; // an open PR on an issue no worker had
   state({ workers });
@@ -68,7 +69,25 @@ async function main() {
   assert.deepStrictEqual(await once(), []);
   fs.rmSync(path.join(dir, 'settings.json'));
 
+  // develop moving during the check is not mistaken for tried. Turned off during the check: merge() is told.
+  result = () => { issues[1].prs[0].baseRef.target.oid = 'dev3'; return { result: 'refused', reason: 'develop moved' }; };
+  assert.deepStrictEqual(await once(), ['party-games#101']);
+  result = () => ({ result: 'refused', reason: 'develop moved' });
+  assert.deepStrictEqual(await once(), ['party-games#101']);
+  issues[1].prs[0].headRefOid = 'newer';
+  const before = sent.length;
+  await automerge({ dir, login, log: () => {}, send: async texts => { sent.push(...texts); return []; }, merge: async (spec, { stillWanted }) => {
+    assert.strictEqual(stillWanted(), true);
+    state({ workers, paused: true });
+    assert.strictEqual(stillWanted(), false);
+    return { result: 'refused', reason: 'paused' };
+  } });
+  assert.strictEqual(sent.length, before);
+  state({ workers });
+  assert.deepStrictEqual(await once(), ['party-games#101']); // and tried again once resumed
+
   result = () => ({ result: 'merged', reason: 'at new' });
+  issues[1].prs[0].headRefOid = 'new';
   assert.deepStrictEqual(await once(), ['party-games#101']);
   assert.strictEqual(sent.at(-1), 'queue: party-games#101: merged');
   fs.rmSync(dir, { recursive: true, force: true });
