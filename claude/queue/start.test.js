@@ -1631,6 +1631,105 @@ async function main() {
 
   const readState = dir => readJsonFile(path.join(dir, 'state.json'));
 
+  // The timer reports a changed refusal once, and retries a failed phone send from its outbox.
+  await withDir(async dir => {
+    const world = makeWorld();
+    const sent = [];
+    const m = makeDeps(world, dir, { auto: true, send: async texts => {
+      sent.push([...texts]);
+      if (sent.length === 1) throw new Error('phone offline');
+      return [];
+    } });
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ on: true }));
+    const tick = () => w.start(undefined, m.deps);
+    world.me = 'wrong-account';
+    assert.strictEqual((await tick()).ok, false);
+    assert.match(m.pings[0], /wrong-account/);
+    assert.deepStrictEqual(readState(dir).outbox, m.pings);
+    await tick();
+    await tick();
+    assert.deepStrictEqual(sent, [[m.pings[0]], [m.pings[0]]]);
+    assert.strictEqual(m.pings.length, 1);
+    assert.deepStrictEqual(readState(dir).outbox, []);
+
+    world.me = 'another-account';
+    await tick();
+    assert.strictEqual(m.pings.length, 2);
+    assert.match(m.pings[1], /another-account/);
+
+    world.me = OWNER;
+    assert.match((await tick()).text, /nothing to start/);
+    addIssue(world, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+    m.deps.usage = usageOf(0, 90);
+    assert.match((await tick()).text, /weekly usage/);
+    m.deps.usage = () => null;
+    assert.match((await tick()).text, /usage is unknown/);
+    m.deps.usage = usageOf(80, 0);
+    assert.match((await tick()).text, /5-hour usage/);
+    m.deps.usage = usageOf(0, 0);
+    m.running.add('q-party-games-98').add('q-party-games-99');
+    assert.match((await tick()).text, /worker slots are taken/);
+    assert.strictEqual(m.pings.length, 2);
+    assert.strictEqual(sent.length, 3);
+  });
+
+  // A bad release list or unreadable umbrella leaves that repo alone while the other repo starts.
+  await withDir(async dir => {
+    const world = makeWorld(w => {
+      addIssue(w, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+      addIssue(w, 'party-games', makeIssue(11), { listInRelease: 10 });
+    });
+    const now = () => new Date(2026, 11, 2, 12).getTime();
+    const m = makeDeps(world, dir, { auto: true, now, summarize: w.summarize, tidy: w.tidy });
+    const run = m.deps.login();
+    const skippedWorker = { name: 'q-valorantapp-102', started: T1, approved: T1, tries: 1 };
+    const mergedWorker = { name: 'q-valorantapp-103', started: T1, approved: T1, finished: true };
+    const workers = { 'ValorantApp#102': skippedWorker, 'ValorantApp#103': mergedWorker };
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ on: true, workers }));
+    m.running.add(skippedWorker.name);
+    m.deps.login = () => (...args) => {
+      if (args[1]?.includes('/issues/102/comments')) {
+        world.calls.push(args);
+        return JSON.stringify([[{ user: { login: OWNER }, body: '<!-- queue-done: ready -->', created_at: T2, updated_at: T2 }]]);
+      }
+      return run(...args);
+    };
+    const roadmap = world.repos.ValorantApp.issues[179];
+    roadmap.body = '## Releases\n1. missing hash\n';
+    const tick = () => w.start(undefined, m.deps);
+    const result = await tick();
+    assert.strictEqual(result.ok, true, result.text);
+    assert.deepStrictEqual(m.launched.map(l => l.key), ['party-games#11']);
+    assert.deepStrictEqual(world.labelsAdded, ['party-games#11']);
+    assert.deepStrictEqual(m.killed, []);
+    assert.deepStrictEqual(readState(dir).workers['ValorantApp#102'], skippedWorker);
+    assert.deepStrictEqual(readState(dir).workers['ValorantApp#103'], mergedWorker);
+    assert.ok(!world.calls.some(args => args.join(' ').includes('/issues/102/comments') || args.join(' ').includes('issue(number: 103)')));
+    assert.match(m.pings.find(text => text.includes('morning summary')), /skipped ValorantApp[\s\S]*new approvals: party-games#11/);
+    assert.match(m.pings.find(text => text.startsWith('queue:')), /skipped ValorantApp.*cannot read the list line/);
+    await tick();
+    assert.strictEqual(m.pings.length, 2, 'one summary and one refusal message');
+
+    roadmap.body = '## Releases\n1. #100\n';
+    const umbrella = world.repos.ValorantApp.issues[100];
+    delete world.repos.ValorantApp.issues[100];
+    await tick();
+    assert.match(m.pings.at(-1), /skipped ValorantApp.*cannot read ValorantApp#100/);
+
+    world.repos.ValorantApp.issues[100] = { ...umbrella, lastEditedAt: T2, editor: { login: 'someone-else' } };
+    await tick();
+    assert.match(m.pings.at(-1), /skipped ValorantApp.*was not written by Haiethan1/);
+
+    m.deps.signedIn = () => false;
+    const before = m.pings.length;
+    await tick();
+    await tick();
+    assert.strictEqual(m.pings.length, before + 1);
+    assert.match(m.pings.at(-1), /signed out[\s\S]*skipped ValorantApp/);
+    assert.deepStrictEqual(world.labelsAdded, ['party-games#11']);
+    assert.deepStrictEqual(m.killed, []);
+  });
+
   // A worker that vanishes gets one more try, then the issue is held. Three held in a row pause the queue.
   await withDir(async dir => {
     const world = makeWorld(x => { for (const n of [101, 102, 103]) addIssue(x, 'ValorantApp', makeIssue(n), { listInRelease: 100 }); });

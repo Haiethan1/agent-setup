@@ -419,7 +419,7 @@ function readJson(file, defaults) {
 const readState = dir => readJson(path.join(dir, 'state.json'), { held: {}, taken: [], handoff: {}, lastRepo: '', workers: {}, paused: false, streak: [], outbox: [] });
 const readSettings = dir => readJson(path.join(dir, 'settings.json'), { max_workers: 2, permissions: {} });
 
-// The numbers of the list under "## <heading>". A list line that cannot be read stops everything, not just that line.
+// The numbers of the list under "## <heading>". An unreadable line invalidates the whole list.
 // Anything that looks like a list or table line counts, so a mistyped one cannot drop out and activate a later release.
 function listed(body, heading, where) {
   const lines = body.split(/\r?\n/);
@@ -465,8 +465,8 @@ function trusted(issue, where) {
   return issue;
 }
 
-// One repo's active release (the first open one) and every issue that could run or is listed in it.
-function readRepo(run, name, state) {
+// One repo's active release (the first open one).
+function readRelease(run, name) {
   const main = `${name}#${REPOS[name].roadmap}`;
   const [roadmap] = issues(run, name, [REPOS[name].roadmap], ROADMAP);
   const releases = issues(run, name, listed(trusted(roadmap, main).body, 'Releases', main), ROADMAP);
@@ -474,8 +474,12 @@ function readRepo(run, name, state) {
   // The repos have others with write access, and a release they close must not start the next one.
   for (const r of releases.slice(0, open ? releases.indexOf(open) : releases.length))
     if (r.closed?.nodes[0]?.actor?.login !== OWNER) refuse(`${name}#${r.number} was not closed by ${OWNER}`);
-  const release = open && { number: open.number, title: open.title,
-    list: listed(trusted(open, `${name}#${open.number}`).body, 'Up next', `${name}#${open.number}`) };
+  return open ? { number: open.number, title: open.title,
+    list: listed(trusted(open, `${name}#${open.number}`).body, 'Up next', `${name}#${open.number}`) } : null;
+}
+
+// Every issue that could run or is listed in the active release.
+function readRepo(run, name, state, release = readRelease(run, name)) {
   const ready = query(run, name, 'issues(first:100,states:OPEN,labels:["agent:ready"]){totalCount nodes{number}}').issues;
   if (ready.totalCount > ready.nodes.length) refuse(`${name} has more than 100 issues labelled agent:ready`);
   const handed = Object.keys(state.handoff).filter(k => k.startsWith(`${name}#`)).map(k => Number(k.split('#')[1]));
@@ -620,8 +624,8 @@ function writeComment(run, name, number, body) {
 }
 
 // A handed-off issue runs again although it is labelled as being developed. Sets that up, and returns the keys.
-function resume(state) {
-  const keys = Object.keys(state.workers).filter(k => state.workers[k].handedOff && !state.workers[k].stopped && !state.workers[k].parked
+function resume(state, readable = () => true) {
+  const keys = Object.keys(state.workers).filter(k => readable(k) && state.workers[k].handedOff && !state.workers[k].stopped && !state.workers[k].parked
     && !state.workers[k].failed && !state.taken.includes(k));
   for (const k of keys) state.handoff[k] = state.workers[k].approved;
   return keys;
@@ -653,7 +657,7 @@ async function status({ comment = false } = {}, deps = {}) {
   }
 }
 
-module.exports = { approvedIssue, ownUnedited, developFailures, ownerLabelled, OWNER, OWNER_LABELS, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRepo, status, plan, resume, geminiQuota, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
+module.exports = { approvedIssue, ownUnedited, developFailures, ownerLabelled, OWNER, OWNER_LABELS, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRelease, readRepo, status, plan, resume, geminiQuota, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
 
 // The worker commands, or null if this is not one.
 function workers(command, args) {
