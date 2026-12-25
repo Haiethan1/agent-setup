@@ -86,6 +86,27 @@ async function main() {
   state({ workers });
   assert.deepStrictEqual(await once(), ['party-games#101']); // and tried again once resumed
 
+  // A reviewer with no verdict, or GitHub failing, is tried again after an hour. Neither forgets an unknown result.
+  let clock = 0;
+  const later = async (hours, over = {}) => {
+    merged.length = 0;
+    clock += hours * 60 * 60 * 1000 + 1;
+    await automerge({ dir, login, log: () => {}, now: () => clock, send: async () => [],
+      merge: async spec => { merged.push(spec); return result(spec); }, ...over });
+    return [...merged];
+  };
+  issues[1].prs[0].headRefOid = 'third';
+  result = () => ({ result: 'refused', reason: 'no Gemini review of head third: Gemini is down' });
+  assert.deepStrictEqual(await later(1), ['party-games#101']);
+  assert.deepStrictEqual(await later(0), []);
+  assert.deepStrictEqual(await later(1), ['party-games#101']);
+  result = () => ({ result: 'unknown', reason: 'no answer to the merge' });
+  assert.deepStrictEqual(await later(1), ['party-games#101']);
+  const down = () => () => { throw new Error('GitHub is down'); };
+  issues[1].prs[0].updatedAt = '9';
+  assert.deepStrictEqual(await later(1, { login: down }), []);
+  assert.deepStrictEqual(await later(1), []);
+
   result = () => ({ result: 'merged', reason: 'at new' });
   issues[1].prs[0].headRefOid = 'new';
   assert.deepStrictEqual(await once(), ['party-games#101']);

@@ -5,7 +5,9 @@ const q = require('./queue');
 const notify = require('./notify');
 
 const PORT = 47613; // one automerge at a time
-const RETRY_MS = 60 * 60 * 1000; // after "could not check"
+const RETRY_MS = 60 * 60 * 1000; // after a passing failure
+// Nothing about the PR has to change for these to pass: GitHub could not be read, or a reviewer gave no verdict.
+const PASSING = /^(could not check:|no \w+ review of head )/;
 
 const DEPS = {
   dir: q.STATE_DIR, login: q.DEPS.login, merge: q.merge, log: q.writeLog, now: Date.now,
@@ -77,7 +79,7 @@ async function automerge(deps = {}) {
         if (reason === 'another queue merge holds this repo' || (result === 'refused' && !stillWanted())) continue;
         const text = `${spec}: ${result === 'merged' ? 'merged' : `${result}: ${reason}`}`;
         if (text !== last?.text) { tell(text); lines.push(text); }
-        if (String(reason).startsWith('could not check:')) saved.seen[key] = { until: now() + RETRY_MS, text };
+        if (result === 'refused' && PASSING.test(reason)) saved.seen[key] = { ...last, until: now() + RETRY_MS, text };
         else {
           // The reviews merge() posts move updatedAt, so read that again. Only that: develop may have moved meanwhile.
           let after = null;
@@ -87,10 +89,8 @@ async function automerge(deps = {}) {
         save();
       } catch (e) {
         const text = `could not try ${key}: ${q.firstLine(e)}`;
-        if (text === last?.text) continue;
-        note('error', text);
-        tell(text);
-        saved.seen[key] = { until: now() + RETRY_MS, text };
+        if (text !== last?.error) { note('error', text); tell(text); }
+        saved.seen[key] = { ...last, until: now() + RETRY_MS, error: text }; // what was already tried still counts
         save();
       }
     }
