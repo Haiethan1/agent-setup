@@ -12,4 +12,3 @@ node ~/.claude/skills/limits/scripts/limits.js
 ```
 
 Claude's figures are the last ones a session on this machine saved, so say so if the script marks them as old.
-After a usage reset, Claude can show the figure from before it until that window's reset time.
