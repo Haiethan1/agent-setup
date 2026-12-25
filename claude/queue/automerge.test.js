@@ -36,7 +36,7 @@ async function main() {
     worker(2, {}, { prs: [pr(2, { author: { login: 'stranger' } })] }),
     worker(3, {}, { prs: [pr(3, { isCrossRepository: true })] }),
     worker(4, {}, { prs: [pr(4, { baseRefName: 'main' })] }),
-    worker(5, {}, { prs: [pr(5, { headRefName: 'someone-else' })] }),
+    worker(5, {}, { prs: [pr(5, { headRefName: 'fix-5-manual' })] }),
     worker(6, { finished: false }),
     worker(7, { reportedBlocked: true }),
     worker(8, {}, { blockers: [{ state: 'OPEN' }] }),

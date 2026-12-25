@@ -5,6 +5,7 @@ const q = require('./queue');
 const notify = require('./notify');
 
 const PORT = 47613; // one automerge at a time
+const PREFIX = { ValorantApp: 'VAL', 'party-games': 'PG' }; // how workers name their branches
 const RETRY_MS = 60 * 60 * 1000; // after a passing failure
 // Nothing about the PR has to change for these to pass: GitHub could not be read, or a reviewer gave no verdict.
 const PASSING = /^(could not check:|no \w+ review of head )/;
@@ -26,7 +27,7 @@ function workerPr(run, repo, number) {
   const open = issue.closedByPullRequestsReferences.nodes.filter(p => p.state === 'OPEN' && p.repository.nameWithOwner === `${q.OWNER}/${repo}`);
   const [pr] = open;
   return open.length === 1 && pr.author?.login === q.OWNER && !pr.isCrossRepository && !pr.isDraft && pr.baseRefName === 'develop'
-    && new RegExp(`^[A-Za-z]+-${number}(-|$)`).test(pr.headRefName) ? pr : null;
+    && new RegExp(`^${PREFIX[repo]}-${number}(-|$)`).test(pr.headRefName) ? pr : null;
 }
 
 const checksOf = pr => pr.commits.nodes[0]?.commit.statusCheckRollup?.state;
