@@ -44,7 +44,7 @@ If an issue's title or body changes after `agent:ready` was added, it is held un
 - The roadmap must contain a `## Releases` heading with lines like `1. #123`. Every list-like line must be readable.
 - The first open issue listed is the active release; any earlier closed ones must have been closed by `Haiethan1`.
 - The active release must contain a `## Up next` heading with `1. #123` lines.
-- If the roadmap umbrella or its release data cannot be read or verified, `queue start` and the timer skip that repo and continue with the others. The skipped repo keeps its labels, workers and worktrees.
+- If the roadmap, active release or its issues cannot be read or verified, `queue start` and the timer skip that repo when choosing work and continue with the others. Existing workers still get their usual checks.
 
 ### Protected and high-impact path files
 Both files are read from `develop`, never from the PR, and both must exist and list at least one glob:
@@ -83,7 +83,7 @@ develop is broken when a workflow's newest push run on it failed, timed out or w
 
 ## Morning summary
 
-While the timer is on, its first run after 7:00 sends the last day's numbers, new approvals, issues waiting for you, held, in review or blocked, and any repos skipped because their release data could not be read. If it does not arrive, check the Mac.
+While the timer is on, its first run after 7:00 sends the last day's numbers, new approvals, issues waiting for you, held, in review or blocked, and any repos skipped because their queue data could not be read. A summary with skipped repos keeps the prior approval cutoff for the next summary. If it does not arrive, check the Mac.
 
 ## Damaged state
 
@@ -144,7 +144,7 @@ The timer does nothing until you type `queue start` (with no issue), which arms 
 - **Network:** while GitHub can't be reached nothing starts. Once it answers three times 10 seconds apart, the queue carries on. A worker idle for two checks gets one message telling it to check what finished before repeating a push or PR; you hear about it if it stays idle for 30 minutes, or is waiting on a question.
 - **2 hours:** an issue's working time counts only while the timer sees its worker. At 2 hours the worker is asked to hand off, and the issue is held once it does. It is never killed for this.
 - **Sign-in:** if Claude is signed out, or GitHub refuses the worker token, nothing starts and you get one message.
-- **Refusals:** the timer sends a message when an unexpected reason for refusing to start changes. The same message lists any skipped repos. Usage limits, missing usage readings, no eligible work and full slots are quiet. Failed phone sends are retried on the next run.
+- **Refusals:** the timer sends a message when an unexpected refusal or the set of skipped repos changes. Changing error details for the same skipped repos, failed start, token problem or unexpected error is quiet. Network outages, usage limits, missing usage readings, no eligible work and full slots are quiet. Failed phone sends are retried on the next run.
 - **Restarts:** workers lost to a Mac restart or an outage are replaced without using up their two tries.
 - **Pause:** `queue pause` stops new workers; the timer keeps watching the running ones.
 

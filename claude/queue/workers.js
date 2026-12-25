@@ -391,15 +391,14 @@ const FINISHED = '<!-- queue-done -->', HANDED_OFF = '<!-- queue-handoff -->';
 const MARKERS = [READY, BLOCKED, FINISHED, HANDED_OFF];
 
 // Closes finished workers so they free their slots. The record stays, so the issue is not restarted on its own.
-function closeFinished(run, state, running, { busy, claudes, boot, kill, log, note }, save, { tell, unread, skippedRepos }) {
+function closeFinished(run, state, running, { busy, claudes, boot, kill, log, note }, save, { tell, unread }) {
   const lines = [];
   // After a restart Herdr brings a worker's tab back as a plain shell, which says nothing about being busy.
   const working = w => busy().has(w.name) && !(Date.parse(w.started) < boot() && !claudes().has(w.name));
   for (const [key, w] of Object.entries(state.workers)) {
-    const [repo, number] = key.split('#');
-    if (skippedRepos.has(repo)) continue;
     if (w.finished || w.handedOff || working(w)) continue;
     if ((w.stopped || w.failed) && !running.has(w.name)) continue; // nothing to close, and it may be the owner's by now
+    const [repo, number] = key.split('#');
     let how, reported;
     try {
       const said = q.pages(run, `repos/${q.OWNER}/${repo}/issues/${number}/comments?since=${w.started}&per_page=100`).flat()
@@ -434,13 +433,13 @@ const BUILD_DIRS = /(^|\/)(bin|obj|node_modules|dist|coverage|__pycache__|\.vite
 const GIT_OPS = ['rebase-merge', 'rebase-apply', 'sequencer', 'MERGE_HEAD', 'MERGE_AUTOSTASH', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG'];
 
 // Removes busy labels and the queue's own worktree once a PR merges and its issue closes.
-function tidy(run, state, running, { repos = reposDir(), env = workerEnv, log }, save, tell, skippedRepos = new Map()) {
+function tidy(run, state, running, { repos = reposDir(), env = workerEnv, log }, save, tell) {
   const lines = [];
   const emit = line => { lines.push(line); log({ command: 'workers', result: line }); };
   for (const [key, w] of Object.entries(state.workers)) {
     if (w.cleaned || running.has(w.name) || state.taken.includes(key)) continue;
     const [repo, number] = key.split('#');
-    if (!Object.hasOwn(q.REPOS, repo) || skippedRepos.has(repo)) continue;
+    if (!Object.hasOwn(q.REPOS, repo)) continue;
     try {
       const issue = q.api(run, 'graphql', '-f', `query=query { repository(owner: "${q.OWNER}", name: "${repo}") { issue(number: ${number}) {
         state stateReason labels(first: 50) { nodes { name } }
@@ -521,12 +520,11 @@ function tidy(run, state, running, { repos = reposDir(), env = workerEnv, log },
 }
 
 // What the timer does for running workers: count their working time, and speak to the quiet ones.
-function watch({ status, claudes, kill, say, boot, now, dir, usage, note }, state, running, save, tell, skippedRepos) {
+function watch({ status, claudes, kill, say, boot, now, dir, usage, note }, state, running, save, tell) {
   const agents = status();
   // At a usage limit a worker stops mid-task: that is not idling, and a message would be wasted.
   const limited = Object.values(usage() ?? {}).some(x => x?.used >= 99);
   for (const [key, w] of Object.entries(state.workers)) {
-    if (skippedRepos.has(key.split('#')[0])) continue;
     if (w.finished || w.handedOff || w.stopped) continue;
     if (!running.has(w.name)) { delete w.seen; continue; }
     // After a restart Herdr brings a worker's tab back as a plain shell.
@@ -577,9 +575,11 @@ function watch({ status, claudes, kill, say, boot, now, dir, usage, note }, stat
 }
 
 // GitHub did not answer the timer. Returns what to report.
-function away(e, { now }, state, running, save) {
+function away(e, { now }, state, running, save, tick) {
   if (e instanceof q.Refused || /\b401\b|Bad credentials/i.test(`${e.message} ${e.stderr || ''}`)) {
-    return [`the worker token is missing or refused: nothing starts until it works (${q.firstLine(e)})`];
+    tick.key = 'worker token';
+    tick.reason = `the worker token is missing or refused: nothing starts until it works (${q.firstLine(e)})`;
+    return [tick.reason];
   }
   state.offline ||= new Date(now()).toISOString();
   for (const w of Object.values(state.workers)) {
@@ -718,7 +718,10 @@ async function locked(deps, work, tick) {
     return { ok: true, text: lines.join('\n') };
   } catch (e) {
     const reason = e instanceof q.Refused ? e.message : q.firstLine(e);
-    if (tick && !tick.quiet) tick.reason = reason;
+    if (tick && !tick.quiet) {
+      tick.key = e instanceof q.Refused ? ['refusal', reason] : 'error';
+      tick.reason = reason;
+    }
     report({ result: 'refused', reason }, reason);
     return { ok: false, text: reason };
   } finally {
@@ -727,8 +730,9 @@ async function locked(deps, work, tick) {
       const saved = q.readState(d.dir);
       if (tick) {
         const text = [tick.reason, ...skippedLines(tick.skippedRepos)].filter(Boolean).join('\n');
-        if (text !== (saved.tickRefusal || '')) {
-          saved.tickRefusal = text;
+        const key = text ? JSON.stringify([tick.key, [...tick.skippedRepos.keys()].sort()]) : '';
+        if (key !== (saved.tickRefusal || '')) {
+          saved.tickRefusal = key;
           if (text) tell(`queue: ${text}`.slice(0, 1900), saved);
           else save(saved);
         }
@@ -750,16 +754,25 @@ function releasesFor(run, skippedRepos) {
 
 const skippedLines = skippedRepos => [...skippedRepos].map(([name, why]) => `skipped ${name}: ${why}`);
 
+function reposFor(run, state, releases, skippedRepos) {
+  const repos = [];
+  for (const [name, release] of releases) {
+    try { repos.push(q.readRepo(run, name, state, release)); }
+    catch (e) { skippedRepos.set(name, q.firstLine(e)); }
+  }
+  return repos;
+}
+
 // Once a day: what happened, what is stuck, and every new approval. Only repo, issue number and status.
-function summarize({ now, dir }, run, state, save, tell, releases, skippedRepos = new Map()) {
+function summarize({ now, dir }, run, state, save, tell, repos, skippedRepos = new Map()) {
   const at = now(), today = new Date(at).toDateString();
   if (state.summary === today || new Date(at).getHours() < MORNING) return;
-  const repos = [...(releases ?? releasesFor(run, skippedRepos))].map(([name, release]) => q.readRepo(run, name, state, release));
-  const since = Date.parse(state.summaryAt) || at - 24 * HOUR;
+  repos ??= reposFor(run, state, releasesFor(run, skippedRepos), skippedRepos);
+  const since = Date.parse(state.summaryAt) || state.summarySince || at - 24 * HOUR;
   const approved = repos.flatMap(r => r.issues.filter(i => Date.parse(q.ownerLabelled(i, 'agent:ready')) > since).map(i => `${r.name}#${i.number}`));
   const { skipped } = q.plan(repos, state);
   const lines = [`queue, morning summary${state.paused ? ' (paused)' : ''}`, report.stats(dir, { days: 1, now: at }).at(-1).replace('total', 'last day'),
-    ...[...skippedRepos.keys()].map(name => `skipped ${name}: release data unreadable`),
+    ...[...skippedRepos.keys()].map(name => `skipped ${name}: queue data unreadable`),
     `new approvals: ${approved.join(', ') || 'none'}`];
   for (const status of ['Waiting for you', 'Held', 'Reviewing', 'Blocked']) {
     const keys = skipped.filter(i => i.status === status).map(i => i.key);
@@ -767,7 +780,10 @@ function summarize({ now, dir }, run, state, save, tell, releases, skippedRepos 
   }
   report.prune(dir, { now: at });
   state.summary = today;
-  state.summaryAt = new Date(at).toISOString();
+  if (!skippedRepos.size) {
+    state.summaryAt = new Date(at).toISOString();
+    delete state.summarySince;
+  } else if (!Date.parse(state.summaryAt)) state.summarySince = since;
   tell(lines.join('\n').slice(0, 1900)); // Discord takes 2000
 }
 
@@ -868,9 +884,9 @@ const undo = (spec, deps) => locked(deps, async (d, state, save) => {
 });
 
 // The repos whose develop is broken. A test that failed at random gets one more run before you hear of it.
-function brokenDevelop(run, state, save, tell, releases) {
+function brokenDevelop(run, state, save, tell, repos) {
   const broken = new Set();
-  for (const name of releases.keys()) {
+  for (const { name } of repos) {
     const repo = `${q.OWNER}/${name}`;
     const failed = q.developFailures(run, repo);
     let real = false;
@@ -910,9 +926,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     if (auto && state.offline) for (let i = 0; i < 2; i++) { await d.wait(10000); connect(); }
   } catch (e) {
     if (!auto) throw e;
-    const lines = away(e, d, state, running, save);
-    tick.reason = lines[0];
-    return lines;
+    return away(e, d, state, running, save, tick);
   }
   delete state.offline;
   if (state.notice === 'github') { delete state.notice; save(); }
@@ -928,17 +942,30 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     save();
   }
   const unread = new Set();
-  const closed = [...skippedLines(skippedRepos), ...closeFinished(run, state, running, d, save, { tell, unread, skippedRepos })];
-  if (!auto || state.on) closed.push(...d.tidy(run, state, running, d, save, tell, skippedRepos));
-  if (auto) watch(d, state, running, save, tell, skippedRepos);
+  const closed = closeFinished(run, state, running, d, save, { tell, unread });
+  if (!auto || state.on) closed.push(...d.tidy(run, state, running, d, save, tell));
+  if (auto) watch(d, state, running, save, tell);
+  if (auto && !state.on) return [...skippedLines(skippedRepos), ...closed];
+
+  // Include potential replacement issues in the read without changing the saved handoffs.
+  const readable = key => !skippedRepos.has(key.split('#')[0]);
+  const handoff = { ...state.handoff };
+  if (only && state.workers[only]) handoff[only] = state.workers[only].approved;
+  const handed = state.paused ? [] : q.resume({ ...state, handoff }, readable);
+  const deadCandidates = state.paused || only ? [] : Object.entries(state.workers).filter(([k, w]) => w.tries
+    && !w.finished && !w.handedOff && !w.stopped && !w.failed && !w.parked && !w.overtime
+    && readable(k) && !running.has(w.name) && !unread.has(k) && !state.taken.includes(k)).map(([k]) => k);
+  for (const k of deadCandidates) handoff[k] = state.workers[k].approved;
+  const repos = reposFor(run, { ...state, handoff }, releases, skippedRepos);
+  closed.unshift(...skippedLines(skippedRepos));
   // Not worth failing the run over: a missed one is tried again in 5 minutes.
-  if (auto && state.on) try { d.summarize(d, run, state, save, tell, releases, skippedRepos); } catch (e) { closed.push(`no morning summary yet: ${q.firstLine(e)}`); }
+  if (auto) try { d.summarize(d, run, state, save, tell, repos, skippedRepos); } catch (e) { closed.push(`no morning summary yet: ${q.firstLine(e)}`); }
   // Also while paused or out of usage: running workers still merge.
-  const broken = !auto || state.on ? brokenDevelop(run, state, save, tell, releases) : new Set();
-  if (auto && (!state.on || state.paused)) return closed; // the running ones are still watched
+  const broken = brokenDevelop(run, state, save, tell, repos);
+  if (auto && state.paused) return closed;
   if (!d.signedIn()) {
     const reason = 'Claude is signed out: nothing starts until you run /login';
-    if (tick) tick.reason = reason;
+    if (tick) { tick.key = 'signed out'; tick.reason = reason; }
     else if (state.notice !== 'claude') { state.notice = 'claude'; tell('queue: Claude is signed out, so nothing starts'); }
     return [...closed, reason];
   }
@@ -961,12 +988,9 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     state.taken = state.taken.filter(k => k !== only);
     if (retry) delete state.held[only];
     if (state.workers[only]) {
-      state.handoff[only] = state.workers[only].approved; // continue it despite its status label
       for (const k of ['failed', 'parked', 'worked', 'overtime']) delete state.workers[only][k]; // a fresh 2 hours
     }
   }
-  const readable = key => !skippedRepos.has(key.split('#')[0]);
-  const handed = q.resume(state, readable);
   // Over its 2 hours and gone without handing off: held, not restarted.
   for (const [key, w] of Object.entries(state.workers)) {
     if (only || !readable(key) || !w.overtime || w.finished || w.handedOff || w.stopped || w.failed || running.has(w.name) || unread.has(key)) continue;
@@ -975,13 +999,9 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     closed.push(`${key} is held: it ran over 2 hours. "queue retry ${key}" gives it 2 more.`);
     save();
   }
-  // Gone with no last comment, and nobody stopped it: it crashed or never started. Only records that count tries.
-  const dead = Object.entries(state.workers).filter(([k, w]) => !only && w.tries && !w.finished && !w.handedOff && !w.stopped && !w.failed && !w.parked
-    && readable(k) && !running.has(w.name) && !unread.has(k) && !state.taken.includes(k)).map(([k]) => k);
-  for (const k of dead) state.handoff[k] = state.workers[k].approved;
-  const repos = [...releases].map(([name, release]) => q.readRepo(run, name, state, release));
-  const { next, skipped } = q.plan(repos, state);
-  for (const k of only ? [only, ...handed] : [...handed, ...dead]) delete state.handoff[k]; // spent: kept, it would list a running issue as ready
+  const { next, skipped } = q.plan(repos, { ...state, handoff });
+  const dead = deadCandidates.filter(readable);
+  for (const k of (only ? [only, ...handed] : [...handed, ...dead]).filter(readable)) delete state.handoff[k]; // spent: kept, it would list a running issue as ready
   if (only && !next.some(i => i.key === only)) q.refuse(`${only} would not run: ${skipped.find(i => i.key === only)?.why || 'it is not in the queue'}`);
   const slots = [...running].filter(n => n.startsWith('q-'));
   const lines = [...closed], tried = new Set();
@@ -1046,7 +1066,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
       // Stop here: whatever failed (Herdr, GitHub, git) would fail for the next issue too and mark it as started.
       const reason = `${key} did not start: ${q.firstLine(e)}`;
       lines.push(`${reason}. The next "queue start" tries once more, or name it now: "queue start ${key}".`);
-      if (tick) tick.reason = reason;
+      if (tick) { tick.key = ['did not start', key]; tick.reason = reason; }
       break;
     }
     slots.push(name);
