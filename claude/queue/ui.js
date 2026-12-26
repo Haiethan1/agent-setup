@@ -155,7 +155,7 @@ function background(read, broken) {
     if (fresh && busy) again = true; // a command may have changed what the running read has already passed
     if (!busy && (fresh || !rows || Date.now() - at > (failed ? 2 : 5) * 60000)) {
       busy = true;
-      Promise.resolve().then(read).then(value => { failed = value.some(r => Object.hasOwn(r, 'error')); rows = value; })
+      Promise.resolve().then(read).then(value => { failed = value.some(r => Object.hasOwn(r, 'error') || r.partial); rows = value; })
         .catch(e => { failed = true; rows = broken(q.firstLine(e) || 'reading failed'); })
         .finally(() => { at = Date.now(); busy = false; if (again) { again = false; get(true); } });
     }

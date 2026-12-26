@@ -53,7 +53,9 @@ for (const mode of ['failure', 'mismatch']) {
   assert.strictEqual(good.lastRelease, null);
   assert.strictEqual(good.items[0].column, 'merged');
   assert.strictEqual(good.items[0].reason, 'release state unknown');
+  assert.strictEqual(good.partial, true); // read again sooner
 }
+assert.strictEqual(boardFixture('complete')[1].partial, false);
 assert.strictEqual(boardFixture('complete')[1].items[0].column, 'released');
 assert.strictEqual(boardFixture('mismatch')[1].ahead, 2);
 assert.strictEqual(boardFixture('foreign')[1].items[0].reason, 'release state unknown');
@@ -74,15 +76,22 @@ assert.strictEqual(boardFixture('foreign')[1].items[0].reason, 'release state un
     issue(6, [], { subIssues: { totalCount: 2 } }),
     issue(7, ['agent:developing'], withPr(102)), // stopped by hand: the label stays
     issue(8, ['agent:reviewing'], withPr(103, 'ValorantApp')), // another repo's PR of that number
+    issue(9, ['agent:ready']), // stopped, then approved again: the timer still skips it
+    issue(10, ['agent:ready']), // finished, then approved again: the same
+    issue(11, ['agent:developing'], withPr(101)), // asked to hand off and parked
+    issue(12, ['agent:reviewing'], withPr(103, 'ValorantApp')), // stopped, with a PR
   ];
   const prs = [101, 102, 103].map(number => ({ number, body: '## Needs the owner\n   \nlook at it' }));
   const q = { ...real, REPOS: { 'party-games': {} }, readRepo: () => ({ name: 'party-games', release: { list: issues.map(i => i.number) }, issues }), pages: () => [prs],
     api: () => ({ data: { repository: { i5: { closedByPullRequestsReferences: { pageInfo: { hasNextPage: false }, nodes: [] } } } } }) };
-  const state = { held: {}, taken: [], handoff: {}, workers: { 'party-games#1': { handedOff: true, approved: at }, 'party-games#2': { approved: at }, 'party-games#3': { finished: true }, 'party-games#7': { stopped: true, approved: at }, 'party-games#8': { finished: true } } };
+  const state = { held: {}, taken: [], handoff: {}, workers: { 'party-games#1': { handedOff: true, approved: at }, 'party-games#2': { approved: at }, 'party-games#3': { finished: true }, 'party-games#7': { stopped: true, approved: at }, 'party-games#8': { finished: true },
+    'party-games#9': { stopped: true }, 'party-games#10': { finished: true }, 'party-games#11': { handedOff: true, parked: true, approved: at }, 'party-games#12': { stopped: true } } };
   const login = () => (...args) => args[0] === 'pr' ? '[{"mergedAt":"2026-01-02"},{"mergedAt":"2026-01-03"}]' : '[{"ahead_by":0,"commits":[]}]';
   const [board] = readBoard(state, { q, login, waiting: { ...require('./waiting'), whyFacts: () => [] } });
   assert.ok(!board.error, board.error);
-  assert.deepStrictEqual(Object.fromEntries(board.items.map(i => [i.key.split('#')[1], i.column])), { 1: 'queued', 2: 'working', 3: 'waiting on the owner', 4: 'queued', 7: 'waiting on the owner', 8: 'working' });
+  assert.deepStrictEqual(Object.fromEntries(board.items.map(i => [i.key.split('#')[1], i.column])), { 1: 'queued', 2: 'working', 3: 'waiting on the owner', 4: 'queued', 7: 'waiting on the owner', 8: 'working',
+    9: 'waiting on the owner', 10: 'waiting on the owner', 11: 'waiting on the owner', 12: 'waiting on the owner' });
+  for (const n of [9, 10, 11, 12]) assert.match(board.items.find(i => i.key.endsWith(`#${n}`)).reason, /queue start party-games#/);
   assert.match(board.items.find(i => i.key.endsWith('#7')).reason, /^stopped: /);
   assert.match(board.items.find(i => i.key.endsWith('#3')).reason, /; look at it$/);
   assert.strictEqual(board.lastRelease, '2026-01-03');

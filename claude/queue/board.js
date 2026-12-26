@@ -16,6 +16,12 @@ function releaseState(prs, compare) {
   return merged.some(pr => compare.has(pr.mergeCommit.oid)) ? { merged: true } : { released: true };
 }
 
+// The timer never starts these again by itself.
+function halted(worker, status) {
+  if (!worker || !['Developing', 'Ready', 'Reviewing'].includes(status)) return false;
+  return worker.finished ? status === 'Ready' : Boolean(worker.stopped || (worker.handedOff && worker.parked));
+}
+
 function readBoard(state, { q = require('./queue'), waiting = require('./waiting'), login = q.DEPS.login } = {}) {
   let run;
   return Object.entries(q.REPOS).map(([name, config]) => {
@@ -54,8 +60,8 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
           facts = releaseState(closing[`i${issue.number}`].closedByPullRequestsReferences.nodes
             .map(p => p.repository?.nameWithOwner === `${q.OWNER}/${name}` ? p : { ...p, baseRefName: null }), commits);
           reason = facts.reason || '';
-        } else if (issue.status === 'Developing' && (state.workers?.[issue.key]?.stopped || (state.workers?.[issue.key]?.handedOff && state.workers[issue.key].parked))) {
-          facts.waiting = true; // the label stays, but nothing runs until the owner starts it again
+        } else if (halted(state.workers?.[issue.key], issue.status)) {
+          facts.waiting = true; // whatever its labels say, nothing runs until the owner starts it again
           reason = `stopped: "queue start ${issue.key}" continues it`;
         } else if (['Developing', 'Ready'].includes(issue.status)) { // a worker has it, or will get it back: its PR is not the owner's yet
           facts.working = issue.status === 'Developing';
@@ -68,7 +74,7 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
         }
         return { key: issue.key, title: issue.title, column: column(issue, facts), reason };
       });
-      return { name, release: repo.release, ahead, lastRelease, items };
+      return { name, partial: !commits, release: repo.release, ahead, lastRelease, items };
     } catch (e) { return { name, error: q.firstLine(e) || 'reading failed' }; }
   });
 }
