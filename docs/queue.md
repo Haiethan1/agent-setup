@@ -144,7 +144,8 @@ The timer does nothing until you type `queue start` (with no issue), which arms 
 - **Network:** while GitHub can't be reached nothing starts. Once it answers three times 10 seconds apart, the queue carries on. A worker idle for two checks gets one message telling it to check what finished before repeating a push or PR; you hear about it if it stays idle for 30 minutes, or is waiting on a question.
 - **2 hours:** an issue's working time counts only while the timer sees its worker. At 2 hours the worker is asked to hand off, and the issue is held once it does. It is never killed for this.
 - **Sign-in:** if Claude is signed out, or GitHub refuses the worker token, nothing starts and you get one message.
-- **Refusals:** the timer sends a message when an unexpected refusal or the set of skipped repos changes. Changing error details for the same skipped repos, failed start, token problem or unexpected error is quiet. Network outages, usage limits, missing usage readings, no eligible work and full slots are quiet. Failed phone sends are retried on the next run.
+- **Refusals:** the timer sends a message when an unexpected refusal or the set of skipped repos changes. Changing error details for the same skipped repos, failed start, token problem or unexpected error is quiet. Network outages, usage limits, missing usage readings and full slots are quiet. Failed phone sends are retried on the next run.
+- **Idle repos:** when a repo has free slots and nothing can start, the timer sends one notice with the number of active release issues needing approval; another notice can follow after work starts there again.
 - **Restarts:** workers lost to a Mac restart or an outage are replaced without using up their two tries.
 - **Pause:** `queue pause` stops new workers; the timer keeps watching the running ones.
 
