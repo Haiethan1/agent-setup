@@ -43,7 +43,7 @@ function jsonRows(reads = {}) {
     })],
   ];
   return sources.flatMap(([name, read]) => {
-    try { return read(); } catch (e) { return [{ name, error: String(e.stderr || e.message || e).trim().split('\n')[0] || 'reading failed' }]; }
+    try { return read(); } catch (e) { return [{ name, error: [e.stderr, e.message, e].map(x => String(x ?? '').trim().split('\n')[0]).find(Boolean) || 'reading failed' }]; }
   });
 }
 

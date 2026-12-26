@@ -126,7 +126,7 @@ function workerRows(state, { live = () => w.statuses(), login = q.DEPS.login, br
       let pr = null, error = liveError;
       try { pr = prOf(run ||= login(), key); } catch (e) { error = q.firstLine(e); }
       const facts = { live: agents.has(r.name) || Boolean(liveError), status: agents.get(r.name), branch: branch(key), pr };
-      return { key, live: agents.has(r.name), branch: facts.branch, stage: stage(r, facts), pr: pr && { number: pr.number, url: pr.url }, ...(error && { error }) };
+      return { key, branch: facts.branch, stage: stage(r, facts), pr: pr && { number: pr.number, url: pr.url }, ...(error && { error }) };
     });
 }
 
@@ -152,11 +152,11 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
   let readings = null, readAt = 0, pending = false, failed = false, refreshPending = false;
   function usage(fresh) {
     if (fresh && pending) refreshPending = true;
-    if (!pending && (fresh || !readings || failed || Date.now() - readAt > 5 * 60000)) {
+    if (!pending && (fresh || !readings || Date.now() - readAt > (failed ? 2 : 5) * 60000)) {
       pending = true;
       Promise.resolve().then(limits).then(value => {
         readings = value; readAt = Date.now(); failed = value.some(r => Object.hasOwn(r, 'error'));
-      }, e => { readings = [{ name: 'Limits', error: q.firstLine(e) || 'reading failed' }]; failed = true; }).finally(() => {
+      }, e => { readings = [{ name: 'Limits', error: q.firstLine(e) || 'reading failed' }]; readAt = Date.now(); failed = true; }).finally(() => {
         pending = false;
         if (refreshPending) { refreshPending = false; usage(true); }
       });
@@ -191,7 +191,7 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
           count == null && 'Limit state unknown: could not read running workers'].filter(Boolean).join('. ') || null;
         // A browser on this Mac must not keep the token: workers can read its files.
         const local = req.socket.remoteAddress === req.socket.localAddress;
-        return send(res, 200, { local, on: Boolean(state.on), paused: Boolean(state.paused), settings, repos: Object.keys(q.REPOS), workers: list, status: plan, limits: readings, limitGate: gate });
+        return send(res, 200, { local, on: Boolean(state.on), paused: Boolean(state.paused), settings, repos: Object.keys(q.REPOS), workers: list, status: plan, limits: readings, limitsReading: pending, limitGate: gate });
       }
       if (req.method === 'POST' && url === '/api/command') {
         let body = '';
@@ -221,7 +221,7 @@ function oldWorkers(names, dir = q.STATE_DIR, port = w.UI_PORT) {
 module.exports = { token, stage, workerRows, branchOf, server, oldWorkers, problem };
 
 if (!isMainThread && workerData?.rows) parentPort.postMessage(workerRows(workerData.rows));
-if (!isMainThread && workerData?.count) parentPort.postMessage(w.liveNames().size);
+if (!isMainThread && workerData?.count) parentPort.postMessage(w.slotNames(w.liveNames()).length);
 
 if (isMainThread && require.main === module) {
   const args = process.argv.slice(2);
