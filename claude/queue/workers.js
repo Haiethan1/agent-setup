@@ -1038,11 +1038,13 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
   const codexWindows = next.some(({ repo, geminiBest }) => !geminiBest && CODEX.repos.includes(repo)) ? (await codex())?.windows : null;
   const codexReady = codexWindows?.length && codexWindows.every(w => w.remaining >= GEMINI_LOW);
   const soon = low.every(x => x.resets - Date.now() <= HOUR);
+  // Its worker is done with it: only a typed "queue start" runs it again.
+  const spent = key => { const w = state.workers[key]; return Boolean(w && (w.failed || w.stopped || (!w.handedOff && !again.has(key)))); };
   for (const { key, repo, number, approved, high, urgent, geminiBest } of next) {
     const name = workerName(key);
     const before = state.workers[key];
     if (before?.failed) continue;
-    if (only ? key !== only : before && (before.stopped || (!before.handedOff && !again.has(key)))) continue;
+    if (only ? key !== only : spent(key)) continue;
     if (running.has(name)) continue;
     if (!only && !urgent && broken.has(repo)) { lines.push(`${key} waits: ${repo}'s develop is broken`); continue; }
     // What is left of the week goes to the issues that lean least on Claude.
@@ -1089,11 +1091,13 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
   if (auto && slots.length < max && five.used + PER_WORKER * slots.length < FIVE_HOUR_STOP
       && (week.used < WEEKLY_GEMINI_BEST || raised !== WEEKLY_STOP) && !tick?.reason) {
     for (const { name } of repos) {
-      if (broken.has(name) || next.some(i => i.repo === name) || state.idleRepos?.[name]
-          || slots.filter(n => ofRepo(name).test(n)).length >= (q.REPOS[name].cap ?? max)) continue;
+      const busy = slots.filter(n => ofRepo(name).test(n)).length;
+      if (broken.has(name) || next.some(i => i.repo === name && !spent(i.key)) || state.idleRepos?.[name]
+          || busy >= (q.REPOS[name].cap ?? max)) continue;
       let count = '';
       try {
         const n = plan.judged.filter(i => i.repo === name && i.listed && i.status === 'Not approved').length;
+        if (!n && busy) continue; // the rest waits for the running issue, not for the owner
         count = `; ${n} active release issue${n === 1 ? ' needs' : 's need'} approval`;
       } catch { /* the notice still matters if the count cannot be read */ }
       state.idleRepos = { ...state.idleRepos, [name]: true };

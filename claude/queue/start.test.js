@@ -1670,6 +1670,43 @@ async function main() {
     assert.strictEqual(notices().length, 2);
   });
 
+  // An issue whose worker is done with it does not hide that nothing can start.
+  for (const done of [{ finished: true }, { stopped: true }, { failed: true }]) {
+    await withDir(async dir => {
+      const world = makeWorld(x => addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 }));
+      const m = makeDeps(world, dir, { auto: true });
+      const record = { name: w.workerName('ValorantApp#101'), started: new Date().toISOString(), tries: 1, ...done };
+      fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ on: true, workers: { 'ValorantApp#101': record } }));
+      await w.start(undefined, m.deps);
+      assert.strictEqual(m.launched.length, 0);
+      assert.match(m.pings.find(p => p.startsWith('ValorantApp: free worker slots')) || '', /0 active release issues need approval/);
+    });
+  }
+
+  // While a worker runs, a free slot is worth a message only if approving something would fill it.
+  for (const waits of [0, 2]) {
+    await withDir(async dir => {
+      const world = makeWorld(x => {
+        addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+        for (let n = 0; n < waits; n++) addIssue(x, 'ValorantApp', makeIssue(102 + n, { labels: [] }), { listInRelease: 100 });
+      });
+      const m = makeDeps(world, dir, { auto: true });
+      fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ on: true }));
+      await w.start(undefined, m.deps);
+      assert.strictEqual(m.launched.length, 1);
+      await w.start(undefined, m.deps);
+      assert.deepStrictEqual(m.pings.filter(p => p.startsWith('ValorantApp: free')).map(p => /\d+ active.*/.exec(p)[0]), waits ? ['2 active release issues need approval'] : []);
+    });
+  }
+
+  // From 80% of the week only gemini-best and urgent issues start, so idle slots are expected, unless the owner raised the stop.
+  await withDir(async dir => {
+    const m = makeDeps(makeWorld(), dir, { auto: true, usage: usageOf(0, 85) });
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ on: true }));
+    await w.start(undefined, m.deps);
+    assert.ok(!m.pings.some(p => p.includes('free worker slots')));
+  });
+
   // Off, paused and usage-limited queues do not report idle slots.
   for (const [state, usage] of [[{ on: false }, usageOf(0, 0)], [{ on: true, paused: true }, usageOf(0, 0)],
     [{ on: true }, usageOf(80, 0)], [{ on: true }, usageOf(0, 90)], [{ on: true }, () => null]]) {
