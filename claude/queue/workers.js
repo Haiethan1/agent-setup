@@ -1011,7 +1011,8 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     closed.push(`${key} is held: it ran over 2 hours. "queue retry ${key}" gives it 2 more.`);
     save();
   }
-  const { next, skipped } = q.plan(repos, { ...state, handoff });
+  const plan = q.plan(repos, { ...state, handoff });
+  const { next, skipped } = plan;
   const dead = deadCandidates.filter(readable);
   for (const k of (only ? [only, ...handed] : [...handed, ...dead]).filter(readable)) delete state.handoff[k]; // spent: kept, it would list a running issue as ready
   if (only && !next.some(i => i.key === only)) q.refuse(`${only} would not run: ${skipped.find(i => i.key === only)?.why || 'it is not in the queue'}`);
@@ -1082,7 +1083,22 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
       break;
     }
     slots.push(name);
+    if (state.idleRepos?.[repo]) { delete state.idleRepos[repo]; save(); }
     lines.push(`started ${key} in ${name}`);
+  }
+  if (auto && slots.length < max && five.used + PER_WORKER * slots.length < FIVE_HOUR_STOP
+      && (week.used < WEEKLY_GEMINI_BEST || raised !== WEEKLY_STOP) && !tick?.reason) {
+    for (const { name } of repos) {
+      if (broken.has(name) || next.some(i => i.repo === name) || state.idleRepos?.[name]
+          || slots.filter(n => ofRepo(name).test(n)).length >= (q.REPOS[name].cap ?? max)) continue;
+      let count = '';
+      try {
+        const n = plan.judged.filter(i => i.repo === name && i.listed && i.status === 'Not approved').length;
+        count = `; ${n} active release issue${n === 1 ? ' needs' : 's need'} approval`;
+      } catch { /* the notice still matters if the count cannot be read */ }
+      state.idleRepos = { ...state.idleRepos, [name]: true };
+      tell(`${name}: free worker slots, but nothing can start${count}`);
+    }
   }
   for (const key of handed) {
     const why = skipped.find(i => i.key === key)?.why;
