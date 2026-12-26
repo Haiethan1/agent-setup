@@ -146,6 +146,8 @@ async function runCodex(prompt, base, { command = bin('codex') } = {}) {
 }
 
 const asObjection = text => `${text}\nVERDICT: changes needed`;
+// What the reviewer itself said. Only the Gemini and Codex runners add that line.
+const ownText = (who, text) => who === 'Claude' ? text : text.replace(/\nVERDICT: changes needed$/, '');
 
 const REVIEWERS = {
   Claude: (prompt, { base, model }) => runReviewer(model, prompt, base, bin('claude'), { keepObjections: true }),
@@ -273,5 +275,5 @@ async function reviewHead({ run, repo, pr, head, develop, listed, issues, owner,
   return { failed };
 }
 
-module.exports = { reviewHead, readRecord, recordFile, lastSecond, runGemini, runCodex, asksOwner, agySync, bin,
+module.exports = { ownText, reviewHead, readRecord, recordFile, lastSecond, runGemini, runCodex, asksOwner, agySync, bin,
   REVIEWERS, SECOND, codexQuota, secondReviewers, availableReviewers };

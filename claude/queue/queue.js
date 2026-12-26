@@ -8,7 +8,7 @@
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), net = require('net'), os = require('os'), path = require('path');
 const { parsePr, onlyOwnerPushed, requestsChanges } = require('../skills/review-pr/review');
-const { reviewHead, readRecord, recordFile, lastSecond, asksOwner, agySync, bin, REVIEWERS, SECOND,
+const { ownText, reviewHead, readRecord, recordFile, lastSecond, asksOwner, agySync, bin, REVIEWERS, SECOND,
   codexQuota, secondReviewers, availableReviewers } = require('./reviews');
 
 const OWNER = 'Haiethan1';
@@ -156,7 +156,8 @@ async function checkReviews({ repo, number, config }, { head, closes }, dir, fai
   const all = ['Claude', ...recorded].map(who => now[who]).filter(Boolean);
   const fix = now.Claude && recorded.some(who => allowed.includes(who)) && recorded.every(who => allowed.includes(who))
     && all.every(r => !asksOwner(r.text) && claudeMay(r))
-    && all.every(r => r.ok || requestsChanges(r.text)) && all.some(r => requestsChanges(r.text));
+    && all.some(r => !r.ok)
+    && ['Claude', ...recorded].every(who => now[who].ok || requestsChanges(ownText(who, now[who].text))); // not one the runner cut short
   if (fix) {
     const who = ['Claude', ...recorded].find(name => !now[name].ok);
     const e = new Refused(`the ${who} review of head ${head.slice(0, 7)} does not say "VERDICT: ok"; read it in ${file}`);

@@ -256,6 +256,7 @@ const briefText = (key, { title, body, comments }) => [`# ${q.OWNER}/${key}: ${t
   "## The owner's comments, oldest first", ...(comments.length ? comments.map(c => `### ${c.created_at}\n\n${c.body}`) : ['(none)'])].join('\n\n') + '\n';
 // The reviews a fix round works from.
 const findingsPath = (dir, name) => path.join(dir, 'workers', `${name}.findings.md`);
+const recordPrompt = (key, record, dir, more) => prompt(key, { ...more, solo: record.solo, fresh: record.fresh, findings: record.fix && findingsPath(dir, record.name) });
 // Written by "queue handoff"; the worker's hook reads it.
 const handoffFlag = (dir, name) => path.join(dir, 'workers', `${name}.handoff`);
 
@@ -319,7 +320,7 @@ function worker(spec, deps = {}) {
     return spawn('claude', [
       ...(skip ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'auto']),
       '--settings', settings, '--strict-mcp-config', '--remote-control', title, '--name', title,
-      prompt(key, { brief, solo: record.solo, codex: Boolean(helper && record.codex), fresh: record.fresh, findings: record.fix && findingsPath(dir, record.name) }),
+      recordPrompt(key, record, dir, { brief, codex: Boolean(helper && record.codex) }),
     ], { stdio: 'inherit', env: childEnv }).status ?? 1;
   } finally {
     helper?.close();
@@ -1068,7 +1069,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     // Recorded before anything starts, so a crash from here on can never lead to a second worker on its own.
     state.workers[key] = { name, approved, started: new Date().toISOString(), tries: again.has(key) ? before.tries + (before.free ? 0 : 1) : 1,
       ...(!only && before?.worked && { worked: before.worked }),
-      ...(low.length && { solo: true }), ...(useCodex && { codex: true }), ...(aside && { aside: true }), ...(before?.fix && !before.finished && !startOver && { fix: true }), ...((aside || (again.has(key) && before.fresh)) && { fresh: true }) };
+      ...(low.length && { solo: true }), ...(useCodex && { codex: true }), ...(aside && { aside: true }), ...(before?.fix && (!before.finished || before.reportedBlocked) && !startOver && { fix: true }), ...((aside || (again.has(key) && before.fresh)) && { fresh: true }) };
     state.lastRepo = repo;
     save();
     try {
@@ -1185,4 +1186,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')}${b === 'automerge' ? '' : ' (for new workers)'}`];
 });
 
-module.exports = { fixRound, findingsPath, CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };
+module.exports = { recordPrompt, fixRound, findingsPath, CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };

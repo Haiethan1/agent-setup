@@ -122,6 +122,14 @@ async function main() {
   // A crash after the findings file, before the state: nothing is used up, and it is tried again.
   assert.deepStrictEqual(await fixing({ fixRound: async () => { throw new Error('killed'); } }), ['party-games#101']);
   assert.ok(read().workers['party-games#1'].finished && !read().fixed.length);
+  // The owner stopped it: the refusal is reported as it is, and no round is used.
+  issues[1].prs[0].headRefOid = 'fifth-b';
+  state({ workers: { ...workers, 'party-games#1': { ...workers['party-games#1'], stopped: true } } });
+  await fixing();
+  assert.match(sent.at(-1), /changes needed.*No fix round: its worker was stopped/);
+  assert.ok(!read().fixed.length);
+  issues[1].prs[0].headRefOid = 'fifth-c';
+  state({ workers });
   // Paused or taken while the reviews ran.
   for (const over of [{ paused: true }, { taken: ['party-games#1'] }]) {
     result = () => { state({ workers, ...over }); return fixable; };

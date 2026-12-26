@@ -79,13 +79,14 @@ async function automerge(deps = {}) {
         const stillWanted = () => candidates().includes(key);
         const { result, reason, fix, findings } = await merge(spec, { stillWanted });
         if (reason === 'another queue merge holds this repo' || (result === 'refused' && !stillWanted())) continue;
-        const used = fix && q.readState(dir).fixed.includes(spec);
-        if (fix && !used) {
+        const { fixed, workers } = q.readState(dir);
+        const used = fix && fixed.includes(spec), halted = workers[key]?.stopped || workers[key]?.failed;
+        if (fix && !used && !halted) {
           const sent = await fixRound(key, spec, findings, { dir, wanted: stillWanted });
           if (!sent.ok && !stillWanted()) continue;
           if (!sent.ok) throw new Error(`no fix round: ${sent.text}`);
         }
-        const text = `${spec}: ${result === 'merged' ? 'merged' : `${result}: ${reason}`}${fix ? used ? '. Its one automatic fix round is used' : '. Sent back to a worker for one fix round' : ''}`;
+        const text = `${spec}: ${result === 'merged' ? 'merged' : `${result}: ${reason}`}${fix ? used ? '. Its one automatic fix round is used' : halted ? '. No fix round: its worker was stopped' : '. Sent back to a worker for one fix round' : ''}`;
         if (text !== last?.text) { tell(text); lines.push(text); }
         if (result === 'refused' && PASSING.test(reason)) saved.seen[key] = { ...last, until: now() + RETRY_MS, text };
         else {

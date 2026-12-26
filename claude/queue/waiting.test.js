@@ -385,8 +385,8 @@ async function main() {
     fs.writeFileSync(path.join(q.STATE_DIR, 'state.json'), JSON.stringify({ fixed: [`${repoName}#101`] }));
     const out = await waiting({ login: makeGh({ prs: { [repoName]: [makePr(repoName, 101), makePr(repoName, 102)] } }) });
     fs.rmSync(q.STATE_DIR, { recursive: true });
-    assert.strictEqual(out.text.split('its one automatic fix round is used').length, 2, out.text);
-    assert.ok(out.text.indexOf('fix round is used') < out.text.indexOf(`${repoName}#102`));
+    assert.strictEqual(out.text.split('already sent back once').length, 2, out.text);
+    assert.ok(out.text.indexOf('already sent back once') < out.text.indexOf(`${repoName}#102`));
   }
 
   console.log('waiting: ok');

@@ -427,6 +427,8 @@ async function main() {
     ['an owner merge in such a repo', s => { s.says = { Claude: 'MERGE: owner\nVERDICT: changes needed', Gemini: 'VERDICT: ok' }; }, false, 'party-games'],
     ['owner merge', s => { s.says.Claude = reply('changes needed', 'MERGE: owner'); }, false],
     ['second reviewer asks owner', s => { s.says.Claude = reply('changes needed'); s.says.Gemini = reply('ok', 'MERGE: owner'); }, false],
+    ['Gemini asks too', s => { s.says.Claude = reply('changes needed'); s.says.Gemini = `${reply('changes needed')}\nVERDICT: changes needed`; }, true],
+    ['Gemini cut short, with the objection added for it', s => { s.says.Claude = reply('changes needed'); s.says.Gemini = 'MERGE: claude\nI ran a tool\nVERDICT: changes needed'; }, false],
     ['missing verdict', s => { s.says.Claude = 'looks fine'; }, false],
     ['missing second review', s => { s.says.Claude = reply('changes needed'); s.says.Gemini = null; }, false],
     ['missing merge line', s => { s.says.Claude = 'VERDICT: changes needed'; }, false],
@@ -437,7 +439,7 @@ async function main() {
     assert.strictEqual(Boolean(out.fix), fix, label);
     if (fix) {
       assert.match(out.findings, /Claude:[\s\S]*VERDICT: changes needed/);
-      assert.match(out.findings, /Gemini:[\s\S]*VERDICT: ok/);
+      assert.match(out.findings, /Gemini:[\s\S]*VERDICT:/);
     }
   }
 

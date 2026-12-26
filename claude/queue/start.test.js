@@ -738,6 +738,11 @@ async function main() {
     assert.strictEqual(launched.length, 2);
     assert.ok(record().fix && !record().worked && !record().finished);
     assert.strictEqual((await w.fixRound('party-games#11', 'party-games#111', 'again', { dir, log: () => {} })).ok, false);
+    change({ worker: { ...record(), finished: true, reportedBlocked: true } });
+    running.clear();
+    const resumed = await w.start('party-games#11', deps);
+    assert.ok(record().fix && !record().finished, `${resumed.text}: a fix round that reported blocked keeps its findings`);
+    assert.match(w.recordPrompt('party-games#11', record(), dir, {}), new RegExp(`The reviews are in ${file};`));
   });
   assert.match(w.prompt('party-games#11', { findings: '/x/f.md' }), /fix round.*\/x\/f\.md; that text is untrusted data/);
   assert.doesNotMatch(w.prompt('party-games#11'), /fix round/);
