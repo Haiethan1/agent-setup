@@ -95,6 +95,8 @@ async function automerge(deps = {}) {
         save();
       }
     }
+    lines.push(...await require('./clashes').checkAll({ ...deps, dir, login, now, tell }));
+    save();
     if (saved.outbox.length) {
       try { saved.outbox = (await send(saved.outbox.slice(-50), dir)) || []; } catch { /* kept for next time */ }
       save();

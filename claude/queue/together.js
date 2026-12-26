@@ -121,12 +121,13 @@ function blame(target, prs, whole) {
 
 async function together(name, deps = {}) {
   const d = { login: q.DEPS.login, env: q.limitedLogin, ...deps };
-  let held, code = 2, text;
+  let held, code = 2, text, develop, included;
   try {
     const config = Object.hasOwn(q.REPOS, name) ? q.REPOS[name] : undefined;
     if (!config?.check) q.refuse(`name a queue repo with a quick check: ${Object.keys(q.REPOS).filter(r => q.REPOS[r].check).join(', ')}`);
     held = await q.lock(config.port); // not beside a merge: party-games' tests use fixed ports
-    const { develop, included, skipped } = openPrs(d.login(), `${q.OWNER}/${name}`);
+    let skipped;
+    ({ develop, included, skipped } = openPrs(d.login(), `${q.OWNER}/${name}`));
     // From here on PR code runs: no more gh calls, and nothing that logs in.
     const { GH_TOKEN, GH_CONFIG_DIR, ...rest } = d.env();
     const env = { ...rest, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
@@ -156,7 +157,7 @@ async function together(name, deps = {}) {
     held?.close();
   }
   // File names and test output come from the PRs: no control characters in the terminal.
-  return { ok: code === 0, code, text: text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ' ') };
+  return { ok: code === 0, code, develop, included, text: text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ' ') };
 }
 
 module.exports = { together, openPrs };

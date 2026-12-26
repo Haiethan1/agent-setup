@@ -1,5 +1,7 @@
 // queue waiting: merge-day summary of open PRs in queue repos (terminal only, no Discord, no writes).
 const q = require('./queue');
+const fs = require('fs'), path = require('path');
+const { problem } = require('./clashes');
 
 const CAP = 12;
 const splitLines = text => String(text ?? '').split(/\r\n|[\r\n\u2028\u2029]/);
@@ -124,7 +126,7 @@ function whyFacts(run, repo, config, pr) {
   return facts;
 }
 
-function formatPr(run, name, config, { pr, after }) {
+function formatPr(run, name, config, { pr, after }, clash) {
   const repo = `${q.OWNER}/${name}`;
   const base = pr.base?.ref || '';
   const tags = [];
@@ -135,6 +137,12 @@ function formatPr(run, name, config, { pr, after }) {
 
   const sections = extractSections(pr.body || '');
   const facts = whyFacts(run, repo, config, pr);
+  if (clash?.code === 1 && typeof clash.key === 'string' && typeof clash.text === 'string' &&
+      clash.key.split(' ').includes(`${pr.number}:${pr.head?.sha}`)) {
+    for (const line of splitLines(clash.text)) {
+      if (problem(line) && new RegExp(`#${pr.number}(?!\\d)`).test(line)) facts.push(`clashes with other open PRs: ${clean(line)}`);
+    }
+  }
   const needsQuoted = quoteLines(sections.needs);
   const qaQuoted = quoteLines(sections.qa);
   const deployQuoted = quoteLines(sections.deploy);
@@ -156,6 +164,8 @@ async function waiting(deps = {}) {
     const run = login();
     const me = q.api(run, 'user').login;
     if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
+    let clashes = {};
+    try { clashes = JSON.parse(fs.readFileSync(path.join(deps.dir || q.STATE_DIR, 'clashes.json'), 'utf8')) || {}; } catch { /* no saved check */ }
     let ok = true;
     const blocks = [];
     for (const [name, config] of Object.entries(q.REPOS)) {
@@ -172,7 +182,7 @@ async function waiting(deps = {}) {
         continue;
       }
       const ordered = orderPrs(repo, prs);
-      blocks.push([`${name}:`, ...ordered.map(item => formatPr(run, name, config, item))].join('\n'));
+      blocks.push([`${name}:`, ...ordered.map(item => formatPr(run, name, config, item, clashes[name]))].join('\n'));
     }
     return { ok, text: blocks.join('\n\n') };
   } catch (e) {
