@@ -49,6 +49,12 @@ if [[ -z "$mode" || -z "$prompt" ]]; then
 fi
 shift 2
 
+for arg in "$@"; do
+  case "$arg" in
+    --output-format|--output-format=*) echo "Use AGY_FORMAT instead of --output-format." >&2; exit 2 ;;
+  esac
+done
+
 model="${AGY_MODEL:-gemini-helium-medium}"
 timeout="${AGY_TIMEOUT:-600s}"
 format="${AGY_FORMAT:-json}"
@@ -79,18 +85,22 @@ else
   echo "AGY_QUOTA_UNKNOWN: could not read quota; continuing." >&2
 fi
 
-out="$(agy -p "$prompt" --model "$model" --output-format "$format" \
-          --print-timeout "$timeout" "${perm[@]}" "$@" 2>&1)"
-rc=$?
+agy_stderr="$(mktemp "${TMPDIR:-/tmp}/agy-stderr.XXXXXXXX")" || exit 1
+trap 'rm -f -- "$agy_stderr"' EXIT
 
-if [[ $rc -ne 0 ]] && grep -q "not recognized as a known model" <<<"$out"; then
+out="$(agy -p "$prompt" --model "$model" --output-format "$format" \
+          --print-timeout "$timeout" "${perm[@]}" "$@" 2>"$agy_stderr")"
+rc=$?
+cat "$agy_stderr" >&2
+
+if [[ $rc -ne 0 ]] && { printf '%s\n' "$out"; cat "$agy_stderr"; } | grep -q "not recognized as a known model"; then
   echo "AGY_MODEL_ERROR: model '$model' no longer exists. Current models:" >&2
   agy models 2>&1 | grep -v '^Fetching' >&2
   echo "Pick a replacement Gemini model, re-run with AGY_MODEL=<id>, and update the antigravity skill's model table." >&2
   exit 3
 fi
 
-if [[ $rc -ne 0 ]] && grep -qiE 'quota|exhaust|RESOURCE_EXHAUSTED|429|rate.?limit|spend.?cap|credits' <<<"$out"; then
+if [[ $rc -ne 0 ]] && { printf '%s\n' "$out"; cat "$agy_stderr"; } | grep -qiE 'quota|exhaust|RESOURCE_EXHAUSTED|429|rate.?limit|spend.?cap|credits'; then
   printf '%s\n' "$out" | tail -5 >&2
   echo "AGY_QUOTA_EXHAUSTED: agy stopped on a quota/rate-limit error. Current quota:" >&2
   gemini_quota >&2

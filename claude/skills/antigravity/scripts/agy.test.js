@@ -11,7 +11,7 @@ const bin = path.join(tmp, 'bin'), home = path.join(tmp, 'home'), bare = path.jo
 for (const d of [bin, path.join(home, '.config', 'gh-worker'), bare]) fs.mkdirSync(d, { recursive: true });
 const seen = path.join(tmp, 'seen'), tabJson = path.join(tmp, 'tab.json');
 const stub = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-stub('agy', `[[ "$2" == /quota ]] && exit 0\n/usr/bin/env > "${seen}"; if [[ \${STUB_OUTPUT+x} ]]; then printf %s "$STUB_OUTPUT"; else printf '%s' '{"response":"ran"}'; fi`);
+stub('agy', `[[ "$2" == /quota ]] && exit 0\n/usr/bin/env > "${seen}"; if [[ \${STUB_OUTPUT+x} ]]; then printf %s "$STUB_OUTPUT"; else printf '%s' '{"response":"ran"}'; fi; printf %s "\${STUB_STDERR:-}" >&2; exit "\${STUB_STATUS:-0}"`);
 stub('gh', '[[ "$GH_CONFIG_DIR" == "$HOME/.config/gh-worker" && -z "$GH_TOKEN$GITHUB_TOKEN" ]] && echo "$STUB_TOKEN" || echo gho_owner');
 stub('herdr-app', `printf %s "$3" > "${tabJson}"`);
 stub('sleep', ':');
@@ -110,6 +110,31 @@ for (const [output, format, status, denied] of [
   if (status) assert.match(r.stderr, /AGY_EMPTY_RESPONSE/);
   if (denied) assert.ok(r.stderr.includes(denied));
 }
+
+// agy's stderr must not affect the answer, but must still reach the caller.
+r = sh('agy-run.sh', ['read', 'hi'], { STUB_OUTPUT: '{"response":"answer"}', STUB_STDERR: 'warning\n' });
+assert.strictEqual(r.status, 0, r.stderr);
+assert.strictEqual(r.stdout, '{"response":"answer"}\n');
+assert.match(r.stderr, /warning/);
+r = sh('agy-run.sh', ['read', 'hi'], { AGY_FORMAT: 'text', STUB_OUTPUT: '', STUB_STDERR: 'warning\n' });
+assert.strictEqual(r.status, 1);
+assert.match(r.stderr, /AGY_EMPTY_RESPONSE/);
+assert.match(r.stderr, /warning/);
+r = sh('agy-run.sh', ['read', 'hi'], { STUB_OUTPUT: '', STUB_STDERR: 'quota exhausted\n', STUB_STATUS: '1' });
+assert.strictEqual(r.status, 4);
+assert.match(r.stderr, /quota exhausted/);
+r = sh('agy-run.sh', ['read', 'hi'], { STUB_OUTPUT: '', STUB_STDERR: 'not recognized as a known model\n', STUB_STATUS: '1' });
+assert.strictEqual(r.status, 3);
+assert.match(r.stderr, /not recognized as a known model/);
+for (const args of [['--output-format', 'text'], ['--output-format=text']]) {
+  r = sh('agy-run.sh', ['read', 'hi', ...args]);
+  assert.strictEqual(r.status, 2);
+  assert.match(r.stderr, /AGY_FORMAT/);
+  assert.ok(!fs.existsSync(seen));
+}
+r = sh('agy-run.sh', ['read', 'hi'], { TMPDIR: tmp });
+assert.strictEqual(r.status, 0, r.stderr);
+assert.ok(!fs.readdirSync(tmp).some(name => name.startsWith('agy-stderr.')));
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('ok');
