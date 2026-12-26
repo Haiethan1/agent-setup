@@ -1,5 +1,8 @@
 // queue waiting: merge-day summary of open PRs in queue repos (terminal only, no Discord, no writes).
 const q = require('./queue');
+const path = require('path'), os = require('os');
+const reviews = require('./reviews');
+const { requestsChanges } = require('../skills/review-pr/review');
 
 const CAP = 12;
 const splitLines = text => String(text ?? '').split(/\r\n|[\r\n\u2028\u2029]/);
@@ -104,7 +107,7 @@ function orderPrs(repo, prs) {
   return ordered;
 }
 
-function whyFacts(run, repo, config, pr) {
+function whyFacts(run, repo, config, pr, full) {
   const facts = [];
   const labels = (pr.labels || []).map(l => l.name).filter(n => q.OWNER_LABELS.includes(n));
   if (labels.length) facts.push(`labelled ${labels.map(clean).join(', ')}`);
@@ -115,7 +118,7 @@ function whyFacts(run, repo, config, pr) {
   if (pr.head?.repo?.full_name !== repo) facts.push('from a fork');
   if (config.merge !== false) {
     try {
-      const full = q.api(run, `repos/${repo}/pulls/${pr.number}`);
+      full ??= q.api(run, `repos/${repo}/pulls/${pr.number}`);
       q.checkFiles(run, repo, full, 'develop');
     } catch (e) {
       facts.push(e instanceof q.Refused ? clean(e.message) : 'protected files: could not check');
@@ -124,26 +127,25 @@ function whyFacts(run, repo, config, pr) {
   return facts;
 }
 
-function formatPr(run, name, config, { pr, after }) {
-  const repo = `${q.OWNER}/${name}`;
+function formatPr(run, name, config, { pr, after }, facts, status) {
   const base = pr.base?.ref || '';
   const tags = [];
-  if (after) tags.push(`after #${after}`);
+  if (after) tags.push(`after #${after}, then change its base to develop`);
   else if (base !== 'develop') tags.push(`base ${clean(base)}, not develop or an open PR`);
   if (pr.user?.login !== q.OWNER) tags.push(`by ${clean(pr.user?.login || 'unknown')}`);
   const header = `${name}#${pr.number}  ${clean(pr.title)}${tags.length ? `  (${tags.join('; ')})` : ''}`;
 
   const sections = extractSections(pr.body || '');
-  const facts = whyFacts(run, repo, config, pr);
   const needsQuoted = quoteLines(sections.needs);
   const qaQuoted = quoteLines(sections.qa);
   const deployQuoted = quoteLines(sections.deploy);
   const limitsQuoted = quoteLines(sections.limits);
 
   const lines = [header, `  ${clean(pr.html_url || '')}`];
-  if (!facts.length && !needsQuoted.length) lines.push('  why: nothing marked; CI, reviews and past queue merge refusals are not checked here');
+  if (!facts.length && !needsQuoted.length) lines.push('  why: nothing marked; past queue merge refusals are not checked here');
   else if (facts.length) lines.push(`  why: ${facts.join('; ')}`, ...needsQuoted);
   else lines.push('  why:', ...needsQuoted);
+  if (status.length) lines.push(`  readiness: ${status.join('; ')}`);
   lines.push(...(qaQuoted.length ? ['  QA:', ...qaQuoted] : ['  QA: not stated']));
   lines.push(...(deployQuoted.length ? ['  Deploy:', ...deployQuoted] : ['  Deploy: not stated']));
   lines.push(...(limitsQuoted.length ? ['  Known limits:', ...limitsQuoted] : ['  Known limits: not stated']));
@@ -157,7 +159,10 @@ async function waiting(deps = {}) {
     const me = q.api(run, 'user').login;
     if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
     let ok = true;
-    const blocks = [];
+    const blocks = [], ready = [];
+    const wait = deps.wait || (ms => new Promise(r => setTimeout(r, ms)));
+    const readRecord = deps.readRecord || reviews.readRecord;
+    const reviewDir = deps.reviewDir || path.join(os.homedir(), '.claude', 'queue', 'reviews');
     for (const [name, config] of Object.entries(q.REPOS)) {
       const repo = `${q.OWNER}/${name}`;
       let prs;
@@ -172,9 +177,61 @@ async function waiting(deps = {}) {
         continue;
       }
       const ordered = orderPrs(repo, prs);
-      blocks.push([`${name}:`, ...ordered.map(item => formatPr(run, name, config, item))].join('\n'));
+      const validName = /^[A-Za-z0-9_.-]+$/.test(name) && Object.hasOwn(q.REPOS, name);
+      const validNumber = n => Number.isSafeInteger(n) && n > 0;
+      const eligible = ordered.filter(({ pr }) => validName && validNumber(pr.number) && /^[0-9a-f]{40}$/.test(pr.head?.sha || ''));
+      let checks = {};
+      if (eligible.length) {
+        try {
+          const fields = eligible.map(({ pr }) => `p${pr.number}: pullRequest(number: ${pr.number}) { headRefOid commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }`).join(' ');
+          checks = q.api(run, 'graphql', '-f', `query={repository(owner: "${q.OWNER}", name: "${name}") { ${fields} }}`).data.repository || {};
+        } catch { /* unknown checks are not ready */ }
+      }
+      const read = ({ pr }) => {
+        try { return validName && validNumber(pr.number) ? q.api(run, `repos/${repo}/pulls/${pr.number}`) : undefined; } catch { /* not ready */ }
+      };
+      const fulls = ordered.map(read);
+      // GitHub works out whether a PR merges only once it is asked: ask those again after a moment.
+      if (fulls.some(full => full && full.mergeable == null)) {
+        await wait(5000);
+        ordered.forEach((item, i) => { if (fulls[i] && fulls[i].mergeable == null) fulls[i] = read(item); });
+      }
+      const lines = ordered.map((item, i) => {
+        const { pr } = item, full = fulls[i];
+        const facts = whyFacts(run, repo, config, pr, full), status = [];
+        const sha = pr.head?.sha;
+        const check = checks[`p${pr.number}`];
+        if (!full) status.push('could not read PR');
+        else {
+          if (full.mergeable === null || full.mergeable === undefined) status.push('GitHub has not worked out whether it merges');
+          else if (full.mergeable !== true) status.push('GitHub says it cannot merge');
+          if (full.head?.sha !== sha) status.push('head moved');
+        }
+        if (!validName || !validNumber(pr.number) || !/^[0-9a-f]{40}$/.test(sha || '')) status.push('invalid repo, number or head');
+        if (check?.headRefOid !== sha) status.push('head or checks could not be verified');
+        else if (check?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state !== 'SUCCESS') status.push('checks are not successful');
+        let recorded = [];
+        if (/^[0-9a-f]{40}$/.test(sha || '') && validName) {
+          try { recorded = Object.values(readRecord(reviews.recordFile(reviewDir, repo, sha))).filter(r => r && r.pr === pr.number); }
+          catch { status.push('recorded reviews could not be read'); }
+        }
+        if (recorded.some(r => requestsChanges(r.text || '') || (!r.ok && !reviews.asksOwner(r.text || '')))) status.push('recorded review needs changes');
+        const missingReview = !recorded.length ? "no recorded review of this head: read the PR's review comments first" : '';
+        if (full && !status.length && full.user?.login === q.OWNER && full.head?.repo?.full_name === repo && !full.draft && full.base?.ref === 'develop' && full.mergeable === true && pr.user?.login === q.OWNER && pr.head?.repo?.full_name === repo && !pr.draft && pr.base?.ref === 'develop')
+          ready.push({ name, pr, sha, facts, missingReview });
+        return formatPr(run, name, config, item, facts, status);
+      });
+      blocks.push([`${name}:`, ...lines].join('\n'));
     }
-    return { ok, text: blocks.join('\n\n') };
+    const list = ['Merge list (in this order):'];
+    if (!ready.length) list.push('Nothing is ready.');
+    else {
+      for (const { name, pr, facts, missingReview } of ready)
+        list.push(`${name}#${pr.number}  ${clean(pr.title)} — ${[...facts, missingReview].filter(Boolean).join('; ') || 'nothing marked'}`);
+      list.push('Base develop was checked when this list was printed. Agents cannot run this command: the merge-gate hook blocks gh pr merge.');
+      list.push(ready.map(({ name, pr, sha }) => `gh pr merge ${pr.number} -R ${q.OWNER}/${name} --merge --match-head-commit ${sha}`).join(' && \\\n'));
+    }
+    return { ok, text: [...blocks, list.join('\n')].join('\n\n') };
   } catch (e) {
     return { ok: false, text: `could not read: ${clean(e instanceof q.Refused ? e.message : q.firstLine(e))}` };
   }

@@ -24,6 +24,7 @@ function makePr(repo, number, opts = {}) {
     },
     base: { ref: opts.base ?? 'develop' },
     changed_files: opts.changed_files ?? 1,
+    mergeable: true,
     html_url: `https://github.com/${full}/pull/${number}`,
   };
 }
@@ -33,8 +34,18 @@ function makeGh(data, calls = []) {
     calls.push(args);
     const [cmd, url] = args;
     assert.strictEqual(cmd, 'api', `expected api call, got ${args.join(' ')}`);
-    assert.ok(!args.some(x => ['-X', '--method', '-f', '-F', '--input'].includes(x)), `non-read call: ${args.join(' ')}`);
+    assert.ok(url === 'graphql' || !args.some(x => ['-X', '--method', '-f', '-F', '--input'].includes(x)), `non-read call: ${args.join(' ')}`);
 
+    if (url === 'graphql') {
+      const query = args[3];
+      const name = query.match(/name:\s*"([^"]+)"/)[1];
+      const nodes = {};
+      for (const [, number] of query.matchAll(/p(\d+):\s*pullRequest\(number:\s*\d+\)/g)) {
+        const pr = (data.prs?.[name] ?? []).find(p => p.number === Number(number));
+        nodes[`p${number}`] = { headRefOid: data.graphHeads?.[number] ?? pr.head.sha, commits: { nodes: [{ commit: { statusCheckRollup: data.checks?.[number] === null ? null : { state: data.checks?.[number] ?? 'SUCCESS' } } }] } };
+      }
+      return JSON.stringify({ data: { repository: nodes } });
+    }
     if (url === 'user') return JSON.stringify({ login: data.me ?? OWNER });
 
     const listMatch = url.match(/^repos\/Haiethan1\/([^/]+)\/pulls\?state=open&per_page=100$/);
@@ -194,7 +205,7 @@ async function main() {
     assert.match(out.text, new RegExp(`https://github\\.com/${OWNER}/${repoName}/pull/30`));
     assert.doesNotMatch(out.text, /check table|Generated with|example\.invalid/);
     // PR 31: missing says "not stated" and no facts says the exact fallback why line
-    assert.match(out.text, /why: nothing marked; CI, reviews and past queue merge refusals are not checked here/);
+    assert.match(out.text, /why: nothing marked; past queue merge refusals are not checked here/);
     assert.match(out.text, /not stated/);
   }
 
@@ -376,6 +387,48 @@ async function main() {
   {
     const res = extractSections('## QA\na\tb\x07c');
     assert.deepStrictEqual(res.qa, ['a bc']);
+  }
+
+  // Merge list uses only verified heads and never puts titles into the command.
+  {
+    const sha = n => n.toString(16).padStart(40, '0');
+    const prs = { [repoName]: [
+      makePr(repoName, 101, { sha: sha(101), title: 'Fix $(touch nope)' }),
+      makePr(repoName, 102, { sha: sha(102) }),
+      makePr(repoName, 103, { sha: sha(103) }),
+      makePr(repoName, 104, { sha: sha(104) }),
+      makePr(repoName, 105, { sha: sha(105), draft: true }),
+      makePr(repoName, 106, { sha: sha(106), base: 'branch-101' }),
+      makePr(repoName, 107, { sha: sha(107), fork: true }),
+      makePr(repoName, 108, { sha: sha(108) }),
+      makePr(repoName, 109, { sha: sha(109), base: 'main' }),
+      makePr(repoName, 110, { sha: 'bad' }),
+      makePr(repoName, 111, { sha: sha(111) }),
+      makePr(repoName, 112, { sha: sha(112) }),
+      makePr(repoName, 113, { sha: sha(113) }),
+      makePr(repoName, 114, { sha: sha(114) }),
+      makePr(repoName, 115, { sha: sha(115), author: 'stranger' }),
+      makePr(repoName, 116, { sha: sha(116) }),
+    ].map(p => ({ ...p, mergeable: [114, 116].includes(p.number) ? null : p.number !== 104 })) };
+    const calls = [];
+    const out = await waiting({ login: makeGh({ prs, checks: { 102: 'FAILURE', 103: 'PENDING', 113: null }, graphHeads: { 111: sha(1) } }, calls),
+      wait: async () => { prs[repoName].find(p => p.number === 116).mergeable = true; }, // GitHub knows it the second time
+      readRecord: file => file.includes(sha(108)) ? { Claude: { pr: 108, ok: false, text: 'VERDICT: changes needed' } } : {} });
+    const list = out.text.split('Merge list (in this order):')[1];
+    assert.ok(list, out.text);
+    assert.ok(list.includes(`${repoName}#101  Fix $(touch nope)`));
+    assert.match(list, new RegExp(`${repoName}#112`));
+    assert.match(list, new RegExp(`${repoName}#116`));
+    assert.ok(list.indexOf(`${repoName}#101`) < list.indexOf(`${repoName}#112`));
+    for (const n of [102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 113, 114, 115]) assert.doesNotMatch(list, new RegExp(`${repoName}#${n}\\b`));
+    assert.match(out.text, /after #101, then change its base to develop/);
+    assert.match(out.text, /GitHub has not worked out whether it merges/);
+    assert.match(list, /no recorded review of this head: read the PR's review comments first/);
+    const command = list.slice(list.indexOf('gh pr merge 101'));
+    assert.ok(!command.includes('$(touch nope)'));
+    assert.match(command, new RegExp(`gh pr merge 101 -R ${OWNER}/${repoName} --merge --match-head-commit ${sha(101)}`));
+    assert.match(command, / && \\\n/);
+    assert.ok(calls.filter(a => /\/pulls\/101$/.test(a[1])).length === 1);
   }
 
   console.log('waiting: ok');
