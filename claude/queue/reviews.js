@@ -234,9 +234,9 @@ function postReviews({ run, repo, number, head, file }) {
   const record = readRecord(file), failed = [];
   for (const who of ['Claude', ...SECOND]) {
     const r = record[who];
-    if (!r || r.posted === number) continue;
-    const text = ownText(who, r.text).replaceAll(os.homedir(), '~').replace(/(?<![\w.])(\/Users|\/home|[A-Z]:\\Users)[\\/][^\\/\s`'"):]+/gi, '~')
-      .replace(/^[^\w\n]*Written by (Claude|Gemini|Codex)\b.*$/gim, '') // the footer is ours to write
+    if (!r || [].concat(r.posted || []).includes(number)) continue;
+    const text = ownText(who, r.text).replaceAll(os.homedir(), '~').replace(/(?<![\w.])(\/Users|\/home|[A-Za-z]:\\Users)[\\/][^\\/\s`'"):]+/g, '~')
+      .replace(/^[^\w\n]*🤖 Written by .*$/gim, '').replace(/^(\s*)\//gm, '$1\u200b/') // the footer is ours to write, and no line may run a bot command
       .replace(/<!--/g, '&lt;!--').replace(/@(?=\w)/g, '@\u200b').trim();
     const cut = text.length > 60000 ? `${text.slice(0, 45000)}\n\n(The middle is cut.)\n\n${text.slice(-15000)}` : text; // GitHub's limit is 65536
     if (identifies(cut)) { failed.push(`the ${who} review holds an email address, user name, host name or home path: read it in ${file}`); continue; }
@@ -244,7 +244,7 @@ function postReviews({ run, repo, number, head, file }) {
       run('api', `repos/${repo}/issues/${number}/comments`, '-f',
         `body=## Automated review (${who})\n\nCommit ${head}, reviewed by the queue before merging.\n\n${cut}\n\n🤖 Written by ${who}, automated review, not read by a human`);
     } catch (e) { failed.push(`${who}: ${String(e.stderr || e.message).trim().split('\n')[0]}`); continue; }
-    r.posted = number;
+    r.posted = [].concat(r.posted || [], number);
     save(file, record);
   }
   if (failed.length) throw new Error(failed.join('; '));
