@@ -35,19 +35,21 @@ function checkFile(file, { noSymlink = false } = {}) {
 }
 
 // Claude Code follows imports four hops deep.
-function readIncludes(file, { markdown = false, home = os.homedir(), hops = 4 } = {}, seen = new Set()) {
+function readIncludes(file, { markdown = false, home = os.homedir(), hops = 4 } = {}, seen = new Map()) {
   if (isEnvFile(file)) return [{ path: file, status: 'error', reason: '.env skipped' }];
   let key = path.resolve(file);
   try { key = fs.realpathSync(file); } catch {}
   const info = checkFile(file);
-  if (info.status === 'missing' && !path.extname(file)) return []; // prose such as @someone or @types/node
+  const isDir = () => { try { return fs.statSync(file).isDirectory(); } catch { return false; } };
+  if (!path.extname(file) && (info.status === 'missing' || (info.reason === 'not a file' && isDir()))) return []; // prose such as @someone, @types/node, or @claude next to claude/
   if (info.status !== 'ok') return [info];
-  if (seen.has(key)) return [];
-  seen.add(key);
-  if (!isText(file) || !isText(key)) return [{ ...info, reason: 'not opened to look for imports' }];
+  const prev = seen.get(key);
+  if (prev !== undefined && hops <= prev) return [];
+  seen.set(key, hops);
+  if (!isText(file) || !isText(key)) return prev === undefined ? [{ ...info, reason: 'not opened to look for imports' }] : [];
   let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return [{ path: file, status: 'error', reason: e.code || 'unreadable' }]; }
-  const out = [info];
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return prev === undefined ? [{ path: file, status: 'error', reason: e.code || 'unreadable' }] : []; }
+  const out = prev === undefined ? [info] : [];
   if (!hops) return out;
   const next = { markdown, home, hops: hops - 1 };
   let fence = null;
@@ -74,12 +76,12 @@ function readIncludes(file, { markdown = false, home = os.homedir(), hops = 4 } 
   return out;
 }
 
-function flagSkillMismatches(entries, flag, prefix = '') {
-  const withSkills = entries.filter(a => Array.isArray(a.skills));
-  const allSkills = [...new Set(withSkills.flatMap(a => a.skills))].sort();
+function flagSkillMismatches(entries, flag, prefix = '', only = null) {
+  const allSkills = [...new Set(only ?? entries.flatMap(a => a.skills))].sort();
   for (const skill of allSkills) {
-    const has = withSkills.filter(a => a.skills.includes(skill)).map(a => a.name);
-    if (has.length < withSkills.length) flag('skill-mismatch', `${prefix}${skill}: only in ${has.join(', ')}`);
+    const known = entries.filter(a => !a.unknown?.(skill));
+    const has = known.filter(a => a.skills.includes(skill)).map(a => a.name);
+    if (has.length < known.length) flag('skill-mismatch', `${prefix}${skill}: only in ${has.join(', ')}`);
   }
 }
 
@@ -202,7 +204,7 @@ function agentsView(home = os.homedir(), repos = defaultRepos(), { root = ROOT }
     const claudeDot = path.join(dir, '.claude', 'CLAUDE.md');
     const claudeLocal = path.join(dir, 'CLAUDE.local.md');
     const agentsMain = path.join(dir, 'AGENTS.md');
-    const claudeSeen = new Set();
+    const claudeSeen = new Map();
     const claudeMainInst = readIncludes(claudeMain, { home }, claudeSeen);
     const claudeDotInst = checkFile(claudeDot).status === 'missing' ? [] : readIncludes(claudeDot, { home }, claudeSeen);
     const claudeLocalInst = checkFile(claudeLocal).status === 'missing' ? [] : readIncludes(claudeLocal, { home }, claudeSeen);
@@ -236,8 +238,15 @@ function agentsView(home = os.homedir(), repos = defaultRepos(), { root = ROOT }
     const codexSkills = manifestSkills.hasManifest
       ? { ...agentsSkills, note: '.agents/skills.json not checked for Codex (undocumented)' }
       : agentsSkills;
+    const userSkills = Object.fromEntries(agents.map(a => [a.name, a.skills]));
     const skills = { 'Claude Code': claudeSkills, 'Gemini via agy': geminiSkills, Codex: codexSkills };
-    flagSkillMismatches(Object.entries(skills).map(([name, s]) => ({ name, skills: s.note ? null : s.skills })), flag, `${path.basename(dir)}: `);
+    const manifestBad = manifestSkills.hasManifest && manifestSkills.sources.some(s => s.status === 'error');
+    const manifestSet = new Set(manifestSkills.skills);
+    const effective = Object.entries(skills).map(([name, s]) => {
+      const merged = [...new Set([...userSkills[name], ...s.skills])];
+      return { name, skills: merged, unknown: s.note ? skill => !merged.includes(skill) && (manifestBad || manifestSet.has(skill)) : null };
+    });
+    flagSkillMismatches(effective, flag, `${path.basename(dir)}: `, Object.values(skills).flatMap(s => s.skills));
     const repoSettings = ['settings.json', 'settings.local.json'].map(n => readModelEnv(path.join(dir, '.claude', n)));
     for (const s of repoSettings) {
       for (const [k, v] of Object.entries(s.models)) {

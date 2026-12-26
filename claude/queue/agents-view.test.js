@@ -247,6 +247,60 @@ function main() {
     assert.ok(!view.flags.some(f => f.kind === 'missing-instruction' && f.message.endsWith(path.join(root, 'AGENTS.md'))));
   });
 
+  // Review fixes: user+repo skill union, Codex counted for .agents/skills with manifest, hop-depth revisit, folder mention skipped.
+  withTemp(dir => {
+    const home = path.join(dir, 'home');
+    const root = path.join(dir, 'agent-setup');
+    const repo = path.join(dir, 'combo-repo');
+
+    write(path.join(home, '.gemini/config/AGENTS.md'), '# G\n');
+    write(path.join(home, '.codex/AGENTS.md'), '# C\n');
+    write(path.join(root, 'agy/AGENTS.md'), '# W\n');
+
+    // 1. Skill in Claude user dir + repo .agents/skills is usable by all three agents in the repo.
+    write(path.join(home, '.claude/skills/global-claude/SKILL.md'), 'ok\n');
+    write(path.join(repo, '.agents/skills/global-claude/SKILL.md'), 'ok\n');
+
+    // 2. Repo with .agents/skills.json still counts .agents/skills for Codex; manifest-only overlap is skipped for Codex.
+    write(path.join(repo, '.claude/skills/keep-me/SKILL.md'), 'ok\n');
+    write(path.join(repo, '.claude/skills/deploy-nas/SKILL.md'), 'ok\n');
+    write(path.join(repo, '.agents/skills/manifest-agents/SKILL.md'), 'ok\n');
+    write(path.join(repo, '.agents/skills.json'), JSON.stringify({
+      entries: [{ path: '.claude/skills', exclude: ['deploy-nas'] }],
+    }));
+
+    // 3. File first reached at hop 0 is re-read when reached again with hops left.
+    write(path.join(repo, 'AGENTS.md'), '# A\n');
+    write(path.join(repo, 'CLAUDE.md'), 'Ask @claude to look.\n@h1.md\n@shared-deep.md\n');
+    write(path.join(repo, 'h1.md'), '@h2.md\n');
+    write(path.join(repo, 'h2.md'), '@h3.md\n');
+    write(path.join(repo, 'h3.md'), '@shared-deep.md\n');
+    write(path.join(repo, 'shared-deep.md'), '@after-shared.md\n');
+    write(path.join(repo, 'after-shared.md'), '# After\n');
+
+    // 4. Extensionless prose matching a folder (@claude next to claude/) is ignored.
+    fs.mkdirSync(path.join(repo, 'claude'), { recursive: true });
+
+    const view = agentsView(home, [repo], { root });
+    const rv = view.repos[0];
+
+    // Assert 1
+    assert.ok(!view.flags.some(f => f.kind === 'skill-mismatch' && f.message.startsWith('combo-repo: global-claude')));
+
+    // Assert 2
+    assert.ok(view.flags.some(f => f.kind === 'skill-mismatch' && f.message === 'combo-repo: manifest-agents: only in Gemini via agy, Codex'));
+    assert.ok(!view.flags.some(f => f.kind === 'skill-mismatch' && f.message.startsWith('combo-repo: keep-me')));
+    assert.ok(view.flags.some(f => f.kind === 'skill-mismatch' && f.message === 'combo-repo: deploy-nas: only in Claude Code'));
+
+    // Assert 3
+    const names = rv.instructions['Claude Code'].map(f => path.basename(f.path));
+    assert.deepStrictEqual(names, ['CLAUDE.md', 'h1.md', 'h2.md', 'h3.md', 'shared-deep.md', 'after-shared.md']);
+
+    // Assert 4
+    assert.ok(!names.includes('claude'));
+    assert.ok(!view.flags.some(f => f.kind === 'missing-instruction' && f.message.includes(path.join(repo, 'claude'))));
+  });
+
   console.log('ok');
 }
 
