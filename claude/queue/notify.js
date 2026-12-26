@@ -25,8 +25,9 @@ async function badMessage(reply) {
       chunks.push(value);
     }
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    // Newer API versions put the same field names under "errors".
     return body !== null && typeof body === 'object' && !Array.isArray(body) &&
-      (body.code === 50006 || ['content', 'embeds'].some(key => Object.hasOwn(body, key)));
+      (body.code === 50006 || ['content', 'embeds'].some(key => Object.hasOwn(body, key) || Object.hasOwn(body.errors ?? {}, key)));
   } catch { return false; }
 }
 
@@ -45,7 +46,7 @@ async function discord(texts, { file = webhookFile(), post = fetch, log = () => 
           if (await badMessage(reply)) {
             const reason = `Discord rejected a message (HTTP 400); dropped: ${texts[i].split(/\r?\n/, 1)[0].slice(0, 300)}`;
             console.error(reason);
-            log({ result: 'dropped', reason });
+            try { log({ result: 'dropped', reason }); } catch { /* still dropped: keeping it would block the rest */ }
             continue;
           }
           refused(file);

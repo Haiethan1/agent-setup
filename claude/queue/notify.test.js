@@ -36,6 +36,10 @@ test('Discord 400 responses retain address failures and drop only message failur
     attempted = [];
     assert.deepEqual(await discord(messages, { file, post: post('{"code":50006}'), log }), []);
     attempted = [];
+    const newer = '{"code":50035,"errors":{"content":{"_errors":[]}}}';
+    assert.deepEqual(await discord(messages, { file, post: post(newer), log: () => { throw new Error('disk full'); } }), []);
+    assert.deepEqual(attempted, messages);
+    attempted = [];
     assert.deepEqual(await discord(messages, { file, post: post('{"content":"' + 'x'.repeat(70000) + '"}'), log }), messages);
   } finally {
     console.error = oldError;
