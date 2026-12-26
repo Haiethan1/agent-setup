@@ -12,7 +12,7 @@ const PASSING = /^(could not check:|no \w+ review of head )/;
 
 const DEPS = {
   dir: q.STATE_DIR, login: q.DEPS.login, merge: q.merge, log: q.writeLog, now: Date.now,
-  send: (texts, dir) => notify.discord(texts, { file: path.join(dir, 'discord-webhook') }),
+  send: (texts, dir, log) => notify.discord(texts, { file: path.join(dir, 'discord-webhook'), log: entry => log({ command: 'automerge', ...entry }) }),
 };
 
 // The one open PR of a worker's issue, or null. Its branch must carry the issue number, as workers name it, and
@@ -96,7 +96,7 @@ async function automerge(deps = {}) {
       }
     }
     if (saved.outbox.length) {
-      try { saved.outbox = (await send(saved.outbox.slice(-50), dir)) || []; } catch { /* kept for next time */ }
+      try { saved.outbox = (await send(saved.outbox.slice(-50), dir, log)) || []; } catch { /* kept for next time */ }
       save();
     }
   } catch (e) {

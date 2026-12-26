@@ -2193,7 +2193,7 @@ async function main() {
     try {
       const rejectFirst = async (url, o) => {
         attempted.push(JSON.parse(o.body).content);
-        return attempted.length === 1 ? { ok: false, status: 400 } : { ok: true };
+        return attempted.length === 1 ? new Response('{"content":["invalid"]}', { status: 400 }) : { ok: true };
       };
       assert.deepStrictEqual(await discord(['bad', 'good'], { file, post: rejectFirst }), []);
       assert.deepStrictEqual(attempted, ['bad', 'good']);
