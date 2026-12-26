@@ -37,12 +37,13 @@ function makeGh(data, calls = []) {
     assert.ok(url === 'graphql' || !args.some(x => ['-X', '--method', '-f', '-F', '--input'].includes(x)), `non-read call: ${args.join(' ')}`);
 
     if (url === 'graphql') {
+      if (data.failGraph) throw new Error('HTTP 502 checks');
       const query = args[3];
       const name = query.match(/name:\s*"([^"]+)"/)[1];
       const nodes = {};
       for (const [, number] of query.matchAll(/p(\d+):\s*pullRequest\(number:\s*\d+\)/g)) {
         const pr = (data.prs?.[name] ?? []).find(p => p.number === Number(number));
-        nodes[`p${number}`] = { headRefOid: data.graphHeads?.[number] ?? pr.head.sha, commits: { nodes: [{ commit: { statusCheckRollup: data.checks?.[number] === null ? null : { state: data.checks?.[number] ?? 'SUCCESS' } } }] } };
+        nodes[`p${number}`] = { headRefOid: data.graphHeads?.[number] ?? pr.head.sha, ...data.graph?.[number], commits: { nodes: [{ commit: { statusCheckRollup: data.checks?.[number] === null ? null : { state: data.checks?.[number] ?? 'SUCCESS', contexts: { nodes: data.contexts?.[number] ?? [] } } } }] } };
       }
       return JSON.stringify({ data: { repository: nodes } });
     }
@@ -429,6 +430,45 @@ async function main() {
     assert.match(command, new RegExp(`gh pr merge 101 -R ${OWNER}/${repoName} --merge --match-head-commit ${sha(101)}`));
     assert.match(command, / && \\\n/);
     assert.ok(calls.filter(a => /\/pulls\/101$/.test(a[1])).length === 1);
+  }
+
+  // Green is not enough: old checks after a change of base, a person's objection and a hold label keep a PR out.
+  {
+    const party = 'party-games', sha = n => n.toString(16).padStart(40, '0');
+    const moved = { timelineItems: { nodes: [{ createdAt: '2026-01-02' }] } };
+    const run = (name, startedAt) => ({ name, startedAt });
+    const data = {
+      prs: {
+        ValorantApp: [201, 202, 203, 204, 205, 206].map(n => makePr('ValorantApp', n, { sha: sha(n), labels: n === 204 ? ['blocked'] : n === 206 ? ['needs-owner'] : [], body: n === 205 ? '## Needs the owner\nmigrate first' : '' })),
+        [party]: [makePr(party, 301, { sha: sha(301) })],
+      },
+      graph: { 201: moved, 202: moved, 203: { latestOpinionatedReviews: { nodes: [{ state: 'CHANGES_REQUESTED', author: { login: 'friend' } }] } } },
+      contexts: { 201: [run('build', '2026-01-01')], 202: [run('build', '2026-01-01'), run('build', '2026-01-03')] },
+    };
+    const ok = { Claude: { pr: 205, ok: true, text: 'VERDICT: ok' }, Gemini: { pr: 205, ok: true, text: 7 } };
+    const readRecord = file => file.includes(sha(205)) ? ok : {};
+    const out = await waiting({ login: makeGh(data), readRecord });
+    const list = out.text.split('Merge list (in this order):')[1];
+    for (const n of [201, 203, 204]) assert.doesNotMatch(list, new RegExp(`#${n}\\b`));
+    for (const n of [202, 205, 206]) assert.match(list, new RegExp(`gh pr merge ${n} `));
+    assert.match(out.text, /checks ran before its base changed/);
+    assert.match(out.text, /changes requested by friend/);
+    assert.match(out.text, /readiness: labelled blocked/);
+    assert.match(list, /#205 .* — read its "Needs the owner" above first\n/);
+    assert.match(list, /#206 .* — labelled needs-owner/);
+    assert.doesNotMatch(list, /gh pr merge 301/);
+    assert.match(list, new RegExp(`party-games/pull/301 at ${sha(301).slice(0, 7)}`));
+    const down = await waiting({ login: makeGh({ ...data, failGraph: true }), readRecord });
+    assert.strictEqual(down.ok, false);
+    assert.match(down.text, /Incomplete: could not read ValorantApp, party-games\.\nNothing is ready/);
+    // An owner's merge is recorded with an added objection; the reviewer's own objection still counts.
+    for (const [text, listed] of [['MERGE: owner\nVERDICT: ok\n\nVERDICT: changes needed', true], ['MERGE: owner\nVERDICT: changes needed', false],
+      ['VERDICT: ok\nVERDICT: changes needed', false], ['VERDICT: changes needed\nMERGE: owner\nVERDICT: ok\nVERDICT: changes needed', false]]) {
+      const res = await waiting({ login: makeGh(data), readRecord: file => file.includes(sha(205)) ? { Gemini: { pr: 205, ok: false, text } } : {} });
+      assert.strictEqual(/gh pr merge 205 /.test(res.text), listed, text);
+    }
+    const broken = await waiting({ login: makeGh(data), readRecord: () => { throw new Error('bad file'); } });
+    assert.match(broken.text, /recorded reviews could not be read[\s\S]*Nothing is ready/);
   }
 
   console.log('waiting: ok');

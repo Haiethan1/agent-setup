@@ -107,6 +107,19 @@ function orderPrs(repo, prs) {
   return ordered;
 }
 
+// A recorded "ok" that leaves the merge to the owner is saved with an objection added after it; read what the reviewer said.
+const said = r => String(r.text || '').replace(/(\nVERDICT: ok\s*)\nVERDICT: changes needed\s*$/, (all, own) => reviews.asksOwner(String(r.text)) ? own : all);
+
+// Green checks from before the PR's base changed say nothing about the new base.
+function checksStale(pr) {
+  const moved = pr.timelineItems?.nodes?.[0]?.createdAt;
+  if (!moved) return false;
+  const newest = new Map();
+  for (const c of pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes || [])
+    if (c.startedAt && !(newest.get(c.name) > c.startedAt)) newest.set(c.name, c.startedAt);
+  return !newest.size || [...newest.values()].some(at => at <= moved);
+}
+
 function whyFacts(run, repo, config, pr, full) {
   const facts = [];
   const labels = (pr.labels || []).map(l => l.name).filter(n => q.OWNER_LABELS.includes(n));
@@ -159,7 +172,7 @@ async function waiting(deps = {}) {
     const me = q.api(run, 'user').login;
     if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
     let ok = true;
-    const blocks = [], ready = [];
+    const blocks = [], ready = [], unread = [];
     const wait = deps.wait || (ms => new Promise(r => setTimeout(r, ms)));
     const readRecord = deps.readRecord || reviews.readRecord;
     const reviewDir = deps.reviewDir || path.join(os.homedir(), '.claude', 'queue', 'reviews');
@@ -169,6 +182,7 @@ async function waiting(deps = {}) {
       try { prs = q.pages(run, `repos/${repo}/pulls?state=open&per_page=100`).flat(); }
       catch (e) {
         ok = false;
+        unread.push(name);
         blocks.push(`${name}: could not read (${clean(q.firstLine(e))})`);
         continue;
       }
@@ -183,9 +197,13 @@ async function waiting(deps = {}) {
       let checks = {};
       if (eligible.length) {
         try {
-          const fields = eligible.map(({ pr }) => `p${pr.number}: pullRequest(number: ${pr.number}) { headRefOid commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }`).join(' ');
+          const fields = eligible.map(({ pr }) => `p${pr.number}: pullRequest(number: ${pr.number}) { headRefOid commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { ... on CheckRun { name startedAt } } } } } } } latestOpinionatedReviews(first: 100) { nodes { state author { login } } } timelineItems(last: 1, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]) { nodes { ... on BaseRefChangedEvent { createdAt } ... on AutomaticBaseChangeSucceededEvent { createdAt } } } }`).join(' ');
           checks = q.api(run, 'graphql', '-f', `query={repository(owner: "${q.OWNER}", name: "${name}") { ${fields} }}`).data.repository || {};
-        } catch { /* unknown checks are not ready */ }
+        } catch (e) { // unknown checks are not ready
+          ok = false;
+          unread.push(name);
+          blocks.push(`${name}: could not read the checks (${clean(q.firstLine(e))})`);
+        }
       }
       const read = ({ pr }) => {
         try { return validName && validNumber(pr.number) ? q.api(run, `repos/${repo}/pulls/${pr.number}`) : undefined; } catch { /* not ready */ }
@@ -198,7 +216,7 @@ async function waiting(deps = {}) {
       }
       const lines = ordered.map((item, i) => {
         const { pr } = item, full = fulls[i];
-        const facts = whyFacts(run, repo, config, pr, full), status = [];
+        const facts = whyFacts(run, repo, config, full || pr, full), status = [];
         const sha = pr.head?.sha;
         const check = checks[`p${pr.number}`];
         if (!full) status.push('could not read PR');
@@ -210,26 +228,35 @@ async function waiting(deps = {}) {
         if (!validName || !validNumber(pr.number) || !/^[0-9a-f]{40}$/.test(sha || '')) status.push('invalid repo, number or head');
         if (check?.headRefOid !== sha) status.push('head or checks could not be verified');
         else if (check?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state !== 'SUCCESS') status.push('checks are not successful');
+        else if (checksStale(check)) status.push('checks ran before its base changed: close and reopen it');
+        const against = (check?.latestOpinionatedReviews?.nodes || []).filter(r => r.state === 'CHANGES_REQUESTED').map(r => clean(r.author?.login || 'unknown'));
+        if (against.length) status.push(`changes requested by ${against.join(', ')}`);
+        const holds = ((full || pr).labels || []).map(l => l.name).filter(n => q.HOLD_LABELS.includes(n) && !q.OWNER_LABELS.includes(n));
+        if (holds.length) status.push(`labelled ${holds.map(clean).join(', ')}`);
         let recorded = [];
         if (/^[0-9a-f]{40}$/.test(sha || '') && validName) {
           try { recorded = Object.values(readRecord(reviews.recordFile(reviewDir, repo, sha))).filter(r => r && r.pr === pr.number); }
           catch { status.push('recorded reviews could not be read'); }
         }
-        if (recorded.some(r => requestsChanges(r.text || '') || (!r.ok && !reviews.asksOwner(r.text || '')))) status.push('recorded review needs changes');
+        if (recorded.some(r => requestsChanges(said(r)) || (!r.ok && !reviews.asksOwner(said(r))))) status.push('recorded review needs changes');
         const missingReview = !recorded.length ? "no recorded review of this head: read the PR's review comments first" : '';
         if (full && !status.length && full.user?.login === q.OWNER && full.head?.repo?.full_name === repo && !full.draft && full.base?.ref === 'develop' && full.mergeable === true && pr.user?.login === q.OWNER && pr.head?.repo?.full_name === repo && !pr.draft && pr.base?.ref === 'develop')
-          ready.push({ name, pr, sha, facts, missingReview });
+          ready.push({ name, pr, sha, admin: config.admin, facts, missingReview, needs: extractSections(full.body || pr.body || '').needs.some(l => l.trim()) ? 'read its "Needs the owner" above first' : '' });
         return formatPr(run, name, config, item, facts, status);
       });
       blocks.push([`${name}:`, ...lines].join('\n'));
     }
     const list = ['Merge list (in this order):'];
+    if (unread.length) list.push(`Incomplete: could not read ${unread.join(', ')}.`);
     if (!ready.length) list.push('Nothing is ready.');
     else {
-      for (const { name, pr, facts, missingReview } of ready)
-        list.push(`${name}#${pr.number}  ${clean(pr.title)} — ${[...facts, missingReview].filter(Boolean).join('; ') || 'nothing marked'}`);
+      for (const { name, pr, facts, missingReview, needs } of ready)
+        list.push(`${name}#${pr.number}  ${clean(pr.title)} — ${[...facts, needs, missingReview].filter(Boolean).join('; ') || 'nothing marked'}`);
       list.push('Base develop was checked when this list was printed. Agents cannot run this command: the merge-gate hook blocks gh pr merge.');
-      list.push(ready.map(({ name, pr, sha }) => `gh pr merge ${pr.number} -R ${q.OWNER}/${name} --merge --match-head-commit ${sha}`).join(' && \\\n'));
+      // Its branch rules ask for an approval nobody can give yet, so the plain command would be refused.
+      const byHand = ready.filter(r => r.admin), plain = ready.filter(r => !r.admin);
+      if (byHand.length) list.push('GitHub wants an approval nobody can give yet, so merge these on their pages, at the commit shown:', ...byHand.map(({ name, pr, sha }) => `https://github.com/${q.OWNER}/${name}/pull/${pr.number} at ${sha.slice(0, 7)}`));
+      if (plain.length) list.push(plain.map(({ name, pr, sha }) => `gh pr merge ${pr.number} -R ${q.OWNER}/${name} --merge --match-head-commit ${sha}`).join(' && \\\n'));
     }
     return { ok, text: [...blocks, list.join('\n')].join('\n\n') };
   } catch (e) {
