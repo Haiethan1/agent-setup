@@ -118,6 +118,20 @@ async function main() {
   retry.closeAllConnections();
   retry.close();
 
+  // A reset that has passed holds nothing back, a reading that is not a list is an error, and workers are counted once in 10 seconds.
+  let counts = 0, reading = [{ name: 'Claude', window: '5-hour', used: 95, resetsAt: Date.now() - 1000 }];
+  const past = ui.server({ secret, dir, run: async () => ({ text: '' }), rows: () => [], liveCount: () => { counts++; return 0; }, limits: () => reading });
+  const pastPort = await listen(past, '127.0.0.1');
+  const getPast = async suffix => (await fetch(`http://127.0.0.1:${pastPort}/api/state${suffix}`, { headers: { authorization: good } })).json();
+  assert.strictEqual((await getPast('')).limitGate, null);
+  reading = null;
+  await getPast('?fresh');
+  const broken = await getPast('');
+  assert.ok(broken.limits[0].error && !broken.limitsReading);
+  assert.strictEqual(counts, 1);
+  past.closeAllConnections();
+  past.close();
+
   const unknown = ui.server({ secret, dir, run: async () => ({ text: '' }), rows: () => [], liveCount: () => { throw new Error('offline'); },
     limits: () => [{ name: 'Claude', window: '5-hour', used: 73, resetsAt: 2000000000000 }] });
   const unknownPort = await listen(unknown, '127.0.0.1');

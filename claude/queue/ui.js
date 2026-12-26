@@ -149,17 +149,14 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
   const expected = digest(`Bearer ${secret}`);
   const status = cached(5 * 60000, () => run(['status']));
   const workers = cached(60000, () => rows(q.readState(dir)));
-  let readings = null, readAt = 0, pending = false, failed = false, refreshPending = false;
+  const running = cached(10000, liveCount); // the page asks every 2 seconds while the limits are read
+  let readings = null, readAt = 0, pending = false, failed = false;
   function usage(fresh) {
-    if (fresh && pending) refreshPending = true;
     if (!pending && (fresh || !readings || Date.now() - readAt > (failed ? 2 : 5) * 60000)) {
       pending = true;
-      Promise.resolve().then(limits).then(value => {
-        readings = value; readAt = Date.now(); failed = value.some(r => Object.hasOwn(r, 'error'));
-      }, e => { readings = [{ name: 'Limits', error: q.firstLine(e) || 'reading failed' }]; readAt = Date.now(); failed = true; }).finally(() => {
-        pending = false;
-        if (refreshPending) { refreshPending = false; usage(true); }
-      });
+      Promise.resolve().then(limits).then(value => { failed = value.some(r => Object.hasOwn(r, 'error')); readings = value; })
+        .catch(e => { failed = true; readings = [{ name: 'Limits', error: q.firstLine(e) || 'reading failed' }]; })
+        .finally(() => { readAt = Date.now(); pending = false; });
     }
     return readings;
   }
@@ -182,9 +179,10 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
         const fresh = query === 'fresh';
         const state = q.readState(dir);
         usage(fresh);
-        const [plan, list, count] = await Promise.all([status(fresh), workers(fresh), Promise.resolve().then(liveCount).catch(() => null)]);
+        const [plan, list, count] = await Promise.all([status(fresh), workers(fresh), running().catch(() => null)]);
         const settings = q.readSettings(dir);
-        const claude = window => { const r = readings?.find(x => x.name === 'Claude' && x.window === window && !Object.hasOwn(x, 'error') && Number.isFinite(x.used)); return r && { used: r.used, resets_at: r.resetsAt == null ? null : r.resetsAt / 1000 }; };
+        // A limit whose reset has passed no longer holds anything back.
+        const claude = window => { const r = readings?.find(x => x.name === 'Claude' && x.window === window && !Object.hasOwn(x, 'error') && Number.isFinite(x.used) && x.resetsAt > Date.now()); return r && { used: r.used, resets_at: r.resetsAt / 1000 }; };
         const week = claude('weekly'), five = claude('5-hour');
         const waits = five && count != null && w.fiveGate(five, count);
         const gate = [(week && w.weekGate(week, settings)) || (waits && `New issues wait: Claude ${waits}`) || (week && w.weekPriorityGate(week, settings)),
