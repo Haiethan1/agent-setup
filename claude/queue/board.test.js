@@ -10,6 +10,7 @@ for (const [issue, facts, expected] of [
   [ready, { waiting: true }, 'waiting on the owner'],
   [ready, { merged: true }, 'merged'],
   [ready, { released: true }, 'released'],
+  [{ status: 'Blocked', why: 'blocked by r#2' }, {}, 'queued'],
   [{ status: 'Held', why: 'held' }, {}, 'waiting on the owner'],
   [{ status: 'Not approved' }, { working: true }, 'working'],
   [ready, { working: true, waiting: true }, 'waiting on the owner'],
@@ -36,8 +37,8 @@ function boardFixture(mode) {
     OWNER: 'owner', REPOS: { bad: {}, good: {} }, firstLine: e => e.message,
     readRepo: (run, name) => { if (name === 'bad') throw Error('offline'); return { release: { list: [1] }, issues: [issue] }; },
     plan: () => ({ judged: [{ key: 'good#1', number: 1, title: 'title', listed: true, status: 'Merged', why: 'closed' }] }),
-    api: () => ({ data: { repository: { i1: { closedByPullRequestsReferences: { pageInfo: { hasNextPage: false }, nodes: [pr('a')] } } } } }),
-    pages: () => [[]],
+    api: () => ({ data: { repository: { i1: { closedByPullRequestsReferences: { pageInfo: { hasNextPage: false }, nodes: [{ ...pr('a'), repository: { nameWithOwner: mode === 'foreign' ? 'owner/other' : 'owner/good' } }] } } } } }),
+    pages: () => [[]], resume: () => {},
   };
   const login = () => (...args) => {
     if (args[0] === 'pr') return '[]';
@@ -54,3 +55,33 @@ for (const mode of ['failure', 'mismatch']) {
   assert.strictEqual(good.items[0].reason, 'release state unknown');
 }
 assert.strictEqual(boardFixture('complete')[1].items[0].column, 'released');
+assert.strictEqual(boardFixture('mismatch')[1].ahead, 2);
+assert.strictEqual(boardFixture('foreign')[1].items[0].reason, 'release state unknown');
+
+// Open issues, judged by the queue's real rules.
+{
+  const real = require('./queue'), at = '2026-01-01T00:00:00Z';
+  const labelled = names => ({ labels: { nodes: names.map(name => ({ name })) }, timelineItems: { nodes: names.map(name => ({ createdAt: at, actor: { login: real.OWNER }, label: { name, updatedAt: at } })) } });
+  const issue = (number, names, over = {}) => ({ number, title: `t${number}`, state: 'OPEN', stateReason: null, ...labelled(names), subIssues: { totalCount: 0 }, assignees: { nodes: [] },
+    blockedBy: { nodes: [] }, closedByPullRequestsReferences: { nodes: [] }, lastEditedAt: null, renames: { nodes: [] }, ...over });
+  const withPr = n => ({ closedByPullRequestsReferences: { nodes: [{ number: n, state: 'OPEN' }] } });
+  const issues = [
+    issue(1, ['agent:developing'], withPr(101)), // handed off: goes back to a worker
+    issue(2, ['agent:developing'], withPr(102)), // a worker has it
+    issue(3, ['agent:reviewing'], withPr(103)), // finished
+    issue(4, ['agent:ready'], { blockedBy: { nodes: [{ number: 2, state: 'OPEN', repository: { name: 'party-games' } }] } }),
+    issue(5, [], { state: 'CLOSED', stateReason: 'NOT_PLANNED' }),
+    issue(6, [], { subIssues: { totalCount: 2 } }),
+  ];
+  const prs = [101, 102, 103].map(number => ({ number, body: '## Needs the owner\n   \nlook at it' }));
+  const q = { ...real, REPOS: { 'party-games': {} }, readRepo: () => ({ name: 'party-games', release: { list: issues.map(i => i.number) }, issues }), pages: () => [prs],
+    api: () => ({ data: { repository: { i5: { closedByPullRequestsReferences: { pageInfo: { hasNextPage: false }, nodes: [] } } } } }) };
+  const state = { held: {}, taken: [], handoff: {}, workers: { 'party-games#1': { handedOff: true, approved: at }, 'party-games#2': { approved: at }, 'party-games#3': { finished: true } } };
+  const login = () => (...args) => args[0] === 'pr' ? '[{"mergedAt":"2026-01-02"},{"mergedAt":"2026-01-03"}]' : '[{"ahead_by":0,"commits":[]}]';
+  const [board] = readBoard(state, { q, login, waiting: { ...require('./waiting'), whyFacts: () => [] } });
+  assert.ok(!board.error, board.error);
+  assert.deepStrictEqual(Object.fromEntries(board.items.map(i => [i.key.split('#')[1], i.column])), { 1: 'queued', 2: 'working', 3: 'waiting on the owner', 4: 'queued' });
+  assert.match(board.items.find(i => i.key.endsWith('#3')).reason, /; look at it$/);
+  assert.strictEqual(board.lastRelease, '2026-01-03');
+}
+assert.strictEqual(typeof require('./waiting').whyFacts, 'function');

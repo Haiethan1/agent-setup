@@ -82,6 +82,8 @@ async function load(fresh) {
     $('limit-gate').textContent = s.limitGate || '';
     $('limits').replaceChildren(...(s.limits ? s.limits.map(r => el('li', r.name + (r.window ? ' ' + r.window : '') + ': ' +
       (Object.hasOwn(r, 'error') ? (r.error.trim() || 'reading failed') : (r.used == null ? 'unknown' : Math.round(r.used) + '%') + ' used, resets ' + (r.resetsAt == null ? 'unknown' : new Date(r.resetsAt).toLocaleString()) + (r.old ? ' (may be old)' : '')))) : [el('li', 'Reading limits…')]));
+    // Rebuilt on every read, so remember which columns were opened or closed by hand.
+    const folds = new Map([...$('board').querySelectorAll('details')].map(d => [d.dataset.key, d.open]));
     $('board').replaceChildren(...(s.board ? s.board.map(repo => {
       const section = el('section', '');
       section.append(el('h3', repo.name));
@@ -92,7 +94,8 @@ async function load(fresh) {
       const columns = el('div', ''); columns.className = 'columns';
       for (const name of ['not approved', 'queued', 'working', 'waiting on the owner', 'merged', 'released']) {
         const items = repo.items.filter(i => i.column === name), col = el('details', ''), list = el('ul', '');
-        col.open = items.length > 0 && !['merged', 'released'].includes(name);
+        col.dataset.key = repo.name + ' ' + name + ' ' + items.length;
+        col.open = folds.get(col.dataset.key) ?? (items.length > 0 && !['merged', 'released'].includes(name));
         list.replaceChildren(...items.map(i => el('li', i.key + ': ' + i.title + (i.reason ? ' — ' + (i.reason.length > 200 ? i.reason.slice(0, 200) + '…' : i.reason) : ''))));
         col.append(el('summary', name + ' (' + items.length + ')'), list); columns.append(col);
       }

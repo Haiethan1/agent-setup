@@ -5,7 +5,7 @@ function column(issue, facts) {
   if (facts.waiting) return 'waiting on the owner';
   if (facts.working) return 'working';
   if (issue.status === 'Not approved') return 'not approved';
-  if (issue.status === 'Ready' && !issue.why) return 'queued';
+  if (issue.status === 'Blocked' || (issue.status === 'Ready' && !issue.why)) return 'queued'; // approved, and waits for another issue
   return 'waiting on the owner';
 }
 
@@ -21,12 +21,14 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
   return Object.entries(q.REPOS).map(([name, config]) => {
     try {
       run ||= login();
+      q.resume(state); // in memory only: a handed-off issue is queued again, as "queue status" says
       const repo = q.readRepo(run, name, state);
-      const judged = q.plan([repo], state).judged.filter(i => i.listed);
+      // An umbrella's sub-issues are the work, and a cancelled issue is not going to be released.
+      const judged = q.plan([repo], state).judged.filter(i => i.listed && !['Umbrella', 'Cancelled'].includes(i.status));
       const closed = repo.issues.filter(i => repo.release?.list.includes(i.number) && i.state !== 'OPEN');
       let closing = {};
       if (closed.length) {
-        const fields = closed.map(i => `i${i.number}:issue(number:${i.number}){closedByPullRequestsReferences(first:100,includeClosedPrs:true){pageInfo{hasNextPage} nodes{state baseRefName mergeCommit{oid}}}}`).join(' ');
+        const fields = closed.map(i => `i${i.number}:issue(number:${i.number}){closedByPullRequestsReferences(first:100,includeClosedPrs:true){pageInfo{hasNextPage} nodes{state repository{nameWithOwner} baseRefName mergeCommit{oid}}}}`).join(' ');
         const result = q.api(run, 'graphql', '-f', `query={repository(owner:"${q.OWNER}",name:"${name}"){${fields}}}`);
         if (result.errors || !result.data?.repository) throw new Error('could not read closing PRs');
         closing = result.data.repository;
@@ -39,21 +41,24 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
         const shas = pages.flatMap(p => p.commits.map(c => c.sha));
         if (!Number.isInteger(ahead) || shas.length !== ahead || new Set(shas).size !== ahead) throw new Error('incomplete comparison');
         commits = new Set(shas);
-      } catch { ahead = null; }
-      const releases = JSON.parse(run('pr', 'list', '-R', `${q.OWNER}/${name}`, '--state', 'merged', '--base', 'main', '--head', 'develop', '--limit', '1', '--json', 'mergedAt'));
-      const lastRelease = releases[0]?.mergedAt || null;
+      } catch { if (!Number.isInteger(ahead)) ahead = null; }
+      const releases = JSON.parse(run('pr', 'list', '-R', `${q.OWNER}/${name}`, '--state', 'merged', '--base', 'main', '--head', 'develop', '--limit', '30', '--json', 'mergedAt'));
+      const lastRelease = releases.map(r => r.mergedAt).sort().at(-1) || null;
       const openPrs = q.pages(run, `repos/${q.OWNER}/${name}/pulls?state=open&per_page=100`).flat();
       const items = judged.map(issue => {
         const source = repo.issues.find(i => i.number === issue.number);
         let facts = {}, reason = issue.why || '';
         if (source.state !== 'OPEN') {
-          facts = releaseState(closing[`i${issue.number}`].closedByPullRequestsReferences.nodes, commits);
+          // Another repo's commits are not in this comparison, so its PRs prove nothing about this release.
+          facts = releaseState(closing[`i${issue.number}`].closedByPullRequestsReferences.nodes
+            .map(p => p.repository?.nameWithOwner === `${q.OWNER}/${name}` ? p : { ...p, baseRefName: null }), commits);
           reason = facts.reason || '';
         } else {
           const linked = new Set(source.closedByPullRequestsReferences.nodes.filter(p => p.state === 'OPEN').map(p => p.number));
           const prs = openPrs.filter(pr => linked.has(pr.number));
-          const reasons = prs.flatMap(pr => [...waiting.whyFacts(run, `${q.OWNER}/${name}`, config, pr), ...waiting.extractSections(pr.body).needs]).filter(Boolean);
-          if (reasons.length) { facts.waiting = true; reason = reasons.join('; '); }
+          const reasons = prs.flatMap(pr => [...waiting.whyFacts(run, `${q.OWNER}/${name}`, config, pr), ...waiting.extractSections(pr.body).needs]).filter(r => r.trim());
+          // While a worker has it, or will get it back, the PR is not the owner's yet.
+          if (reasons.length && !['Developing', 'Ready'].includes(issue.status)) { facts.waiting = true; reason = [issue.why, ...reasons].filter(Boolean).join('; '); }
           facts.working = ['Developing', 'Reviewing'].includes(issue.status);
         }
         return { key: issue.key, title: issue.title, column: column(issue, facts), reason };
