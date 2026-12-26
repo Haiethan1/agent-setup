@@ -361,6 +361,21 @@ function claudeUsage(base = process.env.AI_DASH_DATA || path.join(os.homedir(), 
 
 const readUsage = read => read() ?? q.refuse('Claude usage is unknown: use any Claude session so its status line saves a reading, then try again');
 
+// A raised weekly stop ends with the week it was set in.
+const raisedStop = (week, settings) => sameWindow(settings.weekly_stop?.resets_at, week.resets_at) ? settings.weekly_stop.percent : WEEKLY_STOP;
+
+// Why nothing starts, or null. The queue page shows the same text (#123).
+function weekGate(week, settings) {
+  const stop = Math.min(raisedStop(week, settings), HANDOFF_WEEK); // a worker started above it would hand off at once
+  return week.used >= stop ? `Claude weekly usage is ${week.used}%, and nothing starts at ${stop}%` : null;
+}
+
+// Why no more issues start in this 5-hour window, or null.
+function fiveGate(five, workers) {
+  const need = five.used + PER_WORKER * workers;
+  return need >= FIVE_HOUR_STOP ? `5-hour usage is ${five.used}% and ${workers} worker(s) are running (${need}% of ${FIVE_HOUR_STOP}%)` : null;
+}
+
 function issueOf(spec) {
   const { repo, number } = q.target(spec);
   const name = repo.split('/')[1];
@@ -985,12 +1000,11 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
   const reading = usage();
   if (tick && reading == null) tick.quiet = true;
   const { five_hour: five, seven_day: week, fresh } = readUsage(() => reading);
-  // A raised weekly stop ends with the week it was set in.
-  const raised = sameWindow(settings.weekly_stop?.resets_at, week.resets_at) ? settings.weekly_stop.percent : WEEKLY_STOP;
-  const stop = Math.min(raised, HANDOFF_WEEK); // a worker started above it would hand off at once
-  if (week.used >= stop) {
+  const raised = raisedStop(week, settings);
+  const gate = weekGate(week, settings);
+  if (gate) {
     if (tick) tick.quiet = true;
-    q.refuse(`Claude weekly usage is ${week.used}%, and nothing starts at ${stop}%`);
+    q.refuse(gate);
   }
   const max = fresh ? Math.min(MAX_WORKERS, Math.max(1, Math.floor(settings.max_workers) || 1)) : 1;
   if (only) {
@@ -1057,8 +1071,8 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
       continue;
     }
     if (slots.length >= max) { lines.push(fresh ? `all ${max} worker slots are taken` : 'no fresh usage reading, so only one worker runs: run "queue start" again after any Claude session has worked a little'); break; }
-    const need = five.used + PER_WORKER * slots.length;
-    if (need >= FIVE_HOUR_STOP) { lines.push(`${key} waits: 5-hour usage is ${five.used}% and ${slots.length} worker(s) are running (${need}% of ${FIVE_HOUR_STOP}%)`); break; }
+    const full = fiveGate(five, slots.length);
+    if (full) { lines.push(`${key} waits: ${full}`); break; }
     if (slots.filter(n => ofRepo(repo).test(n)).length >= (q.REPOS[repo].cap ?? max)) { lines.push(`${key} waits: ${repo} is at its limit`); continue; }
     tried.add(key);
     const aside = startOver || before?.aside; // still owed if an earlier try failed before it was done
@@ -1164,4 +1178,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')}${b === 'automerge' ? '' : ' (for new workers)'}`];
 });
 
-module.exports = { CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };
+module.exports = { CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, weekGate, fiveGate, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };

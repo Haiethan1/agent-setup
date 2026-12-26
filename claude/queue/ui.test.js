@@ -24,7 +24,15 @@ async function main() {
   assert.strictEqual(ui.token(file), secret, 'kept across restarts');
 
   const ran = [];
-  const app = ui.server({ secret, dir, run: async args => { ran.push(args); return { ok: true, text: 'fake' }; }, rows: () => [{ key: 'party-games#1' }] });
+  let limitReads = 0;
+  const readings = [
+    { name: 'Claude', window: '5-hour', used: 12, resetsAt: 2000000000000, old: true },
+    { name: 'Claude', window: 'weekly', used: 99, resetsAt: 2000000000000, old: true },
+    { name: 'Codex', error: 'unavailable' },
+    { name: 'Gemini', window: 'weekly', used: 34, resetsAt: 2000000000000, old: false },
+  ];
+  const limits = async () => { limitReads++; return readings; };
+  const app = ui.server({ secret, dir, run: async args => { ran.push(args); return { ok: true, text: 'fake' }; }, rows: () => [{ key: 'party-games#1' }], limits });
   const port = await listen(app, '127.0.0.1');
   const call = async (url, { auth, args, body } = {}) => {
     const res = await fetch(`http://127.0.0.1:${port}${url}`, { method: args || body ? 'POST' : 'GET', headers: auth ? { authorization: auth } : {}, body: body ?? (args && JSON.stringify({ args })) });
@@ -39,6 +47,7 @@ async function main() {
   }
   assert.strictEqual((await call(`/api/state?token=${secret}`)).code, 401);
   assert.deepStrictEqual(ran, []);
+  assert.strictEqual(limitReads, 0);
 
   const page = await call('/');
   assert.strictEqual(page.code, 200);
@@ -48,6 +57,10 @@ async function main() {
   const state = JSON.parse((await call('/api/state', { auth: good })).text);
   assert.deepStrictEqual([state.local, state.on, state.paused, state.status.text, state.workers[0].key], [true, false, false, 'fake', 'party-games#1']);
   assert.ok(state.settings.max_workers);
+  assert.deepStrictEqual(state.limits, readings);
+  assert.match(state.limitGate, /Claude weekly usage is 99%/);
+  await call('/api/state?fresh', { auth: good });
+  assert.strictEqual(limitReads, 1);
   assert.deepStrictEqual(ran, [['status']]);
 
   // Only the page's own commands.
@@ -64,8 +77,33 @@ async function main() {
   app.closeAllConnections();
   app.close();
 
+  // The 5-hour window is named too, counting running workers only.
+  const busy = ui.server({ secret, dir, run: async () => ({ ok: true, text: '' }), rows: () => [{ key: 'a#1', live: true }, { key: 'a#2', live: false }],
+    limits: () => [{ name: 'Claude', window: '5-hour', used: 73, resetsAt: 2000000000000 }] });
+  const busyPort = await listen(busy, '127.0.0.1');
+  const waiting = await (await fetch(`http://127.0.0.1:${busyPort}/api/state`, { headers: { authorization: good } })).json();
+  assert.match(waiting.limitGate, /New issues wait: Claude 5-hour usage is 73% and 1 worker/);
+  busy.closeAllConnections();
+  busy.close();
+
+  // A slow limits read cannot hold up the stop command.
+  let finishLimits, startedLimits;
+  const started = new Promise(resolve => { startedLimits = resolve; });
+  const slow = ui.server({ secret, dir, run: async () => ({ ok: true, text: 'stopped' }), rows: () => [],
+    limits: () => new Promise(resolve => { finishLimits = resolve; startedLimits(); }) });
+  const slowPort = await listen(slow, '127.0.0.1');
+  const slowState = fetch(`http://127.0.0.1:${slowPort}/api/state`, { headers: { authorization: good } });
+  await started;
+  const stopped = await fetch(`http://127.0.0.1:${slowPort}/api/command`, { method: 'POST',
+    headers: { authorization: good }, body: JSON.stringify({ args: ['stop'] }), signal: AbortSignal.timeout(1000) });
+  assert.strictEqual((await stopped.json()).text, 'stopped');
+  finishLimits([]);
+  await slowState;
+  slow.closeAllConnections();
+  slow.close();
+
   // Without fake rows they are read in a thread; with no workers that asks GitHub nothing.
-  const real = ui.server({ secret, dir, run: async () => ({ ok: true, text: '' }) });
+  const real = ui.server({ secret, dir, run: async () => ({ ok: true, text: '' }), limits });
   const at2 = await listen(real, '127.0.0.1');
   const answer = await (await fetch(`http://127.0.0.1:${at2}/api/state`, { headers: { authorization: good } })).json();
   assert.deepStrictEqual(answer.workers, []);

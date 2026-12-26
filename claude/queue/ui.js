@@ -44,6 +44,14 @@ function allowed(args) {
 const cli = args => new Promise(done => execFile(process.execPath, [path.join(__dirname, 'queue.js'), ...args], { maxBuffer: 16 << 20 },
   (error, stdout, stderr) => done({ ok: !error, text: `${stdout}${stderr}`.trim() })));
 
+// Limits may run synchronous quota commands; keep them out of the server process.
+const readLimits = () => new Promise((resolve, reject) => execFile(process.execPath,
+  [path.join(__dirname, '../skills/limits/scripts/limits.js'), '--json'], { timeout: 130000, maxBuffer: 1 << 20 },
+  (error, stdout) => {
+    if (error) return reject(error);
+    try { resolve(JSON.parse(stdout)); } catch (e) { reject(e); }
+  }));
+
 // The branch in a worker's folder, read as plain files: git run there would obey what the worker planted.
 function branchOf(key, trees = path.dirname(w.notePath(key))) {
   const number = key.split('#')[1];
@@ -118,7 +126,7 @@ function workerRows(state, { live = () => w.statuses(), login = q.DEPS.login, br
       let pr = null, error = liveError;
       try { pr = prOf(run ||= login(), key); } catch (e) { error = q.firstLine(e); }
       const facts = { live: agents.has(r.name) || Boolean(liveError), status: agents.get(r.name), branch: branch(key), pr };
-      return { key, branch: facts.branch, stage: stage(r, facts), pr: pr && { number: pr.number, url: pr.url }, ...(error && { error }) };
+      return { key, live: agents.has(r.name), branch: facts.branch, stage: stage(r, facts), pr: pr && { number: pr.number, url: pr.url }, ...(error && { error }) };
     });
 }
 
@@ -136,10 +144,11 @@ function cached(ms, read) {
   return get;
 }
 
-function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, page = path.join(__dirname, 'ui.html') }) {
+function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, limits = readLimits, page = path.join(__dirname, 'ui.html') }) {
   const expected = digest(`Bearer ${secret}`);
   const status = cached(5 * 60000, () => run(['status']));
   const workers = cached(60000, () => rows(q.readState(dir)));
+  const usage = cached(5 * 60000, () => Promise.resolve().then(limits).catch(e => [{ name: 'Limits', error: q.firstLine(e) }]));
   const send = (res, code, body, type = 'application/json', extra = {}) => {
     res.writeHead(code, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', ...extra });
     res.end(type === 'application/json' ? JSON.stringify(body) : body);
@@ -158,10 +167,15 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, pag
       if (req.method === 'GET' && url === '/api/state') {
         const fresh = query === 'fresh';
         const state = q.readState(dir);
-        const [plan, list] = await Promise.all([status(fresh), workers(fresh)]);
+        const [plan, list, readings] = await Promise.all([status(fresh), workers(fresh), usage(false)]);
+        const settings = q.readSettings(dir);
+        const claude = window => { const r = readings.find(x => x.name === 'Claude' && x.window === window && !x.error); return r && { used: r.used, resets_at: r.resetsAt / 1000 }; };
+        const week = claude('weekly'), five = claude('5-hour');
+        const waits = five && w.fiveGate(five, list.filter(r => r.live).length);
+        const gate = (week && w.weekGate(week, settings)) || (waits && `New issues wait: Claude ${waits}`) || null;
         // A browser on this Mac must not keep the token: workers can read its files.
         const local = req.socket.remoteAddress === req.socket.localAddress;
-        return send(res, 200, { local, on: Boolean(state.on), paused: Boolean(state.paused), settings: q.readSettings(dir), repos: Object.keys(q.REPOS), workers: list, status: plan });
+        return send(res, 200, { local, on: Boolean(state.on), paused: Boolean(state.paused), settings, repos: Object.keys(q.REPOS), workers: list, status: plan, limits: readings, limitGate: gate });
       }
       if (req.method === 'POST' && url === '/api/command') {
         let body = '';

@@ -32,6 +32,9 @@
     <button data-issue="start">Start it</button><button data-issue="stop">Stop it</button>
   </p>
   <pre id="output" role="status"></pre>
+  <h2>Usage limits</h2>
+  <p id="limit-gate"></p>
+  <ul id="limits"></ul>
   <h2>Workers</h2>
   <ul id="workers"></ul>
   <h2>Next issues and skipped ones</h2>
@@ -70,6 +73,9 @@ async function load(fresh) {
     $('running').textContent = (s.on ? 'On' : 'Off') + (s.paused ? ', paused' : '');
     $('settings').textContent = JSON.stringify(s.settings, null, 2);
     $('status').textContent = s.status.text;
+    $('limit-gate').textContent = s.limitGate || '';
+    $('limits').replaceChildren(...s.limits.map(r => el('li', r.name + (r.window ? ' ' + r.window : '') + ': ' +
+      (r.error ? r.error : Math.round(r.used) + '% used, resets ' + new Date(r.resetsAt).toLocaleString() + (r.old ? ' (may be old)' : '')))));
     if (!$('repo').options.length) {
       $('repo').replaceChildren(...s.repos.map(r => el('option', r)));
       $('max').value = s.settings.max_workers;
