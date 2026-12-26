@@ -28,7 +28,7 @@ function main() {
     write(path.join(root, 'claude/skills/codex/scripts/codex-run.js'), "const model = process.env.CODEX_MODEL ?? 'gpt-6.1-terra';\n");
     write(path.join(root, 'agy/AGENTS.md'), '# Worker rules\n');
 
-    // Instruction files (intentionally leave ~/.codex/AGENTS.md and repo/CLAUDE.md missing)
+    // Instruction files (~/.codex/AGENTS.md and repo/CLAUDE.md are missing on purpose)
     const inc = path.join(root, 'claude/CLAUDE.md');
     write(path.join(home, '.claude/CLAUDE.md'), `@${inc}\n`);
     write(inc, '# Global\n@RTK.md\n');
@@ -67,7 +67,9 @@ function main() {
 
     // 3. Missing instruction files and broken settings file are reported without crashing.
     assert.ok(view.flags.some(f => f.kind === 'missing-instruction' && f.message.includes(path.join(home, '.codex/AGENTS.md'))));
-    assert.ok(view.flags.some(f => f.kind === 'missing-instruction' && f.message.includes(path.join(repo, 'CLAUDE.md'))));
+    // With no CLAUDE.md, Claude Code reads AGENTS.md: nothing is missing.
+    assert.deepStrictEqual(view.repos[0].instructions['Claude Code'].map(f => f.path), [path.join(repo, 'AGENTS.md')]);
+    assert.ok(!view.flags.some(f => f.message.includes(path.join(repo, 'CLAUDE.md'))));
     assert.strictEqual(view.repos[0].settings[0].status, 'error');
     assert.strictEqual(view.repos[0].settings[0].reason, 'invalid JSON');
 
@@ -194,14 +196,15 @@ function main() {
       `model = "${TOML_SECRET}"`,
     ].join('\n'));
 
-    // 5. Symlink to .env refused via realpathSync; non-text extension skipped without reading or flagging.
+    // 5. Symlink to .env refused via realpathSync; other files are listed but not opened.
     const envTarget = path.join(dir, '.env');
     write(envTarget, '@should-not-follow.md\nSECRET=1\n');
     fs.symlinkSync(envTarget, path.join(manifestRepo, 'innocent.md'));
     write(path.join(manifestRepo, 'script.js'), '@also-not-followed.md\n');
+    for (let i = 1; i <= 5; i++) write(path.join(manifestRepo, `hop${i}.md`), `@hop${i + 1}.md\n`);
     write(path.join(manifestRepo, 'readme.markdown'), '# Md\n');
-    write(path.join(manifestRepo, 'NOEXT'), '# NoExt\n');
-    write(path.join(manifestRepo, 'CLAUDE.md'), '@innocent.md\n@script.js\n@readme.markdown\n@NOEXT\n');
+    write(path.join(manifestRepo, 'NOEXT'), '@not-followed-either.md\n');
+    write(path.join(manifestRepo, 'CLAUDE.md'), '@innocent.md\n@script.js\n@readme.markdown\n@NOEXT\nAsk @someone about @types/node.\n@hop1.md\n');
 
     // 6. Own repo: top-level missing AGENTS.md not flagged, missing import from existing CLAUDE.md still flagged.
     write(path.join(root, 'CLAUDE.md'), '@missing-from-root.md\n');
@@ -233,10 +236,11 @@ function main() {
     // Assert 5
     const mi = mv.instructions['Claude Code'];
     assert.deepStrictEqual(mi.map(f => [path.basename(f.path), f.status]), [
-      ['CLAUDE.md', 'ok'], ['innocent.md', 'error'], ['script.js', 'skipped'], ['readme.markdown', 'ok'], ['NOEXT', 'ok'],
+      ['CLAUDE.md', 'ok'], ['innocent.md', 'error'], ['script.js', 'ok'], ['readme.markdown', 'ok'], ['NOEXT', 'ok'],
+      ['hop1.md', 'ok'], ['hop2.md', 'ok'], ['hop3.md', 'ok'], ['hop4.md', 'ok'],
     ]);
     assert.ok(mi.find(f => path.basename(f.path) === 'innocent.md').reason === '.env skipped');
-    assert.ok(!view.flags.some(f => f.message.includes('script.js')));
+    assert.ok(!view.flags.some(f => /script\.js|followed|someone|types/.test(f.message)));
 
     // Assert 6
     assert.ok(view.flags.some(f => f.kind === 'missing-instruction' && f.message.includes(path.join(root, 'missing-from-root.md'))));
