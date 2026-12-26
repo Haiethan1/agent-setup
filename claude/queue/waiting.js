@@ -215,7 +215,7 @@ async function waiting(deps = {}) {
       const lines = ordered.map((item, i) => {
         const { pr } = item, full = fulls[i];
         const status = [];
-        const facts = whyFacts(run, repo, config, full || pr, full, () => { status.push('protected files: could not check'); missed(); });
+        const facts = whyFacts(run, repo, config, full || pr, full || null, () => { status.push('protected files: could not check'); missed(); });
         const sha = pr.head?.sha;
         const check = checks[`p${pr.number}`];
         if (!full) { status.push('could not read PR'); missed(); }
