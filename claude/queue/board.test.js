@@ -64,7 +64,7 @@ assert.strictEqual(boardFixture('foreign')[1].items[0].reason, 'release state un
   const labelled = names => ({ labels: { nodes: names.map(name => ({ name })) }, timelineItems: { nodes: names.map(name => ({ createdAt: at, actor: { login: real.OWNER }, label: { name, updatedAt: at } })) } });
   const issue = (number, names, over = {}) => ({ number, title: `t${number}`, state: 'OPEN', stateReason: null, ...labelled(names), subIssues: { totalCount: 0 }, assignees: { nodes: [] },
     blockedBy: { nodes: [] }, closedByPullRequestsReferences: { nodes: [] }, lastEditedAt: null, renames: { nodes: [] }, ...over });
-  const withPr = n => ({ closedByPullRequestsReferences: { nodes: [{ number: n, state: 'OPEN' }] } });
+  const withPr = (n, repo = 'party-games') => ({ closedByPullRequestsReferences: { nodes: [{ number: n, state: 'OPEN', repository: { nameWithOwner: `${real.OWNER}/${repo}` } }] } });
   const issues = [
     issue(1, ['agent:developing'], withPr(101)), // handed off: goes back to a worker
     issue(2, ['agent:developing'], withPr(102)), // a worker has it
@@ -72,15 +72,18 @@ assert.strictEqual(boardFixture('foreign')[1].items[0].reason, 'release state un
     issue(4, ['agent:ready'], { blockedBy: { nodes: [{ number: 2, state: 'OPEN', repository: { name: 'party-games' } }] } }),
     issue(5, [], { state: 'CLOSED', stateReason: 'NOT_PLANNED' }),
     issue(6, [], { subIssues: { totalCount: 2 } }),
+    issue(7, ['agent:developing'], withPr(102)), // stopped by hand: the label stays
+    issue(8, ['agent:reviewing'], withPr(103, 'ValorantApp')), // another repo's PR of that number
   ];
   const prs = [101, 102, 103].map(number => ({ number, body: '## Needs the owner\n   \nlook at it' }));
   const q = { ...real, REPOS: { 'party-games': {} }, readRepo: () => ({ name: 'party-games', release: { list: issues.map(i => i.number) }, issues }), pages: () => [prs],
     api: () => ({ data: { repository: { i5: { closedByPullRequestsReferences: { pageInfo: { hasNextPage: false }, nodes: [] } } } } }) };
-  const state = { held: {}, taken: [], handoff: {}, workers: { 'party-games#1': { handedOff: true, approved: at }, 'party-games#2': { approved: at }, 'party-games#3': { finished: true } } };
+  const state = { held: {}, taken: [], handoff: {}, workers: { 'party-games#1': { handedOff: true, approved: at }, 'party-games#2': { approved: at }, 'party-games#3': { finished: true }, 'party-games#7': { stopped: true, approved: at }, 'party-games#8': { finished: true } } };
   const login = () => (...args) => args[0] === 'pr' ? '[{"mergedAt":"2026-01-02"},{"mergedAt":"2026-01-03"}]' : '[{"ahead_by":0,"commits":[]}]';
   const [board] = readBoard(state, { q, login, waiting: { ...require('./waiting'), whyFacts: () => [] } });
   assert.ok(!board.error, board.error);
-  assert.deepStrictEqual(Object.fromEntries(board.items.map(i => [i.key.split('#')[1], i.column])), { 1: 'queued', 2: 'working', 3: 'waiting on the owner', 4: 'queued' });
+  assert.deepStrictEqual(Object.fromEntries(board.items.map(i => [i.key.split('#')[1], i.column])), { 1: 'queued', 2: 'working', 3: 'waiting on the owner', 4: 'queued', 7: 'waiting on the owner', 8: 'working' });
+  assert.match(board.items.find(i => i.key.endsWith('#7')).reason, /^stopped: /);
   assert.match(board.items.find(i => i.key.endsWith('#3')).reason, /; look at it$/);
   assert.strictEqual(board.lastRelease, '2026-01-03');
 }

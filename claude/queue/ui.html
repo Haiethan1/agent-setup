@@ -94,7 +94,7 @@ async function load(fresh) {
       const columns = el('div', ''); columns.className = 'columns';
       for (const name of ['not approved', 'queued', 'working', 'waiting on the owner', 'merged', 'released']) {
         const items = repo.items.filter(i => i.column === name), col = el('details', ''), list = el('ul', '');
-        col.dataset.key = repo.name + ' ' + name + ' ' + items.length;
+        col.dataset.key = repo.name + ' ' + name + (items.length ? '' : ' empty');
         col.open = folds.get(col.dataset.key) ?? (items.length > 0 && !['merged', 'released'].includes(name));
         list.replaceChildren(...items.map(i => el('li', i.key + ': ' + i.title + (i.reason ? ' — ' + (i.reason.length > 200 ? i.reason.slice(0, 200) + '…' : i.reason) : ''))));
         col.append(el('summary', name + ' (' + items.length + ')'), list); columns.append(col);

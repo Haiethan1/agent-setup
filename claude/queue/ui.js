@@ -131,9 +131,11 @@ function workerRows(state, { live = () => w.statuses(), login = q.DEPS.login, br
 }
 
 // gh and hc run synchronously: in a thread of their own, so "Stop all" never waits for GitHub.
-const rowsInThread = state => new Promise((done, fail) => new Worker(__filename, { workerData: { rows: state } }).once('message', done).once('error', fail));
-const boardInThread = state => new Promise((done, fail) => new Worker(__filename, { workerData: { board: state } }).once('message', done).once('error', fail));
-const countInThread = () => new Promise((done, fail) => new Worker(__filename, { workerData: { count: true } }).once('message', done).once('error', fail));
+const inThread = workerData => new Promise((done, fail) => new Worker(__filename, { workerData }).once('message', done).once('error', fail)
+  .once('exit', () => fail(new Error('the reading stopped without an answer'))));
+const rowsInThread = state => inThread({ rows: state });
+const boardInThread = state => inThread({ board: state });
+const countInThread = () => inThread({ count: true });
 
 // One run at a time, and the answer is kept for a while: each one asks GitHub.
 function cached(ms, read) {

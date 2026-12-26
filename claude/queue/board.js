@@ -25,7 +25,8 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
       const repo = q.readRepo(run, name, state);
       // An umbrella's sub-issues are the work, and a cancelled issue is not going to be released.
       const judged = q.plan([repo], state).judged.filter(i => i.listed && !['Umbrella', 'Cancelled'].includes(i.status));
-      const closed = repo.issues.filter(i => repo.release?.list.includes(i.number) && i.state !== 'OPEN');
+      const shown = new Set(judged.map(i => i.number));
+      const closed = repo.issues.filter(i => shown.has(i.number) && i.state !== 'OPEN');
       let closing = {};
       if (closed.length) {
         const fields = closed.map(i => `i${i.number}:issue(number:${i.number}){closedByPullRequestsReferences(first:100,includeClosedPrs:true){pageInfo{hasNextPage} nodes{state repository{nameWithOwner} baseRefName mergeCommit{oid}}}}`).join(' ');
@@ -53,13 +54,17 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
           facts = releaseState(closing[`i${issue.number}`].closedByPullRequestsReferences.nodes
             .map(p => p.repository?.nameWithOwner === `${q.OWNER}/${name}` ? p : { ...p, baseRefName: null }), commits);
           reason = facts.reason || '';
+        } else if (issue.status === 'Developing' && (state.workers?.[issue.key]?.stopped || (state.workers?.[issue.key]?.handedOff && state.workers[issue.key].parked))) {
+          facts.waiting = true; // the label stays, but nothing runs until the owner starts it again
+          reason = `stopped: "queue start ${issue.key}" continues it`;
+        } else if (['Developing', 'Ready'].includes(issue.status)) { // a worker has it, or will get it back: its PR is not the owner's yet
+          facts.working = issue.status === 'Developing';
         } else {
-          const linked = new Set(source.closedByPullRequestsReferences.nodes.filter(p => p.state === 'OPEN').map(p => p.number));
+          const linked = new Set(source.closedByPullRequestsReferences.nodes.filter(p => p.state === 'OPEN' && p.repository?.nameWithOwner === `${q.OWNER}/${name}`).map(p => p.number));
           const prs = openPrs.filter(pr => linked.has(pr.number));
           const reasons = prs.flatMap(pr => [...waiting.whyFacts(run, `${q.OWNER}/${name}`, config, pr), ...waiting.extractSections(pr.body).needs]).filter(r => r.trim());
-          // While a worker has it, or will get it back, the PR is not the owner's yet.
-          if (reasons.length && !['Developing', 'Ready'].includes(issue.status)) { facts.waiting = true; reason = [issue.why, ...reasons].filter(Boolean).join('; '); }
-          facts.working = ['Developing', 'Reviewing'].includes(issue.status);
+          if (reasons.length) { facts.waiting = true; reason = [issue.why, ...reasons].filter(Boolean).join('; '); }
+          facts.working = issue.status === 'Reviewing';
         }
         return { key: issue.key, title: issue.title, column: column(issue, facts), reason };
       });

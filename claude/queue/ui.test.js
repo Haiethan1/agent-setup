@@ -113,12 +113,13 @@ async function main() {
   slow.close();
 
   let attempts = 0;
-  const retry = ui.server({ secret, dir, board: () => [], run: async () => ({ text: '' }), rows: () => [], liveCount: () => 0,
+  const retry = ui.server({ secret, dir, board: () => { throw new Error('board offline'); }, run: async () => ({ text: '' }), rows: () => [], liveCount: () => 0,
     limits: () => { if (++attempts === 1) throw new Error('offline'); return [{ name: 'Claude', window: 'weekly', used: 85, resetsAt: 2000000000000 }]; } });
   const retryPort = await listen(retry, '127.0.0.1');
   const getRetry = async suffix => (await fetch(`http://127.0.0.1:${retryPort}/api/state${suffix}`, { headers: { authorization: good } })).json();
   assert.match((await getRetry('')).limits[0].error, /offline/);
   await getRetry('');
+  assert.match(JSON.stringify((await getRetry('')).board), /board offline/);
   assert.strictEqual(attempts, 1); // a failed reading is kept for a while too
   assert.match((await getRetry('?fresh')).limitGate, /only gemini-best and urgent issues start/);
   assert.strictEqual(attempts, 2);
