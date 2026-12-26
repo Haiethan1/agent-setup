@@ -39,6 +39,7 @@ function main() {
     // Skills (shared + Claude-only)
     write(path.join(home, '.claude/skills/shared/SKILL.md'), 'ok\n');
     write(path.join(home, '.gemini/config/skills/shared/SKILL.md'), 'ok\n');
+    write(path.join(home, '.agents/skills/shared/SKILL.md'), 'ok\n');
     write(path.join(home, '.claude/skills/claude-only/SKILL.md'), 'ok\n');
 
     // Settings: user secret + broken JSON in repo settings.json + leftover AGY_MODEL override in repo settings.local.json
@@ -151,6 +152,95 @@ function main() {
     assert.ok(json.repos.some(r => r.name === 'agent-setup'));
     assert.ok(text.includes('== Repo: agent-setup'));
     assert.ok(!view.flags.some(f => f.kind === 'missing-instruction' && f.message.startsWith('agent-setup (')));
+  });
+
+  // Reviewer fixes 1-6 (one assertion group each, temp dirs only).
+  withTemp(dir => {
+    const home = path.join(dir, 'home');
+    const root = path.join(dir, 'agent-setup');
+    const manifestRepo = path.join(dir, 'manifest-repo');
+    const dotClaudeRepo = path.join(dir, 'dot-claude-repo');
+    const TOML_SECRET = 'TOML_SECRET_NEVER_PRINT_999';
+
+    write(path.join(home, '.gemini/config/AGENTS.md'), '# G\n');
+    write(path.join(home, '.codex/AGENTS.md'), '# C\n');
+    write(path.join(root, 'agy/AGENTS.md'), '# W\n');
+    write(path.join(root, 'claude/skills/codex/scripts/codex-run.js'), "const model = process.env.CODEX_MODEL ?? 'gpt-6.1-terra';\n");
+
+    // 1. .agents/skills.json resolves relative to repo root, honors exclude, listed for Gemini with Codex note.
+    write(path.join(manifestRepo, 'AGENTS.md'), '# M\n');
+    write(path.join(manifestRepo, 'CLAUDE.md'), '# M\n');
+    write(path.join(manifestRepo, '.claude/skills/keep-me/SKILL.md'), 'ok\n');
+    write(path.join(manifestRepo, '.claude/skills/deploy-nas/SKILL.md'), 'ok\n');
+    write(path.join(manifestRepo, '.agents/skills.json'), JSON.stringify({
+      entries: [{ path: '.claude/skills', exclude: ['deploy-nas'] }],
+    }));
+
+    // 2. Codex user skills from ~/.agents/skills included in listing and user mismatch check.
+    write(path.join(home, '.agents/skills/codex-only-shared/SKILL.md'), 'ok\n');
+
+    // 3. .claude/CLAUDE.md (without root CLAUDE.md) and CLAUDE.local.md loaded with imports; absence not flagged.
+    write(path.join(dotClaudeRepo, 'AGENTS.md'), '# D\n');
+    write(path.join(dotClaudeRepo, '.claude/CLAUDE.md'), '@sub.md\n');
+    write(path.join(dotClaudeRepo, '.claude/sub.md'), '# Sub\n');
+    write(path.join(dotClaudeRepo, 'CLAUDE.local.md'), '@local-note.txt\n');
+    write(path.join(dotClaudeRepo, 'local-note.txt'), '# Local\n');
+
+    // 4. Codex direct default model read only from top-level model before first [section].
+    write(path.join(home, '.codex/config.toml'), [
+      `api_key = "${TOML_SECRET}"`,
+      'model = "gpt-5.4-direct"',
+      '[profiles.other]',
+      `model = "${TOML_SECRET}"`,
+    ].join('\n'));
+
+    // 5. Symlink to .env refused via realpathSync; non-text extension skipped without reading or flagging.
+    const envTarget = path.join(dir, '.env');
+    write(envTarget, '@should-not-follow.md\nSECRET=1\n');
+    fs.symlinkSync(envTarget, path.join(manifestRepo, 'innocent.md'));
+    write(path.join(manifestRepo, 'script.js'), '@also-not-followed.md\n');
+    write(path.join(manifestRepo, 'readme.markdown'), '# Md\n');
+    write(path.join(manifestRepo, 'NOEXT'), '# NoExt\n');
+    write(path.join(manifestRepo, 'CLAUDE.md'), '@innocent.md\n@script.js\n@readme.markdown\n@NOEXT\n');
+
+    // 6. Own repo: top-level missing AGENTS.md not flagged, missing import from existing CLAUDE.md still flagged.
+    write(path.join(root, 'CLAUDE.md'), '@missing-from-root.md\n');
+
+    const view = agentsView(home, [root, manifestRepo, dotClaudeRepo], { root });
+    const text = formatText(view);
+    const json = JSON.stringify(view);
+
+    // Assert 1
+    const mv = view.repos.find(r => r.name === 'manifest-repo');
+    assert.deepStrictEqual(mv.skills['Gemini via agy'].skills, ['keep-me']);
+    assert.ok(text.includes('Codex note: .agents/skills.json not checked for Codex'));
+
+    // Assert 2
+    assert.deepStrictEqual(view.agents.find(a => a.name === 'Codex').skills, ['codex-only-shared']);
+    assert.ok(view.flags.some(f => f.kind === 'skill-mismatch' && f.message === 'codex-only-shared: only in Gemini via agy, Codex'));
+
+    // Assert 3
+    const dv = view.repos.find(r => r.name === 'dot-claude-repo');
+    assert.deepStrictEqual(dv.instructions['Claude Code'].map(f => [path.basename(f.path), f.status]), [
+      ['CLAUDE.md', 'ok'], ['sub.md', 'ok'], ['CLAUDE.local.md', 'ok'], ['local-note.txt', 'ok'],
+    ]);
+    assert.ok(!view.flags.some(f => f.kind === 'missing-instruction' && f.message.startsWith('dot-claude-repo (')));
+
+    // Assert 4
+    assert.ok(text.includes('default (codex started directly): gpt-5.4-direct'));
+    assert.ok(!text.includes(TOML_SECRET) && !json.includes(TOML_SECRET));
+
+    // Assert 5
+    const mi = mv.instructions['Claude Code'];
+    assert.deepStrictEqual(mi.map(f => [path.basename(f.path), f.status]), [
+      ['CLAUDE.md', 'ok'], ['innocent.md', 'error'], ['script.js', 'skipped'], ['readme.markdown', 'ok'], ['NOEXT', 'ok'],
+    ]);
+    assert.ok(mi.find(f => path.basename(f.path) === 'innocent.md').reason === '.env skipped');
+    assert.ok(!view.flags.some(f => f.message.includes('script.js')));
+
+    // Assert 6
+    assert.ok(view.flags.some(f => f.kind === 'missing-instruction' && f.message.includes(path.join(root, 'missing-from-root.md'))));
+    assert.ok(!view.flags.some(f => f.kind === 'missing-instruction' && f.message.endsWith(path.join(root, 'AGENTS.md'))));
   });
 
   console.log('ok');
