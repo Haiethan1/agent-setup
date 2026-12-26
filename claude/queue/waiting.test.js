@@ -55,6 +55,7 @@ function makeGh(data, calls = []) {
       const { jobs } = q.REPOS[ciRepo], open = data.prs[ciRepo];
       if (/^commits\/\w+\/pulls/.test(ci)) return JSON.stringify([open.filter(p => ci.includes(p.head.sha))]);
       if (/^issues\/\d+\/events/.test(ci)) return JSON.stringify([data.events?.[ci.split('/')[1]] ?? []]);
+      if (ci.startsWith('activity') && data.failActivity) throw new Error('activity unavailable');
       if (ci.startsWith('activity')) return JSON.stringify(open.filter(p => ci.includes(`${encodeURIComponent(`refs/heads/${p.head.ref}`)}&`))
         .map(p => ({ activity_type: 'branch_creation', after: p.head.sha, actor: { login: data.pushers?.[p.number] ?? OWNER } })));
       if (ci.startsWith('actions/runs?')) {
@@ -65,6 +66,8 @@ function makeGh(data, calls = []) {
       const id = Number(ci.split('/')[2]);
       if (ci.startsWith('actions/runs/')) return JSON.stringify([{ jobs: (data.jobs?.[id] ?? jobs).map(name => ({ name, id: id * 100 + jobs.indexOf(name), conclusion: 'success' })) }]);
       const replay = jobs[id % 100] === 'replay', python = q.REPOS[ciRepo].results;
+      if (data.failLog === (replay ? 'replay' : 'test-guard')) throw new Error('log unavailable');
+      if (data.logs?.[replay ? 'replay' : 'test-guard'] !== undefined) return data.logs[replay ? 'replay' : 'test-guard'];
       return [`##[group]Run ${python ? 'python' : 'pnpm guard'} --base "origin/develop"`, replay ? 'IDENTICAL: same' : data.guard?.[Math.floor(id / 100)]
         ?? (python ? 'No removed assertions, new [Ignore]s, deleted tests or re-approved snapshots.' : 'No test-weakening findings (origin/develop...HEAD).')].join('\n');
     }
@@ -265,7 +268,8 @@ async function main() {
       [`${repoName}#51`]: [{ filename: 'secret/config.txt' }],
     };
     const out = await waiting({ login: makeGh({ prs, files, failPrFiles: [`${repoName}#52`] }) });
-    assert.strictEqual(out.ok, true, out.text);
+    assert.strictEqual(out.ok, false, out.text);
+    assert.match(out.text, new RegExp(`Incomplete: could not read ${repoName}`));
     assert.match(out.text, /needs-owner/);
     assert.match(out.text, /draft/);
     assert.match(out.text, /protected files, the owner merges: secret\/config\.txt/);
@@ -486,8 +490,8 @@ async function main() {
     const down = await waiting({ login: makeGh({ ...data, failGraph: true }), readRecord });
     assert.strictEqual(down.ok, false);
     assert.match(down.text, /Incomplete: could not read ValorantApp, party-games\.\nNothing is ready/);
-    // An owner's merge is recorded with an added objection; the reviewer's own objection still counts.
-    for (const [text, listed] of [['MERGE: owner\nVERDICT: ok\n\nVERDICT: changes needed', true], ['MERGE: owner\nVERDICT: changes needed', false],
+    // Only non-Claude runners append an objection to owner-merge reviews.
+    for (const [text, listed] of [['MERGE: owner\nVERDICT: ok\n\nVERDICT: changes needed', true], ['MERGE: owner\nVERDICT: ok\nVERDICT: changes needed', true], ['MERGE: owner\nVERDICT: changes needed\nVERDICT: changes needed', false],
       ['VERDICT: ok\nVERDICT: changes needed', false], ['VERDICT: changes needed\nMERGE: owner\nVERDICT: ok\nVERDICT: changes needed', false]]) {
       const res = await waiting({ login: makeGh(data), readRecord: file => file.includes(sha(205)) ? { Gemini: { pr: 205, ok: false, text } } : {} });
       assert.strictEqual(/gh pr merge 205 /.test(res.text), listed, text);
@@ -500,6 +504,83 @@ async function main() {
     const noCi = await waiting({ login: makeGh({ ...data, failRuns: 205 }), readRecord });
     assert.strictEqual(noCi.ok, false);
     assert.doesNotMatch(noCi.text, /gh pr merge 205 /);
+  }
+
+  // Unreadable results, wrong bases, and incomplete replay cannot enter the command.
+  {
+    const sha = 'a'.repeat(40), pr = makePr('ValorantApp', 401, { sha });
+    const prs = { ValorantApp: [pr] };
+    const base = '##[group]Run python --base "origin/develop"\n';
+    for (const extra of [
+      { logs: { 'test-guard': '##[group]Run python --base "origin/main"\n2 finding(s)' } },
+      { logs: { 'test-guard': base + 'unknown' } },
+      { failLog: 'test-guard' }, { failLog: 'replay' },
+      { logs: { replay: base + 'SKIPPED: unavailable' } },
+      { logs: { replay: base + 'DIFFERENT: changed' } },
+    ]) {
+      const out = await waiting({ login: makeGh({ prs, ...extra }) });
+      assert.doesNotMatch(out.text, /gh pr merge 401 /, JSON.stringify(extra));
+    }
+    pr.body = '## Check before release\nCheck the change';
+    const different = await waiting({ login: makeGh({ prs, logs: { replay: base + 'DIFFERENT: changed' } }) });
+    assert.match(different.text, /gh pr merge 401 /);
+    assert.match(different.text, /DIFFERENT: changed/);
+    const findings = base + '2 finding(s)';
+    const both = await waiting({ login: makeGh({ prs, logs: { 'test-guard': findings, replay: base + 'DIFFERENT: changed' } }) });
+    assert.match(both.text, /the test-weakening guard has findings/);
+    assert.match(both.text, /DIFFERENT: changed/);
+    assert.match(both.text, /gh pr merge 401 /);
+    const skipped = await waiting({ login: makeGh({ prs, logs: { 'test-guard': findings, replay: base + 'SKIPPED: unavailable' } }) });
+    assert.match(skipped.text, /the test-weakening guard has findings/);
+    assert.match(skipped.text, /the replay was skipped/);
+    assert.doesNotMatch(skipped.text, /gh pr merge 401 /);
+    for (const failure of [{ failFiles: ['ValorantApp'] }, { failPrFiles: ['ValorantApp#401'] }]) {
+      const out = await waiting({ login: makeGh({ prs, ...failure }) });
+      assert.match(out.text, /Incomplete: could not read ValorantApp/);
+      assert.doesNotMatch(out.text, /gh pr merge 401 /);
+    }
+    const doubled = await waiting({ login: makeGh({ prs }), readRecord: () => ({ Gemini: { pr: 401, ok: false, text: 'MERGE: owner\nVERDICT: changes needed\nVERDICT: changes needed' } }) });
+    assert.doesNotMatch(doubled.text, /gh pr merge 401 /);
+    const history = await waiting({ login: makeGh({ prs, failActivity: true }) });
+    assert.match(history.text, /push history could not be read/);
+    assert.doesNotMatch(history.text, /gh pr merge 401 /);
+    const objection = await waiting({ login: makeGh({ prs }), readRecord: () => ({ Claude: { pr: 401, ok: false, text: 'MERGE: owner\nVERDICT: ok\nVERDICT: changes needed' } }) });
+    assert.match(objection.text, /recorded review needs changes/);
+    assert.doesNotMatch(objection.text, /gh pr merge 401 /);
+    const calls = [];
+    const down = await waiting({ login: makeGh({ prs, failGraph: true }, calls) });
+    assert.strictEqual(calls.filter(a => /\/pulls\/401$/.test(a[1])).length, 0);
+    assert.strictEqual((down.text.match(/ValorantApp:/g) || []).length, 1);
+    pr.mergeable = null;
+    let reads = 0;
+    const gh = makeGh({ prs });
+    const retry = await waiting({ login: () => { const run = gh(); return (...args) => {
+      if (/\/pulls\/401$/.test(args[1]) && ++reads === 2) throw new Error('retry failed');
+      return run(...args);
+    }; }, wait: async () => {} });
+    assert.strictEqual(reads, 2);
+    assert.match(retry.text, /could not read PR/);
+    assert.match(retry.text, /Incomplete: could not read ValorantApp/);
+    assert.doesNotMatch(retry.text, /gh pr merge 401 /);
+    pr.draft = true;
+    let waits = 0;
+    await waiting({ login: makeGh({ prs }), wait: async () => { waits++; } });
+    assert.strictEqual(waits, 0);
+    q.REPOS['manual-test'] = { merge: false, jobs: [] };
+    q.REPOS['no-results-test'] = { jobs: [], results: false, guard: false };
+    try {
+      const manual = makePr('manual-test', 402, { sha: 'b'.repeat(40) });
+      manual.mergeable = null;
+      const plain = makePr('no-results-test', 403, { sha: 'c'.repeat(40) });
+      const calls = [];
+      const out = await waiting({ login: makeGh({ prs: { 'manual-test': [manual], 'no-results-test': [plain] } }, calls), wait: async () => { waits++; } });
+      assert.strictEqual(waits, 0);
+      assert.match(out.text, /gh pr merge 403 /);
+      assert.ok(!calls.some(a => /\/actions\/jobs\//.test(a[1])));
+    } finally {
+      delete q.REPOS['manual-test'];
+      delete q.REPOS['no-results-test'];
+    }
   }
 
   console.log('waiting: ok');

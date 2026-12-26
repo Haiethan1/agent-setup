@@ -174,7 +174,8 @@ async function checkReviews({ repo, number, config }, { head, closes }, dir, fai
 
 // The guard and the replay pass CI whatever they find, so their logs are read.
 // A DIFFERENT replay may merge: the reviews judge it, and the owner checks it before releasing.
-function checkResults(run, repo, jobs, body, config) {
+// `finding` lets `queue waiting` note guard findings and still read the replay; a merge always refuses on them.
+function checkResults(run, repo, jobs, body, config, finding = refuse) {
   const log = (name, command = 'python') => {
     const text = run('api', `repos/${repo}/actions/jobs/${jobs.get(name)}/logs`, '--allow-escape-sequences');
     const lines = text.split(/\r?\n/).map(l => l.replace(/^\s*\d{4}-\d\d-\d\dT[\d:.]+Z /, ''));
@@ -184,14 +185,15 @@ function checkResults(run, repo, jobs, body, config) {
   };
   const guard = log('test-guard', config.results ? 'python' : 'pnpm guard');
   const clean = config.results ? 'No removed assertions, new [Ignore]s, deleted tests or re-approved snapshots.' : 'No test-weakening findings (origin/develop...HEAD).';
-  if (!guard.includes(clean) || guard.some(l => /finding\(s\)|potential test-weakening/.test(l)))
-    refuse('the test-weakening guard has findings, or its result cannot be read');
+  if (guard.some(l => /finding\(s\)|potential test-weakening/.test(l))) finding('the test-weakening guard has findings');
+  else if (!guard.includes(clean)) refuse('the test-weakening guard result cannot be read');
   if (!config.results) return;
   const verdicts = log('replay').filter(l => /^(IDENTICAL|DIFFERENT|SKIPPED)\b/.test(l));
   if (verdicts.length !== 1 || !/^(IDENTICAL|DIFFERENT):/.test(verdicts[0])) refuse(`the replay was skipped or cannot be read (${verdicts.join('; ') || 'no result'})`);
   // The release PR is built from these sections, so a visible change cannot reach the owner unannounced.
   if (verdicts[0].startsWith('DIFFERENT:') && !/^## Check before release[ \t]*\r?\n\s*[^\s#<]/m.test(body || ''))
     refuse('the replay is DIFFERENT and the PR has no "## Check before release" section');
+  return verdicts[0];
 }
 
 // The newest pull_request run of every workflow on this commit must be green, with every expected job.

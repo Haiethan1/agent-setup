@@ -107,10 +107,12 @@ function orderPrs(repo, prs) {
   return ordered;
 }
 
-// A recorded "ok" that leaves the merge to the owner is saved with an objection added after it; read what the reviewer said.
-const said = r => String(r.text || '').replace(/(\nVERDICT: ok\s*)\nVERDICT: changes needed\s*$/, (all, own) => reviews.asksOwner(String(r.text)) ? own : all);
+const said = ([who, r]) => {
+  const text = String(r.text || '');
+  return who !== 'Claude' && reviews.asksOwner(text) ? text.replace(/\nVERDICT: changes needed$/, '') : text;
+};
 
-function whyFacts(run, repo, config, pr, full) {
+function whyFacts(run, repo, config, pr, full, failed = () => {}) {
   const facts = [];
   const labels = (pr.labels || []).map(l => l.name).filter(n => q.OWNER_LABELS.includes(n));
   if (labels.length) facts.push(`labelled ${labels.map(clean).join(', ')}`);
@@ -121,10 +123,12 @@ function whyFacts(run, repo, config, pr, full) {
   if (pr.head?.repo?.full_name !== repo) facts.push('from a fork');
   if (config.merge !== false) {
     try {
-      full ??= q.api(run, `repos/${repo}/pulls/${pr.number}`);
+      if (full === undefined) full = q.api(run, `repos/${repo}/pulls/${pr.number}`); // null: the caller already tried
+      if (!full) throw new Error('PR could not be read');
       q.checkFiles(run, repo, full, 'develop');
     } catch (e) {
-      facts.push(e instanceof q.Refused ? clean(e.message) : 'protected files: could not check');
+      if (e instanceof q.Refused && e.message.startsWith('protected files, the owner merges:')) facts.push(clean(e.message));
+      else { facts.push('protected files: could not check'); failed(); }
     }
   }
   return facts;
@@ -195,6 +199,7 @@ async function waiting(deps = {}) {
           ok = false;
           unread.push(name);
           blocks.push(`${name}: could not read the reviews (${clean(q.firstLine(e))})`);
+          continue;
         }
       }
       const read = ({ pr }) => {
@@ -202,14 +207,15 @@ async function waiting(deps = {}) {
       };
       const fulls = ordered.map(read);
       // GitHub works out whether a PR merges only once it is asked: ask those again after a moment.
-      if (fulls.some(full => full && full.mergeable == null)) {
+      if (config.merge !== false && fulls.some(full => full && !full.draft && full.mergeable == null)) {
         await wait(5000);
-        ordered.forEach((item, i) => { if (fulls[i] && fulls[i].mergeable == null) fulls[i] = read(item); });
+        ordered.forEach((item, i) => { if (fulls[i] && !fulls[i].draft && fulls[i].mergeable == null) fulls[i] = read(item); });
       }
       const missed = () => { ok = false; if (!unread.includes(name)) unread.push(name); };
       const lines = ordered.map((item, i) => {
         const { pr } = item, full = fulls[i];
-        const facts = whyFacts(run, repo, config, full || pr, full), status = [];
+        const status = [];
+        const facts = whyFacts(run, repo, config, full || pr, full, () => { status.push('protected files: could not check'); missed(); });
         const sha = pr.head?.sha;
         const check = checks[`p${pr.number}`];
         if (!full) { status.push('could not read PR'); missed(); }
@@ -226,9 +232,13 @@ async function waiting(deps = {}) {
           try {
             const jobs = q.checkCi(run, repo, full, sha, { ...config, results: false, guard: false });
             if (full.base?.ref === 'develop') {
-              try { q.checkResults(run, repo, jobs, full.body, config); }
-              catch (e) { if (!(e instanceof q.Refused)) throw e; facts.push(clean(e.message)); }
-              if (!onlyOwnerPushed(run, repo, full.head.ref, sha, q.OWNER)) status.push(`cannot show that only ${q.OWNER} pushed to it`);
+              if (config.results || config.guard) {
+                const verdict = q.checkResults(run, repo, jobs, full.body, config, text => facts.push(clean(text)));
+                if (verdict?.startsWith('DIFFERENT:')) facts.push(clean(verdict));
+              }
+              try {
+                if (!onlyOwnerPushed(run, repo, full.head.ref, sha, q.OWNER)) status.push(`cannot show that only ${q.OWNER} pushed to it`);
+              } catch { status.push('push history could not be read'); missed(); }
             }
           } catch (e) {
             if (e instanceof q.Refused) status.push(clean(e.message));
@@ -241,10 +251,10 @@ async function waiting(deps = {}) {
         if (holds.length) status.push(`labelled ${holds.map(clean).join(', ')}`);
         let recorded = [];
         if (/^[0-9a-f]{40}$/.test(sha || '') && validName) {
-          try { recorded = Object.values(readRecord(reviews.recordFile(reviewDir, repo, sha))).filter(r => r && r.pr === pr.number); }
+          try { recorded = Object.entries(readRecord(reviews.recordFile(reviewDir, repo, sha))).filter(([, r]) => r && r.pr === pr.number); }
           catch { status.push('recorded reviews could not be read'); missed(); }
         }
-        if (recorded.some(r => requestsChanges(said(r)) || (!r.ok && !reviews.asksOwner(said(r))))) status.push('recorded review needs changes');
+        if (recorded.some(entry => requestsChanges(said(entry)) || (!entry[1].ok && !reviews.asksOwner(said(entry))))) status.push('recorded review needs changes');
         const asked = recorded.some(r => reviews.asksOwner(said(r))) ? `a recorded review leaves the merge to you (MERGE: owner): read it in ${reviews.recordFile('reviews', repo, sha)} under ~/.claude/queue` : '';
         const missingReview = !recorded.length ? "no recorded review of this head: read the PR's review comments first" : '';
         if (full && !status.length && config.merge !== false && full.user?.login === q.OWNER && full.head?.repo?.full_name === repo && !full.draft && full.base?.ref === 'develop' && full.mergeable === true && pr.user?.login === q.OWNER && pr.head?.repo?.full_name === repo && !pr.draft && pr.base?.ref === 'develop')
