@@ -676,7 +676,7 @@ function launch({ name, cwd, key, repo }) {
     '--', process.execPath, path.join(__dirname, 'queue.js'), 'worker', key]);
 }
 
-const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), busy: () => busyNames(), note: notePath, gemini: () => q.geminiQuota(), codex: () => codexQuota({ cwd: ROOT }).catch(() => null), ping: notify.mac, send: (texts, dir) => notify.discord(texts, { file: path.join(dir, 'discord-webhook') }), setAside, launch, worktree, kill: killWorker, usage: claudeUsage,
+const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), busy: () => busyNames(), note: notePath, gemini: () => q.geminiQuota(), codex: () => codexQuota({ cwd: ROOT }).catch(() => null), ping: notify.mac, send: (texts, dir, log) => notify.discord(texts, { file: path.join(dir, 'discord-webhook'), log: entry => log({ command: 'workers', ...entry }) }), setAside, launch, worktree, kill: killWorker, usage: claudeUsage,
   status: () => statuses(), claudes: () => new Set(marked(processes()).map(p => p.name)), say: (name, text) => out('hc', ['send', name, text]),
   boot: () => Date.now() - os.uptime() * 1000, now: () => Date.now(), signedIn, wait: q.DEPS.wait, patience: 60, summarize, tidy };
 
@@ -744,7 +744,7 @@ async function locked(deps, work, tick) {
           else save(saved);
         }
       }
-      if (saved.outbox.length) save({ ...saved, outbox: await d.send(saved.outbox, d.dir) });
+      if (saved.outbox.length) save({ ...saved, outbox: await d.send(saved.outbox, d.dir, d.log) });
     } catch { /* kept for next time */ }
     held?.close();
   }
