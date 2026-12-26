@@ -27,15 +27,42 @@ async function main() {
   const previous = read()[repo]; code = 2; develop = 'dev3'; await checkAll(deps);
   assert.strictEqual(read()[repo].text, previous.text); await checkAll(deps); assert.strictEqual(calls.length, 4);
   time += 3600000; code = 0; text = 'passes'; await checkAll(deps); assert.strictEqual(calls.length, 5); assert.strictEqual(sent.length, 2);
-  included = [included[0]]; develop = 'dev4'; await checkAll(deps); assert.strictEqual(calls.length, 5); assert.strictEqual(read()[repo].code, 0);
-  state({ on: true, paused: true }); develop = 'dev5'; await checkAll(deps); assert.strictEqual(calls.length, 5);
-  state({ on: false }); await checkAll(deps); assert.strictEqual(calls.length, 5);
-  state({ on: true }); settings({ automerge: Object.fromEntries(names.map(n => [n, false])) }); await checkAll(deps); assert.strictEqual(calls.length, 5);
+  included = [included[0]]; develop = 'dev4'; code = 1; text = '#12 fails on its own: broken'; await checkAll(deps); assert.strictEqual(calls.length, 6); assert.strictEqual(read()[repo].code, 1);
+  state({ on: true, paused: true }); develop = 'dev5'; await checkAll(deps); assert.strictEqual(calls.length, 6);
+  state({ on: false }); await checkAll(deps); assert.strictEqual(calls.length, 6);
+  state({ on: true }); settings({ automerge: Object.fromEntries(names.map(n => [n, false])) }); await checkAll(deps); assert.strictEqual(calls.length, 6);
   if (other) {
     settings({}); included.push({ number: 123, head: 'h123' }); fail = true;
     const lines = await checkAll(deps); assert(lines.some(s => s.includes('broken'))); assert(calls.includes(other));
   }
   fail = false; settings({ automerge: Object.fromEntries(names.slice(1).map(n => [n, false])) });
+  // Each added and removed problem is reported, but an earlier-PR list change is not news.
+  included = [{ number: 13, head: 'a' }, { number: 21, head: 'b' }];
+  code = 1; develop = 'diff1'; text = '#13 passes alone but fails merged after #12: failed';
+  await checkAll(deps); sent.length = 0;
+  develop = 'diff2'; text = '#13 passes alone but fails merged after #12, #15: failed\nconflict: #21 with #20 in file';
+  await checkAll(deps); assert.strictEqual(sent.length, 1); assert.match(sent[0], /#21/);
+  develop = 'diff3'; text = '#13 passes alone but fails merged after #15: failed';
+  await checkAll(deps); assert.strictEqual(sent.length, 2); assert.match(sent[1], /gone: conflict: #21/);
+  // The message is durable in the same file before delivery is attempted.
+  develop = 'durable'; text += '\nconflict: #30 with #31 in file';
+  await checkAll({ ...deps, send: async messages => {
+    assert(read()[repo].outbox.includes(messages[0])); throw Error('delivery failed');
+  } });
+  assert(read()[repo].outbox.some(line => line.includes('#30')));
+  develop = 'failure'; code = 2; text = 'clone failed'; const logs = [];
+  await checkAll({ ...deps, log: entry => logs.push(entry) });
+  assert.match(logs[0].reason, /clone failed/); assert.strictEqual(read()[repo].retry.at, time);
+
+  // Another merge holding the repo is not a failure: the next run tries again.
+  const kept = JSON.stringify(read()[repo]), runs = calls.length;
+  develop = 'busy'; text = 'another queue merge holds this repo';
+  await checkAll(deps); await checkAll(deps);
+  assert.strictEqual(calls.length, runs + 2); assert.strictEqual(JSON.stringify(read()[repo]), kept);
+  // Output of the failed check that looks like a problem line is not one, and long lines are cut.
+  code = 1; sent.length = 0; text = `conflict: #30 with #31 in ${'x'.repeat(3000)}\nsuite: #7 fails on its own`;
+  await checkAll(deps); assert(sent.every(s => s.length < 400 && !s.includes('#7')));
+
   code = 1; text = 'not included: #9\nconflict: #123 with #45 in file\nthe check passes with #12 merged';
   included = [{ number: 12, head: 'h12' }, { number: 123, head: 'h123' }, { number: 45, head: 'h45' }, { number: 9, head: 'h9' }];
   develop = 'dev6'; await checkAll(deps);
@@ -50,7 +77,9 @@ async function main() {
     throw Error(url);
   };
   const block = (out, n) => out.text.split(`${repo}#${n}  `)[1].split(/\n(?=[^ \n])/)[0];
+  develop = 'unavailable'; code = 2; text = 'clone failed'; await checkAll(deps);
   let out = await waiting({ dir, login });
+  assert.match(out.text, /check could not run since .*clone failed/);
   assert.match(block(out, 123), /clashes with/); assert.match(block(out, 45), /clashes with/);
   assert.doesNotMatch(block(out, 12), /clashes with/); assert.doesNotMatch(block(out, 9), /clashes with/);
   prs.find(p => p.number === 123).head.sha = 'changed'; out = await waiting({ dir, login });

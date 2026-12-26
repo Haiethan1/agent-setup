@@ -95,7 +95,6 @@ async function automerge(deps = {}) {
         save();
       }
     }
-    lines.push(...await require('./clashes').checkAll({ ...deps, dir, login, now, tell }));
     save();
     if (saved.outbox.length) {
       try { saved.outbox = (await send(saved.outbox.slice(-50), dir)) || []; } catch { /* kept for next time */ }
@@ -106,6 +105,10 @@ async function automerge(deps = {}) {
   } finally {
     held.close();
   }
+  let checks;
+  try { checks = await (deps.lock || q.lock)(47614, 'another clash check is running'); } catch { return lines; }
+  try { lines.push(...await require('./clashes').checkAll({ ...deps, dir, login, now, log, send })); }
+  finally { checks.close(); }
   return lines;
 }
 

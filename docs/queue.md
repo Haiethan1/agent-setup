@@ -173,7 +173,7 @@ Errors that stop the job itself go to `~/.claude/queue/tick.err`. To remove it: 
 - **Messages:** each held issue, pause, handoff, and finished or blocked worker raises a Mac notification, sent when a `queue` command notices it. For your phone too, create a Discord webhook and save its address in `~/.claude/queue/discord-webhook` (`(umask 077; pbpaste > ~/.claude/queue/discord-webhook)`). Workers can't read that file. Unsent messages are kept and retried.
 - **Pause or take over:** use `queue pause` to stop new launches, or `queue take <repo>#<number>` to stop one worker and claim its issue.
 
-State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/settings.json`. Only one `queue status --comment` or worker command runs at a time (port `47610`), and one `queue merge` per repo (`47611`, `47612`). The web page uses `47620`.
+State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/settings.json`. Only one `queue status --comment` or worker command runs at a time (port `47610`), and one `queue merge` per repo (`47611`, `47612`). Automerge uses `47613`, clash checks use `47614`, and the web page uses `47620`.
 
 ## Current limitations
 

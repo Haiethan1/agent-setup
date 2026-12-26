@@ -140,7 +140,7 @@ function formatPr(run, name, config, { pr, after }, clash) {
   if (clash?.code === 1 && typeof clash.key === 'string' && typeof clash.text === 'string' &&
       clash.key.split(' ').includes(`${pr.number}:${pr.head?.sha}`)) {
     for (const line of splitLines(clash.text)) {
-      if (problem(line) && new RegExp(`#${pr.number}(?!\\d)`).test(line)) facts.push(`clashes with other open PRs: ${clean(line)}`);
+      if (problem(line) && new RegExp(`#${pr.number}(?!\\d)`).test(line.split(' in ')[0])) facts.push(`clashes with other open PRs: ${clean(line)}`);
     }
   }
   const needsQuoted = quoteLines(sections.needs);
@@ -177,12 +177,14 @@ async function waiting(deps = {}) {
         blocks.push(`${name}: could not read (${clean(q.firstLine(e))})`);
         continue;
       }
+      const retry = clashes[name]?.retry;
+      const warning = retry?.reason && Number.isFinite(retry.at) ? `  check could not run since ${new Date(retry.at).toISOString()}: ${clean(retry.reason)}` : '';
       if (!prs.length) {
-        blocks.push(`${name}: no open PRs`);
+        blocks.push([`${name}: no open PRs`, warning].filter(Boolean).join('\n'));
         continue;
       }
       const ordered = orderPrs(repo, prs);
-      blocks.push([`${name}:`, ...ordered.map(item => formatPr(run, name, config, item, clashes[name]))].join('\n'));
+      blocks.push([`${name}:`, ...(warning ? [warning] : []), ...ordered.map(item => formatPr(run, name, config, item, clashes[name]))].join('\n'));
     }
     return { ok, text: blocks.join('\n\n') };
   } catch (e) {
