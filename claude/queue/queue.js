@@ -155,7 +155,7 @@ async function checkReviews({ repo, number, config }, { head, closes }, dir, fai
   const recorded = SECOND.filter(who => now[who]);
   const all = ['Claude', ...recorded].map(who => now[who]).filter(Boolean);
   const fix = now.Claude && recorded.some(who => allowed.includes(who)) && recorded.every(who => allowed.includes(who))
-    && all.every(r => !asksOwner(r.text) && mergeLines(r).length && mergeLines(r).every(l => l.trim() === 'MERGE: claude'))
+    && all.every(r => !asksOwner(r.text) && claudeMay(r))
     && all.every(r => r.ok || requestsChanges(r.text)) && all.some(r => requestsChanges(r.text));
   if (fix) {
     const who = ['Claude', ...recorded].find(name => !now[name].ok);

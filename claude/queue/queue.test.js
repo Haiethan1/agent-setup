@@ -421,8 +421,10 @@ async function main() {
   }
 
   // Only a complete, eligible review that actually requests changes can send a PR back for a fix.
-  for (const [label, mutate, fix] of [
+  for (const [label, mutate, fix, name = 'ValorantApp'] of [
     ['changes needed', s => { s.says.Claude = reply('changes needed'); }, true],
+    ['a repo whose reviews have no merge line', s => { s.says = { Claude: 'VERDICT: changes needed', Gemini: 'VERDICT: ok' }; }, true, 'party-games'],
+    ['an owner merge in such a repo', s => { s.says = { Claude: 'MERGE: owner\nVERDICT: changes needed', Gemini: 'VERDICT: ok' }; }, false, 'party-games'],
     ['owner merge', s => { s.says.Claude = reply('changes needed', 'MERGE: owner'); }, false],
     ['second reviewer asks owner', s => { s.says.Claude = reply('changes needed'); s.says.Gemini = reply('ok', 'MERGE: owner'); }, false],
     ['missing verdict', s => { s.says.Claude = 'looks fine'; }, false],
@@ -430,8 +432,8 @@ async function main() {
     ['missing merge line', s => { s.says.Claude = 'VERDICT: changes needed'; }, false],
     ['red CI', s => { s.says.Claude = reply('changes needed'); s.jobsByRun[10][0].conclusion = 'failure'; }, false],
   ]) {
-    const state = makeState('ValorantApp', mutate);
-    const out = await merge('ValorantApp#12', depsFor(state));
+    const state = makeState(name, mutate);
+    const out = await merge(`${name}#12`, depsFor(state));
     assert.strictEqual(Boolean(out.fix), fix, label);
     if (fix) {
       assert.match(out.findings, /Claude:[\s\S]*VERDICT: changes needed/);

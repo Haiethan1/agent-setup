@@ -1140,8 +1140,9 @@ const handoff = (spec, deps) => locked({ ...PATIENT, ...deps }, async ({ live, d
 
 // Sends a finished issue back to a worker, once per PR, for the changes the queue's own review asks for. The record
 // becomes a handed-off one, so the next "queue start" continues it under the usual gates. Only automerge calls this.
-const fixRound = (key, pr, findings, deps) => locked({ ...PATIENT, ...deps }, async ({ dir }, state, save) => {
+const fixRound = (key, pr, findings, deps) => locked({ ...PATIENT, wanted: () => true, ...deps }, async ({ dir, wanted }, state, save) => {
   const w = state.workers[key];
+  if (!wanted()) q.refuse('paused, stopped or turned off meanwhile'); // the lock can take minutes
   if (state.fixed.includes(pr)) q.refuse(`${pr} already had its fix round`);
   if (!w?.finished || w.cleaned || w.stopped || w.failed || w.reportedBlocked || state.taken.includes(key) || Object.hasOwn(state.held, key)) q.refuse(`${key} is not a finished issue of the queue`);
   const file = findingsPath(dir, w.name);
@@ -1149,7 +1150,7 @@ const fixRound = (key, pr, findings, deps) => locked({ ...PATIENT, ...deps }, as
   fs.writeFileSync(file, `# Reviews of ${pr}\n\n${findings}\n`, { mode: 0o600 });
   // One write to state.json: a crash before it changes nothing, and after it the round is both used and waiting to start.
   state.fixed.push(pr);
-  for (const k of ['finished', 'worked', 'overtime']) delete w[k]; // a fresh 2 hours
+  for (const k of ['finished', 'parked', 'worked', 'overtime']) delete w[k]; // a fresh 2 hours
   Object.assign(w, { handedOff: true, fix: true });
   save();
   return [`${key}: ${pr} goes back to a worker for one fix round`];

@@ -129,8 +129,21 @@ async function main() {
     assert.ok(read().workers['party-games#1'].finished && !read().fixed.length);
     state({ workers });
   }
+  // Paused, or turned off for this repo, while the fix round waits for the queue's lock: silent, and nothing is used up.
   result = () => fixable;
+  const settingsFile = path.join(dir, 'settings.json');
+  const settingsWere = fs.existsSync(settingsFile) ? fs.readFileSync(settingsFile, 'utf8') : '{}';
+  for (const change of [() => state({ workers, paused: true }), () => state({ workers, on: false }),
+    () => fs.writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(settingsWere), automerge: { 'party-games': false } }))]) {
+    const before = sent.length;
+    await fixing({ fixRound: (...args) => { change(); return real(...args); } });
+    assert.ok(read().workers['party-games#1'].finished && !read().fixed.length && sent.length === before);
+    state({ workers });
+    fs.writeFileSync(settingsFile, settingsWere);
+  }
+  state({ workers: { ...workers, 'party-games#1': { ...workers['party-games#1'], parked: true } } }); // was asked to hand off, but finished
   await fixing();
+  assert.ok(!read().workers['party-games#1'].parked);
   assert.match(sent.at(-1), /changes needed.*Sent back to a worker for one fix round/);
   const sentBack = read();
   assert.deepStrictEqual(sentBack.fixed, ['party-games#101']);

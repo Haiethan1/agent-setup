@@ -81,7 +81,8 @@ async function automerge(deps = {}) {
         if (reason === 'another queue merge holds this repo' || (result === 'refused' && !stillWanted())) continue;
         const used = fix && q.readState(dir).fixed.includes(spec);
         if (fix && !used) {
-          const sent = await fixRound(key, spec, findings, { dir });
+          const sent = await fixRound(key, spec, findings, { dir, wanted: stillWanted });
+          if (!sent.ok && !stillWanted()) continue;
           if (!sent.ok) throw new Error(`no fix round: ${sent.text}`);
         }
         const text = `${spec}: ${result === 'merged' ? 'merged' : `${result}: ${reason}`}${fix ? used ? '. Its one automatic fix round is used' : '. Sent back to a worker for one fix round' : ''}`;
