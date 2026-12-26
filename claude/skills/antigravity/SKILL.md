@@ -51,9 +51,9 @@ Use the wrapper (bash). Run it **from the directory the agent should work in**:
 - `read` is plan mode plus sandbox and may run any shell command: it should not edit, but nothing proves it cannot.
 - Output is JSON: `status`, `response`, `usage`, and `denied_actions` (if any tool was blocked).
 - Env overrides: `AGY_MODEL`, `AGY_TIMEOUT` (default 600s), `AGY_FORMAT=text`,
-  `AGY_MIN_QUOTA` (default 3), `AGY_WARN_QUOTA` (default 25).
-- Exit codes: 0 ok, 1 agy error, 2 usage, 3 model id gone, 4 quota low/exhausted,
-  5 non-Gemini model refused, 6 limited GitHub login missing.
+  `AGY_ALLOW_OTHER_GEMINI=1` (when Helium is unavailable), `AGY_MIN_QUOTA` (default 3), `AGY_WARN_QUOTA` (default 25).
+- Exit codes: 0 ok, 1 agy error or empty/invalid response, 2 usage, 3 model id gone, 4 quota low/exhausted,
+  5 model refused, 6 limited GitHub login missing.
 - Use the Bash tool with a generous `timeout` (runs take ~5s to several minutes).
 - **Tracking jobs (important):** for `agy-hc.sh` runs and queue workers, run each agy job as its **own** Bash call with
   `run_in_background: true` and redirect the wrapper's JSON to a scratchpad file
@@ -78,10 +78,10 @@ Use the wrapper (bash). Run it **from the directory the agent should work in**:
 - Always go through the wrapper, not raw `agy`: it sets `MSYS_NO_PATHCONV=1` (Git Bash otherwise
   rewrites args starting with `/` into Windows paths), enforces the model policy, and checks quota.
 
-## Model policy: Gemini only
+## Model policy: Helium only
 
 **Use only Google's own models via agy.** agy also serves Claude, GPT, and GPT-OSS models.
-Never use them, even when Gemini quota is low. The wrapper refuses them (exit 5).
+Never use them, even when Gemini quota is low. The wrapper refuses them (exit 5), including when the override is set.
 
 | Use                               | Model id (as of 2026-12-21, re-check with `agy models`) |
 | --------------------------------- | ------------------------------------------------------- |
@@ -91,7 +91,7 @@ Never use them, even when Gemini quota is low. The wrapper refuses them (exit 5)
 | Trivial / bulk / speed            | `gemini-helium-low`                                   |
 
 Use Helium only (the owner's choice, 2026-12-21): it succeeds Gemini 4 Hydrogen at the same list price.
-`agy models` also still lists `gemini-4-hydrogen-*`; don't use it unless Helium is unavailable.
+`agy models` also still lists `gemini-4-hydrogen-*`; if Helium is unavailable, set `AGY_ALLOW_OTHER_GEMINI=1` to allow other Google models.
 
 **Telemetry** (the owner's Grafana): settings are in `~/.config/agy-otel.env`, loaded by `agy-run.sh` and
 `agy-tab.sh`. A raw `agy` started from a non-interactive shell reports nothing unless it loads that file.
@@ -103,7 +103,7 @@ or whenever a model id errors:
 - Exit **3** / `AGY_MODEL_ERROR` = model id no longer exists. Run `agy models`, pick the closest
   **Google** equivalent, retry with `AGY_MODEL=<id>`, then update this table and the wrapper
   default, and tell the user what changed.
-- New Google model names may not contain "gemini". That's fine: the wrapper only blocks known
+- New Google model names may not contain "gemini". Use the override if Helium is unavailable; the wrapper still blocks known
   third-party names. If `agy models` lists a model you can't confirm is Google's, ask the user.
 
 ## Usage limits (both sides)
