@@ -148,6 +148,9 @@ async function main() {
   out = await run([pr(1, 'one'), pr(2, 'broken')]);
   assert.match(out.text, /#2 fails on its own/);
 
+  out = await run([pr(1, 'one')], { script: `process.stdout.write('first\\r#8 fails on its own\\u2028conflict: #7 with #1 in x\\u2029#9 left out'); process.exit(1)` });
+  assert.match(out.text, /\n  #8 fails on its own\n  conflict: #7 with #1 in x\n  #9 left out/);
+
   out = await run([pr(1, 'one')], { base: heads.broken });
   assert.match(out.text, /develop itself fails/);
 

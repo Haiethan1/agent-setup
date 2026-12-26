@@ -139,8 +139,12 @@ function formatPr(run, name, config, { pr, after }, clash) {
   const facts = whyFacts(run, repo, config, pr);
   if (clash?.code === 1 && typeof clash.key === 'string' && typeof clash.text === 'string' &&
       clash.key.split(' ').includes(`${pr.number}:${pr.head?.sha}`)) {
-    for (const line of splitLines(clash.text)) {
-      if (problem(line) && new RegExp(`#${pr.number}(?!\\d)`).test(line.split(' in ')[0])) facts.push(`clashes with other open PRs: ${clean(line)}`);
+    for (const line of new Set([...splitLines(clash.text), ...(clash.remembered || []).filter(item => item.key?.split(' ').includes(`${pr.number}:${pr.head?.sha}`)).map(item => item.line)])) {
+      const relevant = /^#\d+ left out/.test(line) ? line.startsWith(`#${pr.number} `) : new RegExp(`#${pr.number}(?!\\d)`).test(line.split(' in ')[0]);
+      if (problem(line) && relevant) {
+        const prefix = /^(conflict: |#\d+ passes alone but fails merged after)/.test(line) ? 'clashes with other open PRs' : 'checked with the other open PRs';
+        facts.push(`${prefix}: ${clean(line)}`);
+      }
     }
   }
   const needsQuoted = quoteLines(sections.needs);

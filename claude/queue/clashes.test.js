@@ -60,7 +60,7 @@ async function main() {
   await checkAll(deps); await checkAll(deps);
   assert.strictEqual(calls.length, runs + 2); assert.strictEqual(JSON.stringify(read()[repo]), kept);
   // Output of the failed check that looks like a problem line is not one, and long lines are cut.
-  code = 1; sent.length = 0; text = `conflict: #30 with #31 in ${'x'.repeat(3000)}\nsuite: #7 fails on its own`;
+  code = 1; sent.length = 0; text = `conflict: #30 with #31 in ${'x'.repeat(3000)}\n  #7 fails on its own`;
   await checkAll(deps); assert(sent.every(s => s.length < 400 && !s.includes('#7')));
 
   code = 1; text = 'not included: #9\nconflict: #123 with #45 in file\nthe check passes with #12 merged';
@@ -84,6 +84,47 @@ async function main() {
   assert.doesNotMatch(block(out, 12), /clashes with/); assert.doesNotMatch(block(out, 9), /clashes with/);
   prs.find(p => p.number === 123).head.sha = 'changed'; out = await waiting({ dir, login });
   assert.doesNotMatch(block(out, 123), /clashes with/);
+  prs.find(p => p.number === 123).head.sha = 'h123';
+  // A masked check failure survives other diagnoses until a real pass or a new head.
+  included = [{ number: 12, head: 'h12' }, { number: 123, head: 'h123' }];
+  code = 1; develop = 'hidden1'; text = '#123 fails on its own: failed'; await checkAll(deps);
+  sent.length = 0; develop = 'hidden2'; text = '#12 fails on its own: failed'; await checkAll(deps);
+  assert(sent.some(line => line.includes('#12 fails'))); assert(!sent.some(line => line.includes('gone')));
+  out = await waiting({ dir, login }); assert.match(block(out, 123), /checked with the other open PRs: #123 fails on its own/);
+  // Naming #123 again means #12, checked before it, passes now.
+  sent.length = 0; develop = 'hidden3'; text = '#123 fails on its own: failed'; await checkAll(deps);
+  assert.strictEqual(sent.length, 1); assert.match(sent[0], /gone: #12 fails on its own/);
+  develop = 'hidden4'; text = 'conflict: #123 with #12 in a.js'; await checkAll(deps);
+  sent.length = 0; develop = 'hidden5'; text = 'conflict: #123 with #12 in a.js, b.js'; await checkAll(deps);
+  assert.deepStrictEqual(sent, []);
+  develop = 'hidden6'; text = '#123 left out: it is stacked on #12'; await checkAll(deps);
+  out = await waiting({ dir, login }); assert.match(block(out, 123), /checked with the other open PRs: #123 left out/);
+  assert.doesNotMatch(block(out, 12), /checked with the other open PRs: #123 left out/);
+  sent.length = 0; develop = 'hidden7'; text = 'the check passes with #12 merged\nconflict: #123 with #12 in a.js'; await checkAll(deps);
+  assert(sent.some(line => line.includes('gone: #123 fails on its own')));
+  // A broken develop hides every PR; naming a PR means develop is fixed; a new head clears that PR.
+  develop = 'dev1'; text = '#123 fails on its own: failed'; await checkAll(deps);
+  sent.length = 0; develop = 'dev2'; text = 'develop itself fails, without any PR: failed'; await checkAll(deps);
+  assert(!sent.some(line => line.includes('gone: #123 fails')));
+  sent.length = 0; included[1].head = 'h123-new'; develop = 'dev3'; text = '#12 fails on its own: failed'; await checkAll(deps);
+  assert(sent.some(line => line.includes('gone: develop itself fails'))); assert(sent.some(line => line.includes('gone: #123 fails on its own')));
+  included[1].head = 'h123';
+  // Thrown reads clear an old timed retry and do not trigger a repeat check after recovery.
+  code = 0; develop = 'stable'; text = 'passes'; await checkAll(deps);
+  const stableCalls = calls.length, logs2 = [];
+  develop = 'retry'; code = 2; text = 'clone failed'; await checkAll({ ...deps, log: entry => logs2.push(entry) });
+  develop = 'stable'; fail = true; await checkAll({ ...deps, log: entry => logs2.push(entry) });
+  await checkAll({ ...deps, log: entry => logs2.push(entry) });
+  assert.strictEqual(logs2.filter(entry => entry.reason.includes('broken')).length, 1);
+  assert.strictEqual(read()[repo].retry.key, undefined); assert.strictEqual(read()[repo].retry.until, undefined);
+  fail = false; await checkAll(deps); assert.strictEqual(calls.length, stableCalls + 1);
+  time += 3600000; fail = true; await checkAll({ ...deps, log: entry => logs2.push(entry) });
+  assert.strictEqual(logs2.filter(entry => entry.reason.includes('broken')).length, 2); fail = false;
+  // A stalled delivery keeps only the newest fifty messages.
+  code = 1; develop = 'outbox'; text = Array.from({ length: 60 }, (_, i) => `conflict: #${i + 200} with #12 in file`).join('\n');
+  await checkAll({ ...deps, send: async () => { throw Error('offline'); } });
+  assert.strictEqual(read()[repo].outbox.length, 50);
+  assert(read()[repo].outbox.some(line => line.includes('#259')));
   fs.rmSync(dir, { recursive: true, force: true });
   console.log('clashes: ok');
 }

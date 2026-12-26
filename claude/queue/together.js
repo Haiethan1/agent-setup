@@ -98,7 +98,7 @@ function check(target, prs) {
     for (const [command, ...args] of target.commands) {
       const r = exec(command, ...args);
       if (r.status === 0) continue;
-      const tail = `${r.stdout || ''}${r.stderr || ''}`.trim().split('\n').slice(-15).join('\n');
+      const tail = `${r.stdout || ''}${r.stderr || ''}`.trim().split(/\r\n|[\r\n\u2028\u2029]/).slice(-15).map(line => `  ${line}`).join('\n');
       return `"${[command, ...args].join(' ')}" failed (${r.error?.message || `exit ${r.status ?? r.signal}`})\n${tail}`;
     }
     return '';
