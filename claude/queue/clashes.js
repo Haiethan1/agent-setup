@@ -37,7 +37,11 @@ async function checkAll(deps = {}) {
       if (!state.on || state.paused || !config.check || config.merge === false || off[repo] === false) continue;
       const { develop, included } = await d.openPrs(d.login(), `${q.OWNER}/${repo}`);
       const key = keyOf(develop, included), last = saved[repo] || {};
-      if ((last.key === key && (!last.retry || !last.retry.key)) || (last.retry?.key === key && last.retry.until > d.now())) continue;
+      if (last.key === key) { // this set has its result: an older failed try no longer matters
+        if (last.retry) { delete last.retry; save(); }
+        continue;
+      }
+      if (last.retry?.key === key && last.retry.until > d.now()) continue;
       const result = included.length === 0 ? { code: 0, text: 'no open queue PRs', develop, included } : await d.together(repo);
       if (result.code === 2 && /another queue merge holds this repo/.test(result.text)) continue; // busy: the next run tries again
       if (result.code === 2) {
@@ -54,12 +58,15 @@ async function checkAll(deps = {}) {
         if (result.code === 1 && !after.length) after.push('the open PRs fail together');
         const added = after.filter(line => !before.some(old => identity(old) === identity(line)));
         const newKey = keyOf(result.develop, result.included);
-        const passed = result.code === 0 || /(?:^|\n)the check passes with /.test(result.text);
+        // What this run showed to pass: develop (0) and the merged PRs. With no PRs nothing ran.
+        const merged = result.text.match(/(?:^|\n)the check passes with (.*) merged/)?.[1].match(/\d+/g)?.map(Number);
+        const passed = n => (result.code === 0 && result.included.length > 0) || (!!merged && (!n || merged.includes(n)));
         // The check names only the first failure (develop, then the PRs in order), so only later ones can be hidden behind it.
         const place = line => result.included.findIndex(p => p.number === numberOf(line));
         const named = after.find(checkFailure);
-        const hidden = remembered.filter(item => !passed && sameHead(item.line, item.key, newKey) &&
-          (!named || place(item.line) > place(named)));
+        const leftOut = after.map(line => Number(line.match(/^(?:conflict: )?#(\d+) (?:with|left out)/)?.[1])).filter(Boolean);
+        const hidden = remembered.filter(item => !passed(numberOf(item.line)) && sameHead(item.line, item.key, newKey) &&
+          (!named || leftOut.includes(numberOf(item.line)) || place(item.line) > place(named)));
         const removed = before.filter(line => !after.some(current => identity(current) === identity(line)) &&
           !hidden.some(item => identity(item.line) === identity(line)));
         const nextRemembered = [...hidden, ...after.filter(checkFailure).map(line => ({ line, key: newKey }))];
@@ -77,7 +84,7 @@ async function checkAll(deps = {}) {
         d.log({ command: 'together', result: 'error', reason: `${repo}: could not check: ${reason}` }, d.dir);
         last.retry = { ...last.retry, loggedAt: d.now() };
       }
-      saved[repo] = { ...last, retry: { at: last.retry?.at ?? d.now(), reason, loggedAt: last.retry?.loggedAt } };
+      saved[repo] = { ...last, retry: { ...last.retry, at: last.retry?.at ?? d.now(), reason, loggedAt: last.retry?.loggedAt } };
       save();
     }
   }

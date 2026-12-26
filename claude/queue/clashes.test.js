@@ -100,12 +100,24 @@ async function main() {
   develop = 'hidden6'; text = '#123 left out: it is stacked on #12'; await checkAll(deps);
   out = await waiting({ dir, login }); assert.match(block(out, 123), /checked with the other open PRs: #123 left out/);
   assert.doesNotMatch(block(out, 12), /checked with the other open PRs: #123 left out/);
-  sent.length = 0; develop = 'hidden7'; text = 'the check passes with #12 merged\nconflict: #123 with #12 in a.js'; await checkAll(deps);
+  sent.length = 0; develop = 'hidden7'; text = 'conflict: #123 with #12 in a.js\nthe check passes with #12 merged'; await checkAll(deps);
+  assert(!sent.some(line => line.includes('gone: #123 fails'))); // left out, so not tested
+  sent.length = 0; develop = 'hidden8'; text = 'conflict: #45 with #12 in a.js\nthe check passes with #12, #123 merged'; await checkAll(deps);
   assert(sent.some(line => line.includes('gone: #123 fails on its own')));
+  // A failing PR that is left out for a conflict was not tested, also when a later PR fails.
+  develop = 'left1'; text = '#12 fails on its own: failed'; await checkAll(deps);
+  sent.length = 0; develop = 'left2'; text = 'conflict: #12 with #9 in a.js\n#123 fails on its own: failed'; await checkAll(deps);
+  assert(!sent.some(line => line.includes('gone: #12 ')));
   // A broken develop hides every PR; naming a PR means develop is fixed; a new head clears that PR.
   develop = 'dev1'; text = '#123 fails on its own: failed'; await checkAll(deps);
   sent.length = 0; develop = 'dev2'; text = 'develop itself fails, without any PR: failed'; await checkAll(deps);
   assert(!sent.some(line => line.includes('gone: #123 fails')));
+  out = await waiting({ dir, login }); assert.match(out.text, /\n  develop itself fails, without any PR/);
+  // Without open PRs nothing runs, so develop is not known to be fixed.
+  const open = included; included = []; sent.length = 0; await checkAll(deps);
+  assert(sent.some(line => line.includes('gone: #123'))); assert(!sent.some(line => line.includes('gone: develop')));
+  included = open; develop = 'dev2b'; text = '#123 fails on its own: failed'; await checkAll(deps);
+  develop = 'dev2c'; text = 'develop itself fails, without any PR: failed'; await checkAll(deps);
   sent.length = 0; included[1].head = 'h123-new'; develop = 'dev3'; text = '#12 fails on its own: failed'; await checkAll(deps);
   assert(sent.some(line => line.includes('gone: develop itself fails'))); assert(sent.some(line => line.includes('gone: #123 fails on its own')));
   included[1].head = 'h123';
@@ -116,8 +128,11 @@ async function main() {
   develop = 'stable'; fail = true; await checkAll({ ...deps, log: entry => logs2.push(entry) });
   await checkAll({ ...deps, log: entry => logs2.push(entry) });
   assert.strictEqual(logs2.filter(entry => entry.reason.includes('broken')).length, 1);
-  assert.strictEqual(read()[repo].retry.key, undefined); assert.strictEqual(read()[repo].retry.until, undefined);
-  fail = false; await checkAll(deps); assert.strictEqual(calls.length, stableCalls + 1);
+  fail = false; await checkAll(deps); assert.strictEqual(calls.length, stableCalls + 1); assert.strictEqual(read()[repo].retry, undefined);
+  // A failed read in between does not cut the one-hour wait short.
+  develop = 'waits'; code = 2; await checkAll(deps); const waits = calls.length;
+  fail = true; await checkAll(deps); fail = false; await checkAll(deps); assert.strictEqual(calls.length, waits);
+  code = 0; develop = 'stable';
   time += 3600000; fail = true; await checkAll({ ...deps, log: entry => logs2.push(entry) });
   assert.strictEqual(logs2.filter(entry => entry.reason.includes('broken')).length, 2); fail = false;
   // A stalled delivery keeps only the newest fifty messages.

@@ -139,7 +139,7 @@ function formatPr(run, name, config, { pr, after }, clash) {
   const facts = whyFacts(run, repo, config, pr);
   if (clash?.code === 1 && typeof clash.key === 'string' && typeof clash.text === 'string' &&
       clash.key.split(' ').includes(`${pr.number}:${pr.head?.sha}`)) {
-    for (const line of new Set([...splitLines(clash.text), ...(clash.remembered || []).filter(item => item.key?.split(' ').includes(`${pr.number}:${pr.head?.sha}`)).map(item => item.line)])) {
+    for (const line of new Set([...splitLines(clash.text), ...(Array.isArray(clash.remembered) ? clash.remembered : []).filter(item => typeof item?.line === 'string' && String(item.key).split(' ').includes(`${pr.number}:${pr.head?.sha}`)).map(item => item.line)])) {
       const relevant = /^#\d+ left out/.test(line) ? line.startsWith(`#${pr.number} `) : new RegExp(`#${pr.number}(?!\\d)`).test(line.split(' in ')[0]);
       if (problem(line) && relevant) {
         const prefix = /^(conflict: |#\d+ passes alone but fails merged after)/.test(line) ? 'clashes with other open PRs' : 'checked with the other open PRs';
@@ -182,13 +182,14 @@ async function waiting(deps = {}) {
         continue;
       }
       const retry = clashes[name]?.retry;
+      const broken = (Array.isArray(clashes[name]?.remembered) ? clashes[name].remembered : []).find(item => /^develop itself fails/.test(item?.line));
       const warning = retry?.reason && Number.isFinite(retry.at) ? `  check could not run since ${new Date(retry.at).toISOString()}: ${clean(retry.reason)}` : '';
       if (!prs.length) {
         blocks.push([`${name}: no open PRs`, warning].filter(Boolean).join('\n'));
         continue;
       }
       const ordered = orderPrs(repo, prs);
-      blocks.push([`${name}:`, ...(warning ? [warning] : []), ...ordered.map(item => formatPr(run, name, config, item, clashes[name]))].join('\n'));
+      blocks.push([`${name}:`, ...(warning ? [warning] : []), ...(broken ? [`  ${clean(broken.line)}`] : []), ...ordered.map(item => formatPr(run, name, config, item, clashes[name]))].join('\n'));
     }
     return { ok, text: blocks.join('\n\n') };
   } catch (e) {
