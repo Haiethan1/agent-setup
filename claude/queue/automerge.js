@@ -50,7 +50,7 @@ async function automerge(deps = {}) {
       }
     }
     const save = () => { fs.writeFileSync(`${file}.new`, JSON.stringify(saved), { mode: 0o600 }); fs.renameSync(`${file}.new`, file); };
-    const tell = text => saved.outbox.push(`queue: ${text}`);
+    const tell = text => saved.outbox.push(`queue: ${text.split(/\r?\n/, 1)[0].slice(0, 300)}`);
     const run = login();
     // Read again before every merge: the owner may pause, take an issue or turn a repo off during an earlier one.
     const candidates = () => {

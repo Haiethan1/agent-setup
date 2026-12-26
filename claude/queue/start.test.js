@@ -2188,6 +2188,21 @@ async function main() {
     assert.strictEqual(sent.length, 0);
     fs.writeFileSync(file, 'https://discord.com/api/webhooks/1/x\n');
     assert.deepStrictEqual(await discord(['a', 'b', 'c'], { file, post }), ['b', 'c']);
+    const attempted = [], errors = [], oldError = console.error;
+    console.error = text => errors.push(text);
+    try {
+      const rejectFirst = async (url, o) => {
+        attempted.push(JSON.parse(o.body).content);
+        return attempted.length === 1 ? { ok: false, status: 400 } : { ok: true };
+      };
+      assert.deepStrictEqual(await discord(['bad', 'good'], { file, post: rejectFirst }), []);
+      assert.deepStrictEqual(attempted, ['bad', 'good']);
+      assert.match(errors[0], /HTTP 400.*dropped.*bad/);
+      for (const status of [429, 500]) {
+        assert.deepStrictEqual(await discord(['a', 'b'], { file, post: async () => ({ ok: false, status }) }), ['a', 'b']);
+      }
+      assert.deepStrictEqual(await discord(['a', 'b'], { file, post: async () => { throw new Error('offline'); } }), ['a', 'b']);
+    } finally { console.error = oldError; }
   });
 
   // "retry --fresh" keeps the earlier work under other names.

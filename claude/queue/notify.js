@@ -23,6 +23,7 @@ async function discord(texts, { file = webhookFile(), post = fetch } = {}) {
       const reply = await post(url, { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ content: texts[i], allowed_mentions: { parse: [] } }), signal: AbortSignal.timeout(10000) });
       if (!reply.ok) {
+        if (reply.status === 400) { console.error(`Discord rejected a message (HTTP 400); dropped: ${texts[i].slice(0, 300)}`); continue; }
         if ([401, 403, 404].includes(reply.status)) refused(file);
         return texts.slice(i);
       }
