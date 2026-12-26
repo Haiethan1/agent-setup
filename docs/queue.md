@@ -127,7 +127,7 @@ After each timer run, `queue tick` starts `queue automerge` as its own process. 
 
 ## Web page
 
-`node ~/path/to/agent-setup/claude/queue/ui.js --lan` (from the main checkout) serves one page on port `47620`: on or paused, the settings, each worker with its issue, PR and stage, the `queue status` text, how much of the Claude, Codex and Gemini limits is used and which one new issues wait on, and the controls (start, stop, pause, resume, settings). It runs the `queue` commands above; `merge`, `add`, `undo` and `retry` are not offered. Without `--lan` only this Mac can open it. Nothing starts it for you; stop it with ctrl+c.
+`node ~/path/to/agent-setup/claude/queue/ui.js --lan` (from the main checkout) serves one page on port `47620`: on or paused, the settings, each worker with its issue, PR and stage, the `queue status` text, how much of the Claude, Codex and Gemini limits is used and which one new issues wait on, and the controls (start, stop, pause, resume, settings). It runs the `queue` commands above; `merge`, `add`, `undo` and `retry` are not offered. Without `--lan` only this Mac can open it. Run it by hand (ctrl+c to stop), or keep it running with launchd (below).
 
 - **Sign in** with the token in `~/.claude/queue/ui-token` (`pbcopy < ~/.claude/queue/ui-token`; Universal Clipboard carries it to an iPhone). Another device keeps it until "Forget the token"; a browser on this Mac keeps it only until the tab is reloaded or closed, because workers can read browser files. To log every device out, delete the file and restart the page.
 - **Plain HTTP:** anyone who can read your network's traffic can take the token and control the queue. Use it only on a network you trust, until Tailscale. Never forward the port on the router.
@@ -135,16 +135,25 @@ After each timer run, `queue tick` starts `queue automerge` as its own process. 
 - **Stages** are worked out from the worker's branch, PR and review comments: reading the issue, developing (verifying looks the same), in review, fixing review findings, both reviews ok, then finished, handed off, held or stopped.
 - `status` asks GitHub and is kept for 5 minutes, workers for 1. "Refresh" reads again.
 
+### Keep it running
+
+- **Install:** run `bash install.sh` from the main checkout. It writes `~/Library/LaunchAgents/com.agent-setup.queue-ui.plist`, which starts `ui.js --lan` at login (`RunAtLoad`) and restarts it if it stops (`KeepAlive`, throttled to 30 seconds). It loads at your next login, or now with the line `install.sh` prints: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.agent-setup.queue-ui.plist`. Re-run `install.sh` after moving `node`, `gh`, `hc`, `claude` or `agy`, because the job keeps the `PATH` it saw.
+- **Check it runs:** `launchctl print gui/$(id -u)/com.agent-setup.queue-ui` (look for `state = running`). Errors go to `~/.claude/queue/ui.err`; stdout goes to `/dev/null`, and the sign-in token is never logged.
+- **Open from a phone at home:** find this Mac's address on your home network (System Settings → Network, or `ipconfig getifaddr en0`), open `http://<mac-address>:47620/` on the phone, and sign in with the token as described under **Sign in** above.
+- **Restart after pulling new code:** `launchctl kickstart -k gui/$(id -u)/com.agent-setup.queue-ui`. (After re-running `install.sh` to update the plist, run `bootout` below and then `bootstrap` again.)
+- **Remove it:** `launchctl bootout gui/$(id -u)/com.agent-setup.queue-ui` and delete `~/Library/LaunchAgents/com.agent-setup.queue-ui.plist`.
+
 ## Background run
 
-`install.sh` writes `~/Library/LaunchAgents/com.agent-setup.queue.plist`, which runs `queue tick` every 5 minutes. It loads at your next login, or now with the `launchctl bootstrap` line `install.sh` prints. Re-run `install.sh` after moving `node`, `gh`, `hc`, `claude` or `agy`, because the job keeps the `PATH` it saw.
+`install.sh` writes `~/Library/LaunchAgents/com.agent-setup.queue.plist`, which runs `queue tick` every 5 minutes. It also writes `~/Library/LaunchAgents/com.agent-setup.queue-ui.plist` for the [Web page](#web-page). It loads at your next login, or now with the `launchctl bootstrap` line `install.sh` prints. Re-run `install.sh` after moving `node`, `gh`, `hc`, `claude` or `agy`, because the job keeps the `PATH` it saw.
 
 The timer does nothing until you type `queue start` (with no issue), which arms it even if usage says to wait, except that it also watches workers you started by name. From then until `queue stop` it closes finished workers, fills free slots, and watches the running ones:
 
 - **Network:** while GitHub can't be reached nothing starts. Once it answers three times 10 seconds apart, the queue carries on. A worker idle for two checks gets one message telling it to check what finished before repeating a push or PR; you hear about it if it stays idle for 30 minutes, or is waiting on a question.
 - **2 hours:** an issue's working time counts only while the timer sees its worker. At 2 hours the worker is asked to hand off, and the issue is held once it does. It is never killed for this.
 - **Sign-in:** if Claude is signed out, or GitHub refuses the worker token, nothing starts and you get one message.
-- **Refusals:** the timer sends a message when an unexpected refusal or the set of skipped repos changes. Changing error details for the same skipped repos, failed start, token problem or unexpected error is quiet. Network outages, usage limits, missing usage readings, no eligible work and full slots are quiet. Failed phone sends are retried on the next run.
+- **Refusals:** the timer sends a message when an unexpected refusal or the set of skipped repos changes. Changing error details for the same skipped repos, failed start, token problem or unexpected error is quiet. Network outages, usage limits, missing usage readings and full slots are quiet. Failed phone sends are retried on the next run.
+- **Idle repos:** when a repo has free slots and nothing can start, the timer sends one notice with the number of active release issues needing approval; another notice can follow after work starts there again.
 - **Restarts:** workers lost to a Mac restart or an outage are replaced without using up their two tries.
 - **Pause:** `queue pause` stops new workers; the timer keeps watching the running ones.
 
