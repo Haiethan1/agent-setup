@@ -180,4 +180,4 @@ async function waiting(deps = {}) {
   }
 }
 
-module.exports = { waiting, orderPrs, extractSections };
+module.exports = { waiting, orderPrs, extractSections, whyFacts };

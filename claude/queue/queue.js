@@ -440,7 +440,7 @@ const RENAMES = 'renames:timelineItems(last:1,itemTypes:[RENAMED_TITLE_EVENT]){n
 const ISSUE = `number title state stateReason lastEditedAt
   labels(first:50){pageInfo{hasNextPage} nodes{name}} assignees(first:10){pageInfo{hasNextPage} nodes{login}} subIssues{totalCount}
   blockedBy(first:50){pageInfo{hasNextPage} nodes{number state stateReason repository{name}}}
-  closedByPullRequestsReferences(first:20,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state}}
+  closedByPullRequestsReferences(first:20,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state repository{nameWithOwner}}}
   timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name updatedAt}}}}
   ${RENAMES}`;
 const ROADMAP = 'number title state body author{login} lastEditedAt editor{login} closed:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{actor{login}}}}';
