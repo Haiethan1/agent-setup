@@ -219,6 +219,7 @@ function checkCi(run, repo, { number, created_at, body }, head, config) {
   const missing = config.jobs.filter(name => !jobs.has(name));
   if (missing.length) refuse(`CI has no successful run of: ${missing.join(', ')}`);
   if (config.results || config.guard) checkResults(run, repo, jobs, body, config);
+  return jobs;
 }
 
 const readPr = (run, repo, number) => api(run, `repos/${repo}/pulls/${number}`);
@@ -657,7 +658,7 @@ async function status({ comment = false } = {}, deps = {}) {
   }
 }
 
-module.exports = { approvedIssue, ownUnedited, developFailures, ownerLabelled, OWNER, OWNER_LABELS, HOLD_LABELS, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRelease, readRepo, status, plan, resume, geminiQuota, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
+module.exports = { approvedIssue, ownUnedited, developFailures, ownerLabelled, OWNER, OWNER_LABELS, HOLD_LABELS, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRelease, readRepo, status, plan, resume, geminiQuota, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkResults, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
 
 // The worker commands, or null if this is not one.
 function workers(command, args) {

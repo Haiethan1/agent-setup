@@ -43,11 +43,31 @@ function makeGh(data, calls = []) {
       const nodes = {};
       for (const [, number] of query.matchAll(/p(\d+):\s*pullRequest\(number:\s*\d+\)/g)) {
         const pr = (data.prs?.[name] ?? []).find(p => p.number === Number(number));
-        nodes[`p${number}`] = { headRefOid: data.graphHeads?.[number] ?? pr.head.sha, ...data.graph?.[number], commits: { nodes: [{ commit: { statusCheckRollup: data.checks?.[number] === null ? null : { state: data.checks?.[number] ?? 'SUCCESS', contexts: { nodes: data.contexts?.[number] ?? [] } } } }] } };
+        nodes[`p${number}`] = { headRefOid: data.graphHeads?.[number] ?? pr.head.sha, ...data.graph?.[number] };
       }
       return JSON.stringify({ data: { repository: nodes } });
     }
     if (url === 'user') return JSON.stringify({ login: data.me ?? OWNER });
+
+    // CI: one green run with every expected job, unless the data says otherwise. Its id is the PR's number.
+    const [, ciRepo, ci] = url.match(/^repos\/Haiethan1\/([^/]+)\/((?:commits|actions|activity|issues).*)$/) ?? [];
+    if (ci) {
+      const { jobs } = q.REPOS[ciRepo], open = data.prs[ciRepo];
+      if (/^commits\/\w+\/pulls/.test(ci)) return JSON.stringify([open.filter(p => ci.includes(p.head.sha))]);
+      if (/^issues\/\d+\/events/.test(ci)) return JSON.stringify([data.events?.[ci.split('/')[1]] ?? []]);
+      if (ci.startsWith('activity')) return JSON.stringify(open.filter(p => ci.includes(`${encodeURIComponent(`refs/heads/${p.head.ref}`)}&`))
+        .map(p => ({ activity_type: 'branch_creation', after: p.head.sha, actor: { login: data.pushers?.[p.number] ?? OWNER } })));
+      if (ci.startsWith('actions/runs?')) {
+        const { number } = open.find(p => ci.includes(p.head.sha));
+        if (data.failRuns === number) throw new Error('HTTP 502 runs');
+        return JSON.stringify([{ workflow_runs: data.runs?.[number] ?? [{ id: number, path: 'ci.yml', run_number: 1, status: 'completed', conclusion: 'success', created_at: '2026-01-01' }] }]);
+      }
+      const id = Number(ci.split('/')[2]);
+      if (ci.startsWith('actions/runs/')) return JSON.stringify([{ jobs: (data.jobs?.[id] ?? jobs).map(name => ({ name, id: id * 100 + jobs.indexOf(name), conclusion: 'success' })) }]);
+      const replay = jobs[id % 100] === 'replay', python = q.REPOS[ciRepo].results;
+      return [`##[group]Run ${python ? 'python' : 'pnpm guard'} --base "origin/develop"`, replay ? 'IDENTICAL: same' : data.guard?.[Math.floor(id / 100)]
+        ?? (python ? 'No removed assertions, new [Ignore]s, deleted tests or re-approved snapshots.' : 'No test-weakening findings (origin/develop...HEAD).')].join('\n');
+    }
 
     const listMatch = url.match(/^repos\/Haiethan1\/([^/]+)\/pulls\?state=open&per_page=100$/);
     if (listMatch) {
@@ -391,6 +411,7 @@ async function main() {
   }
 
   // Merge list uses only verified heads and never puts titles into the command.
+  const green = { id: 1, path: 'ci.yml', run_number: 1, status: 'completed', conclusion: 'success', created_at: '2026-01-01' };
   {
     const sha = n => n.toString(16).padStart(40, '0');
     const prs = { [repoName]: [
@@ -412,7 +433,7 @@ async function main() {
       makePr(repoName, 116, { sha: sha(116) }),
     ].map(p => ({ ...p, mergeable: [114, 116].includes(p.number) ? null : p.number !== 104 })) };
     const calls = [];
-    const out = await waiting({ login: makeGh({ prs, checks: { 102: 'FAILURE', 103: 'PENDING', 113: null }, graphHeads: { 111: sha(1) } }, calls),
+    const out = await waiting({ login: makeGh({ prs, runs: { 102: [{ ...green, conclusion: 'failure' }], 103: [{ ...green, status: 'in_progress', conclusion: null }], 113: [] }, graphHeads: { 111: sha(1) } }, calls),
       wait: async () => { prs[repoName].find(p => p.number === 116).mergeable = true; }, // GitHub knows it the second time
       readRecord: file => file.includes(sha(108)) ? { Claude: { pr: 108, ok: false, text: 'VERDICT: changes needed' } } : {} });
     const list = out.text.split('Merge list (in this order):')[1];
@@ -435,23 +456,27 @@ async function main() {
   // Green is not enough: old checks after a change of base, a person's objection and a hold label keep a PR out.
   {
     const party = 'party-games', sha = n => n.toString(16).padStart(40, '0');
-    const moved = { timelineItems: { nodes: [{ createdAt: '2026-01-02' }] } };
-    const run = (name, createdAt, startedAt = createdAt) => ({ name, startedAt, checkSuite: { createdAt } }); // a re-run only starts later
+    const moved = [{ event: 'base_ref_changed', created_at: '2026-01-02' }];
     const data = {
       prs: {
-        ValorantApp: [201, 202, 203, 204, 205, 206].map(n => makePr('ValorantApp', n, { sha: sha(n), labels: n === 204 ? ['blocked'] : n === 206 ? ['needs-owner'] : [], body: n === 205 ? '## Needs the owner\nmigrate first' : '' })),
+        ValorantApp: [201, 202, 203, 204, 205, 206, 207, 208, 209].map(n => makePr('ValorantApp', n, { sha: sha(n), labels: n === 204 ? ['blocked'] : n === 206 ? ['needs-owner'] : [], body: n === 205 ? '## Needs the owner\nmigrate first' : '' })),
         [party]: [makePr(party, 301, { sha: sha(301) })],
       },
-      graph: { 201: moved, 202: moved, 203: { latestOpinionatedReviews: { nodes: [{ state: 'CHANGES_REQUESTED', author: { login: 'friend' } }] } } },
-      contexts: { 201: [run('build', '2026-01-01', '2026-01-03')], 202: [run('build', '2026-01-01'), run('build', '2026-01-03')] },
+      events: { 201: moved, 202: moved },
+      runs: { 202: [{ ...green, id: 202, run_number: 2, created_at: '2026-01-03' }, { ...green, id: 202, conclusion: 'cancelled' }] }, // a newer run replaced a cancelled one
+      jobs: { 207: ['linked-issue'] }, pushers: { 208: 'friend' }, guard: { 209: '2 finding(s)' },
+      graph: { 203: { latestOpinionatedReviews: { nodes: [{ state: 'CHANGES_REQUESTED', author: { login: 'friend' } }] } } },
     };
     const ok = { Claude: { pr: 205, ok: true, text: 'VERDICT: ok' }, Gemini: { pr: 205, ok: true, text: 7 } };
     const readRecord = file => file.includes(sha(205)) ? ok : {};
     const out = await waiting({ login: makeGh(data), readRecord });
     const list = out.text.split('Merge list (in this order):')[1];
-    for (const n of [201, 203, 204]) assert.doesNotMatch(list, new RegExp(`#${n}\\b`));
-    for (const n of [202, 205, 206]) assert.match(list, new RegExp(`gh pr merge ${n} `));
-    assert.match(out.text, /checks ran before its base changed/);
+    for (const n of [201, 203, 204, 207, 208]) assert.doesNotMatch(list, new RegExp(`#${n}\\b`));
+    for (const n of [202, 205, 206, 209]) assert.match(list, new RegExp(`gh pr merge ${n} `));
+    assert.match(out.text, /ran before the base branch changed/);
+    assert.match(out.text, /CI has no successful run of: build-and-test/);
+    assert.match(out.text, /cannot show that only Haiethan1 pushed to it/);
+    assert.match(list, /#209 .*the test-weakening guard has findings/);
     assert.match(out.text, /changes requested by friend/);
     assert.match(out.text, /readiness: labelled blocked/);
     assert.match(list, /#205 .* — read its "Needs the owner" above first\n/);
@@ -471,7 +496,10 @@ async function main() {
     data.prs.ValorantApp.find(p => p.number === 202).state = 'closed'; // merged since the list was read
     assert.doesNotMatch((await waiting({ login: makeGh(data), readRecord })).text, /gh pr merge 202 /);
     const broken = await waiting({ login: makeGh(data), readRecord: () => { throw new Error('bad file'); } });
-    assert.match(broken.text, /recorded reviews could not be read[\s\S]*Nothing is ready/);
+    assert.match(broken.text, /recorded reviews could not be read[\s\S]*Incomplete[\s\S]*Nothing is ready/);
+    const noCi = await waiting({ login: makeGh({ ...data, failRuns: 205 }), readRecord });
+    assert.strictEqual(noCi.ok, false);
+    assert.doesNotMatch(noCi.text, /gh pr merge 205 /);
   }
 
   console.log('waiting: ok');

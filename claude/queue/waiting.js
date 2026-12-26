@@ -2,7 +2,7 @@
 const q = require('./queue');
 const path = require('path'), os = require('os');
 const reviews = require('./reviews');
-const { requestsChanges } = require('../skills/review-pr/review');
+const { requestsChanges, onlyOwnerPushed } = require('../skills/review-pr/review');
 
 const CAP = 12;
 const splitLines = text => String(text ?? '').split(/\r\n|[\r\n\u2028\u2029]/);
@@ -110,19 +110,6 @@ function orderPrs(repo, prs) {
 // A recorded "ok" that leaves the merge to the owner is saved with an objection added after it; read what the reviewer said.
 const said = r => String(r.text || '').replace(/(\nVERDICT: ok\s*)\nVERDICT: changes needed\s*$/, (all, own) => reviews.asksOwner(String(r.text)) ? own : all);
 
-// Green checks from before the PR's base changed say nothing about the new base.
-function checksStale(pr) {
-  const moved = pr.timelineItems?.nodes?.[0]?.createdAt;
-  if (!moved) return false;
-  const newest = new Map();
-  // The suite's time, not the check's: a re-run starts later but still tests the old base.
-  for (const c of pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes || []) {
-    const at = c.checkSuite?.createdAt;
-    if (at && !(newest.get(c.name) > at)) newest.set(c.name, at);
-  }
-  return !newest.size || [...newest.values()].some(at => at <= moved);
-}
-
 function whyFacts(run, repo, config, pr, full) {
   const facts = [];
   const labels = (pr.labels || []).map(l => l.name).filter(n => q.OWNER_LABELS.includes(n));
@@ -200,14 +187,14 @@ async function waiting(deps = {}) {
       let checks = {};
       if (eligible.length) {
         try {
-          const fields = eligible.map(({ pr }) => `p${pr.number}: pullRequest(number: ${pr.number}) { headRefOid commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { ... on CheckRun { name checkSuite { createdAt } } } } } } } } latestOpinionatedReviews(first: 100) { nodes { state author { login } } } timelineItems(last: 1, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]) { nodes { ... on BaseRefChangedEvent { createdAt } ... on AutomaticBaseChangeSucceededEvent { createdAt } } } }`).join(' ');
+          const fields = eligible.map(({ pr }) => `p${pr.number}: pullRequest(number: ${pr.number}) { headRefOid latestOpinionatedReviews(first: 100) { nodes { state author { login } } } }`).join(' ');
           const answer = q.api(run, 'graphql', '-f', `query={repository(owner: "${q.OWNER}", name: "${name}") { ${fields} }}`);
           if (answer.errors) throw new Error('GitHub answered only part of it');
           checks = answer.data.repository || {};
-        } catch (e) { // unknown checks are not ready
+        } catch (e) { // unknown reviews are not ready
           ok = false;
           unread.push(name);
-          blocks.push(`${name}: could not read the checks (${clean(q.firstLine(e))})`);
+          blocks.push(`${name}: could not read the reviews (${clean(q.firstLine(e))})`);
         }
       }
       const read = ({ pr }) => {
@@ -219,12 +206,13 @@ async function waiting(deps = {}) {
         await wait(5000);
         ordered.forEach((item, i) => { if (fulls[i] && fulls[i].mergeable == null) fulls[i] = read(item); });
       }
+      const missed = () => { ok = false; if (!unread.includes(name)) unread.push(name); };
       const lines = ordered.map((item, i) => {
         const { pr } = item, full = fulls[i];
         const facts = whyFacts(run, repo, config, full || pr, full), status = [];
         const sha = pr.head?.sha;
         const check = checks[`p${pr.number}`];
-        if (!full) status.push('could not read PR');
+        if (!full) { status.push('could not read PR'); missed(); }
         else {
           if (full.mergeable === null || full.mergeable === undefined) status.push('GitHub has not worked out whether it merges');
           else if (full.mergeable !== true) status.push('GitHub says it cannot merge');
@@ -232,9 +220,21 @@ async function waiting(deps = {}) {
           if (full.state === 'closed') status.push('no longer open');
         }
         if (!validName || !validNumber(pr.number) || !/^[0-9a-f]{40}$/.test(sha || '')) status.push('invalid repo, number or head');
-        if (check?.headRefOid !== sha) status.push('head or checks could not be verified');
-        else if (check?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state !== 'SUCCESS') status.push('checks are not successful');
-        else if (checksStale(check)) status.push('checks ran before its base changed: close and reopen it');
+        else if (check?.headRefOid !== sha) status.push('head or reviews could not be verified');
+        else if (full && !full.draft && config.merge !== false) {
+          // The queue's own CI rules. What its guard and replay found is yours to judge, so that is shown and not refused.
+          try {
+            const jobs = q.checkCi(run, repo, full, sha, { ...config, results: false, guard: false });
+            if (full.base?.ref === 'develop') {
+              try { q.checkResults(run, repo, jobs, full.body, config); }
+              catch (e) { if (!(e instanceof q.Refused)) throw e; facts.push(clean(e.message)); }
+              if (!onlyOwnerPushed(run, repo, full.head.ref, sha, q.OWNER)) status.push(`cannot show that only ${q.OWNER} pushed to it`);
+            }
+          } catch (e) {
+            if (e instanceof q.Refused) status.push(clean(e.message));
+            else { status.push('CI could not be read'); missed(); }
+          }
+        }
         const against = (check?.latestOpinionatedReviews?.nodes || []).filter(r => r.state === 'CHANGES_REQUESTED').map(r => clean(r.author?.login || 'unknown'));
         if (against.length) status.push(`changes requested by ${against.join(', ')}`);
         const holds = ((full || pr).labels || []).map(l => l.name).filter(n => q.HOLD_LABELS.includes(n) && !q.OWNER_LABELS.includes(n));
@@ -242,14 +242,14 @@ async function waiting(deps = {}) {
         let recorded = [];
         if (/^[0-9a-f]{40}$/.test(sha || '') && validName) {
           try { recorded = Object.values(readRecord(reviews.recordFile(reviewDir, repo, sha))).filter(r => r && r.pr === pr.number); }
-          catch { status.push('recorded reviews could not be read'); }
+          catch { status.push('recorded reviews could not be read'); missed(); }
         }
         if (recorded.some(r => requestsChanges(said(r)) || (!r.ok && !reviews.asksOwner(said(r))))) status.push('recorded review needs changes');
         const asked = recorded.some(r => reviews.asksOwner(said(r))) ? `a recorded review leaves the merge to you (MERGE: owner): read it in ${reviews.recordFile('reviews', repo, sha)} under ~/.claude/queue` : '';
         const missingReview = !recorded.length ? "no recorded review of this head: read the PR's review comments first" : '';
-        if (full && !status.length && full.user?.login === q.OWNER && full.head?.repo?.full_name === repo && !full.draft && full.base?.ref === 'develop' && full.mergeable === true && pr.user?.login === q.OWNER && pr.head?.repo?.full_name === repo && !pr.draft && pr.base?.ref === 'develop')
+        if (full && !status.length && config.merge !== false && full.user?.login === q.OWNER && full.head?.repo?.full_name === repo && !full.draft && full.base?.ref === 'develop' && full.mergeable === true && pr.user?.login === q.OWNER && pr.head?.repo?.full_name === repo && !pr.draft && pr.base?.ref === 'develop')
           ready.push({ name, pr, sha, admin: config.admin, facts, asked, missingReview, needs: extractSections(full.body || pr.body || '').needs.some(l => l.trim()) ? 'read its "Needs the owner" above first' : '' });
-        return formatPr(run, name, config, item, facts, status);
+        return formatPr(run, name, config, { ...item, pr: { ...pr, body: full?.body ?? pr.body } }, facts, status);
       });
       blocks.push([`${name}:`, ...lines].join('\n'));
     }
@@ -259,7 +259,6 @@ async function waiting(deps = {}) {
     else {
       for (const { name, pr, facts, asked, missingReview, needs } of ready)
         list.push(`${name}#${pr.number}  ${clean(pr.title)} — ${[...facts, needs, asked, missingReview].filter(Boolean).join('; ') || 'nothing marked'}`);
-      list.push('Green checks can still hide test-guard findings and replay differences: those two pass whatever they find, and this list does not read them.');
       list.push('Base develop was checked when this list was printed. Agents cannot run this command: the merge-gate hook blocks gh pr merge.');
       // Its branch rules ask for an approval nobody can give yet, so the plain command would be refused.
       const byHand = ready.filter(r => r.admin), plain = ready.filter(r => !r.admin);
