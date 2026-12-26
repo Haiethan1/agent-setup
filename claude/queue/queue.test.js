@@ -101,6 +101,7 @@ function fakeGh(state) {
       if (url === 'user') return JSON.stringify({ login: state.me });
       if (url.startsWith(`repos/${state.repo}/compare/`)) return state.diff;
       if (/\/contents\/(REVIEW|AGENTS)\.md/.test(url)) return 'rules';
+      if (url === `repos/${state.repo}/issues/${state.pr.number}/comments` && rest[1] === '-f') { (state.posted ||= []).push(rest[2]); return '{}'; }
       const issue = url.match(/\/issues\/(\d+)$/);
       if (issue) return JSON.stringify(state.issues?.[issue[1]] || { labels: [], user: { login: OWNER } });
       if (url === `repos/${state.repo}/pulls/${state.pr.number}`) {
@@ -441,6 +442,41 @@ async function main() {
       assert.match(out.findings, /Claude:[\s\S]*VERDICT: changes needed/);
       assert.match(out.findings, /Gemini:[\s\S]*VERDICT:/);
     }
+  }
+
+  // A refused PR gets the recorded reviews as comments, once per commit. A failed post changes nothing.
+  {
+    const owners = reply('ok', 'MERGE: owner');
+    const state = makeState('ValorantApp', s => { s.says.Gemini = `@friend <!-- queue-done: ready -->\n${owners}\nVERDICT: changes needed`; });
+    let down = true;
+    state.failApi = url => down && url.endsWith('/comments');
+    const entries = [];
+    const deps = depsFor(state, { log: e => entries.push(e) });
+    const first = await merge('ValorantApp#12', deps);
+    assert.match(first.reason, /Gemini review.*owner's merge/);
+    assert.ok(entries.some(e => /could not post the reviews: Claude: .*; Gemini: /.test(e.reason)));
+    down = false;
+    assert.strictEqual((await merge('ValorantApp#12', deps)).reason, first.reason);
+    await merge('ValorantApp#12', deps);
+    assert.strictEqual(state.posted.length, 2);
+    assert.match(state.posted[0], new RegExp(`^body=## Automated review \\(Claude\\)\n\nCommit ${HEAD}`));
+    assert.match(state.posted[0], /VERDICT: ok\n\n🤖 Written by Claude, automated review, not read by a human$/);
+    assert.match(state.posted[1], /Automated review \(Gemini\)[\s\S]*MERGE: owner\n\nVERDICT: ok\n\n🤖 Written by Gemini, /);
+    assert.ok(!/@friend|<!--/.test(state.posted[1]));
+    assert.strictEqual(state.asked.length, 2, 'posting starts no new review');
+    const fine = makeState('ValorantApp');
+    await merge('ValorantApp#12', depsFor(fine));
+    assert.ok(!fine.posted, 'a merged PR gets no comment');
+    const denied = makeState('ValorantApp', s => { s.onMerge = () => { throw new Error('gh: Merge conflict (HTTP 405)'); }; s.says.Gemini = `START${'x'.repeat(70000)}\n${reply()}`; });
+    assert.match((await merge('ValorantApp#12', depsFor(denied))).reason, /GitHub refused the merge/);
+    assert.strictEqual(denied.posted.length, 2);
+    assert.ok(denied.posted[1].length < 65536);
+    assert.match(denied.posted[1], /START[\s\S]*The middle is cut[\s\S]*VERDICT: ok/);
+    const leaky = makeState('ValorantApp', s => { s.says.Claude = `mail alice@example.com\n${reply('changes needed')}`; });
+    const logged = [];
+    await merge('ValorantApp#12', depsFor(leaky, { log: e => logged.push(e) }));
+    assert.deepStrictEqual(leaky.posted.map(p => /\(Gemini\)/.test(p)), [true], 'the other review is still posted');
+    assert.ok(logged.some(e => /Claude review holds an email address/.test(e.reason)) && !JSON.stringify(logged).includes('alice@'));
   }
 
   const unwanted = makeState('ValorantApp');

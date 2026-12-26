@@ -8,7 +8,7 @@
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), net = require('net'), os = require('os'), path = require('path');
 const { parsePr, onlyOwnerPushed, requestsChanges } = require('../skills/review-pr/review');
-const { ownText, reviewHead, readRecord, recordFile, lastSecond, asksOwner, agySync, bin, REVIEWERS, SECOND,
+const { ownText, reviewHead, postReviews, readRecord, recordFile, lastSecond, asksOwner, agySync, bin, REVIEWERS, SECOND,
   codexQuota, secondReviewers, availableReviewers } = require('./reviews');
 
 const OWNER = 'Haiethan1';
@@ -361,7 +361,7 @@ const DEPS = {
 async function merge(spec, deps = {}) {
   const { login, check, wait, log, quotas, reviewers, reviewDir,
     codexLogDir = path.join(reviewDir, '..', 'codex'), stillWanted = () => true } = { ...DEPS, ...deps };
-  let at = { spec }, held, outcome, unchecked;
+  let at = { spec }, held, outcome, unchecked, post;
   try {
     const t = target(spec);
     at = { repo: t.repo, pr: t.number };
@@ -371,6 +371,8 @@ async function merge(spec, deps = {}) {
     let seen = inspect(run, t);
     if (!seen.merged) {
       const file = recordFile(reviewDir, t.repo, seen.head);
+      const { head } = seen; // "seen" is read again below
+      post = () => postReviews({ run, repo: t.repo, number: t.number, head, file });
       const allowed = at => secondReviewers(t.repo, at.pr, at.closes, codexLogDir);
       const second = allowed(seen);
       if (!second.length) refuse('no eligible second reviewer: the owner merges');
@@ -402,6 +404,7 @@ async function merge(spec, deps = {}) {
     outcome = { result: 'refused', reason: e instanceof Refused ? e.message : `could not check: ${firstLine(e)}` };
     if (e instanceof Refused && e.fix) Object.assign(outcome, { fix: true, findings: e.findings });
   } finally {
+    if (outcome?.result === 'refused') try { post?.(); } catch (e) { log({ ...at, result: 'error', reason: `could not post the reviews: ${firstLine(e)}` }); }
     held?.close();
   }
   const { findings, ...logged } = outcome;
