@@ -436,7 +436,7 @@ function closeFinished(run, state, running, { busy, claudes, boot, kill, log, no
   return lines;
 }
 
-const BUILD_DIRS = /(^|\/)(bin|obj|node_modules|dist|coverage|__pycache__|\.vitest|\.vs|playwright-report|test-results|\.stryker-tmp|StrykerOutput)\//;
+const BUILD_DIRS = /(^|\/)(bin|obj|node_modules|dist|coverage|__pycache__|\.vitest|\.vs|playwright-report|test-results|e2e\/screenshots|\.stryker-tmp|StrykerOutput)\//;
 const GIT_OPS = ['rebase-merge', 'rebase-apply', 'sequencer', 'MERGE_HEAD', 'MERGE_AUTOSTASH', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG'];
 
 // Removes busy labels and the queue's own worktree once a PR merges and its issue closes.
