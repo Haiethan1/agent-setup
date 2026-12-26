@@ -34,7 +34,7 @@ function jsonRows(reads = {}) {
           : { name: 'Claude', window, error: 'no reading since the last reset' });
     }],
     ['Codex', () => JSON.parse((reads.codex || (() => run(process.execPath, [skill('codex/scripts/codex-run.js'), 'quota', '--json'])))()).windows
-      .map(w => ({ name: 'Codex', window: w.label, used: w.usedPercent, resetsAt: w.resetsAt * 1000, old: false }))],
+      .map(w => ({ name: 'Codex', window: w.label, used: Number.isFinite(w.usedPercent) ? w.usedPercent : null, resetsAt: Number.isFinite(w.resetsAt) && Number.isFinite(w.resetsAt * 1000) && Number.isFinite(new Date(w.resetsAt * 1000).getTime()) ? w.resetsAt * 1000 : null, old: false }))],
     ['Gemini', () => (reads.gemini || (() => run('bash', [skill('antigravity/scripts/agy-run.sh'), 'quota'])))().trim().split('\n').map(row => {
       const [, window, left, reset] = row.split('\t');
       const used = 100 - parseFloat(left), resetsAt = Date.parse(reset);
@@ -43,7 +43,7 @@ function jsonRows(reads = {}) {
     })],
   ];
   return sources.flatMap(([name, read]) => {
-    try { return read(); } catch (e) { return [{ name, error: String(e.stderr || e.message).trim().split('\n')[0] }]; }
+    try { return read(); } catch (e) { return [{ name, error: String(e.stderr || e.message || e).trim().split('\n')[0] || 'reading failed' }]; }
   });
 }
 

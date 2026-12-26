@@ -370,6 +370,11 @@ function weekGate(week, settings) {
   return week.used >= stop ? `Claude weekly usage is ${week.used}%, and nothing starts at ${stop}%` : null;
 }
 
+function weekPriorityGate(week, settings) {
+  return week.used >= WEEKLY_GEMINI_BEST && raisedStop(week, settings) === WEEKLY_STOP
+    ? `Claude weekly usage is ${week.used}%, so only gemini-best and urgent issues start` : null;
+}
+
 // Why no more issues start in this 5-hour window, or null.
 function fiveGate(five, workers) {
   const need = five.used + PER_WORKER * workers;
@@ -1059,8 +1064,9 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     if (running.has(name)) continue;
     if (!only && !urgent && broken.has(repo)) { lines.push(`${key} waits: ${repo}'s develop is broken`); continue; }
     // What is left of the week goes to the issues that lean least on Claude.
-    if (week.used >= WEEKLY_GEMINI_BEST && !only && !urgent && !geminiBest && raised === WEEKLY_STOP) {
-      lines.push(`${key} waits: Claude weekly usage is ${week.used}%, so only gemini-best and urgent issues start`);
+    const priorityGate = weekPriorityGate(week, settings);
+    if (priorityGate && !only && !urgent && !geminiBest) {
+      lines.push(`${key} waits: ${priorityGate}`);
       continue;
     }
     // A continued issue keeps its writer: one writer per PR.
@@ -1178,4 +1184,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')}${b === 'automerge' ? '' : ' (for new workers)'}`];
 });
 
-module.exports = { CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, weekGate, fiveGate, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };
+module.exports = { CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, weekGate, weekPriorityGate, fiveGate, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };

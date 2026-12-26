@@ -51,6 +51,7 @@
 const $ = id => document.getElementById(id);
 const KEY = 'queue-token';
 let token = localStorage.getItem(KEY); // saved only on other devices: see load()
+let limitsTimer;
 const el = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
 
 function show(signedIn) { $('login').hidden = signedIn; $('main').hidden = !signedIn; }
@@ -74,8 +75,10 @@ async function load(fresh) {
     $('settings').textContent = JSON.stringify(s.settings, null, 2);
     $('status').textContent = s.status.text;
     $('limit-gate').textContent = s.limitGate || '';
-    $('limits').replaceChildren(...s.limits.map(r => el('li', r.name + (r.window ? ' ' + r.window : '') + ': ' +
-      (r.error ? r.error : Math.round(r.used) + '% used, resets ' + new Date(r.resetsAt).toLocaleString() + (r.old ? ' (may be old)' : '')))));
+    $('limits').replaceChildren(...(s.limits ? s.limits.map(r => el('li', r.name + (r.window ? ' ' + r.window : '') + ': ' +
+      (Object.hasOwn(r, 'error') ? (r.error.trim() || 'reading failed') : (r.used == null ? 'unknown' : Math.round(r.used) + '%') + ' used, resets ' + (r.resetsAt == null ? 'unknown' : new Date(r.resetsAt).toLocaleString()) + (r.old ? ' (may be old)' : '')))) : [el('li', 'Reading limits…')]));
+    clearTimeout(limitsTimer);
+    if (!s.limits) limitsTimer = setTimeout(() => load(), 2000);
     if (!$('repo').options.length) {
       $('repo').replaceChildren(...s.repos.map(r => el('option', r)));
       $('max').value = s.settings.max_workers;

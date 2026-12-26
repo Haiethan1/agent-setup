@@ -32,7 +32,7 @@ async function main() {
     { name: 'Gemini', window: 'weekly', used: 34, resetsAt: 2000000000000, old: false },
   ];
   const limits = async () => { limitReads++; return readings; };
-  const app = ui.server({ secret, dir, run: async args => { ran.push(args); return { ok: true, text: 'fake' }; }, rows: () => [{ key: 'party-games#1' }], limits });
+  const app = ui.server({ secret, dir, run: async args => { ran.push(args); return { ok: true, text: 'fake' }; }, rows: () => [{ key: 'party-games#1' }], limits, liveCount: () => 0 });
   const port = await listen(app, '127.0.0.1');
   const call = async (url, { auth, args, body } = {}) => {
     const res = await fetch(`http://127.0.0.1:${port}${url}`, { method: args || body ? 'POST' : 'GET', headers: auth ? { authorization: auth } : {}, body: body ?? (args && JSON.stringify({ args })) });
@@ -60,7 +60,7 @@ async function main() {
   assert.deepStrictEqual(state.limits, readings);
   assert.match(state.limitGate, /Claude weekly usage is 99%/);
   await call('/api/state?fresh', { auth: good });
-  assert.strictEqual(limitReads, 1);
+  assert.strictEqual(limitReads, 2);
   assert.deepStrictEqual(ran, [['status']]);
 
   // Only the page's own commands.
@@ -79,10 +79,10 @@ async function main() {
 
   // The 5-hour window is named too, counting running workers only.
   const busy = ui.server({ secret, dir, run: async () => ({ ok: true, text: '' }), rows: () => [{ key: 'a#1', live: true }, { key: 'a#2', live: false }],
-    limits: () => [{ name: 'Claude', window: '5-hour', used: 73, resetsAt: 2000000000000 }] });
+    limits: () => [{ name: 'Claude', window: '5-hour', used: 73, resetsAt: 2000000000000 }], liveCount: () => 2 });
   const busyPort = await listen(busy, '127.0.0.1');
   const waiting = await (await fetch(`http://127.0.0.1:${busyPort}/api/state`, { headers: { authorization: good } })).json();
-  assert.match(waiting.limitGate, /New issues wait: Claude 5-hour usage is 73% and 1 worker/);
+  assert.match(waiting.limitGate, /New issues wait: Claude 5-hour usage is 73% and 2 worker/);
   busy.closeAllConnections();
   busy.close();
 
@@ -90,17 +90,38 @@ async function main() {
   let finishLimits, startedLimits;
   const started = new Promise(resolve => { startedLimits = resolve; });
   const slow = ui.server({ secret, dir, run: async () => ({ ok: true, text: 'stopped' }), rows: () => [],
-    limits: () => new Promise(resolve => { finishLimits = resolve; startedLimits(); }) });
+    limits: () => new Promise(resolve => { finishLimits = resolve; startedLimits(); }), liveCount: () => 0 });
   const slowPort = await listen(slow, '127.0.0.1');
-  const slowState = fetch(`http://127.0.0.1:${slowPort}/api/state`, { headers: { authorization: good } });
+  const slowState = fetch(`http://127.0.0.1:${slowPort}/api/state`, { headers: { authorization: good }, signal: AbortSignal.timeout(1000) });
   await started;
+  assert.strictEqual((await (await slowState).json()).limits, null);
+  assert.strictEqual((await (await fetch(`http://127.0.0.1:${slowPort}/api/state`, { headers: { authorization: good } })).json()).limits, null);
   const stopped = await fetch(`http://127.0.0.1:${slowPort}/api/command`, { method: 'POST',
     headers: { authorization: good }, body: JSON.stringify({ args: ['stop'] }), signal: AbortSignal.timeout(1000) });
   assert.strictEqual((await stopped.json()).text, 'stopped');
   finishLimits([]);
-  await slowState;
   slow.closeAllConnections();
   slow.close();
+
+  let attempts = 0;
+  const retry = ui.server({ secret, dir, run: async () => ({ text: '' }), rows: () => [], liveCount: () => 0,
+    limits: () => { if (++attempts === 1) throw new Error('offline'); return [{ name: 'Claude', window: 'weekly', used: 85, resetsAt: 2000000000000 }]; } });
+  const retryPort = await listen(retry, '127.0.0.1');
+  const getRetry = async suffix => (await fetch(`http://127.0.0.1:${retryPort}/api/state${suffix}`, { headers: { authorization: good } })).json();
+  assert.match((await getRetry('')).limits[0].error, /offline/);
+  assert.match((await getRetry('')).limitGate, /only gemini-best and urgent issues start/);
+  await getRetry('?fresh');
+  assert.strictEqual(attempts, 3);
+  retry.closeAllConnections();
+  retry.close();
+
+  const unknown = ui.server({ secret, dir, run: async () => ({ text: '' }), rows: () => [], liveCount: () => { throw new Error('offline'); },
+    limits: () => [{ name: 'Claude', window: '5-hour', used: 73, resetsAt: 2000000000000 }] });
+  const unknownPort = await listen(unknown, '127.0.0.1');
+  const unknownState = await (await fetch(`http://127.0.0.1:${unknownPort}/api/state`, { headers: { authorization: good } })).json();
+  assert.match(unknownState.limitGate, /unknown.*running workers/i);
+  unknown.closeAllConnections();
+  unknown.close();
 
   // Without fake rows they are read in a thread; with no workers that asks GitHub nothing.
   const real = ui.server({ secret, dir, run: async () => ({ ok: true, text: '' }), limits });

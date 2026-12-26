@@ -22,3 +22,20 @@ test('JSON readings isolate failures and preserve old readings', () => {
   assert.deepStrictEqual(rows[2], { name: 'Codex', error: 'offline' });
   assert.strictEqual(rows[3].used, 90);
 });
+
+test('JSON validates Codex values and reports malformed sources and blank stderr', () => {
+  const read = (codex, gemini = () => 'bad') => jsonRows({ claude: () => null, codex, gemini });
+  const rows = read(() => JSON.stringify({ windows: [
+    { label: '5-hour', usedPercent: 35, resetsAt: 1798156901 },
+    { label: 'weekly', usedPercent: null, resetsAt: null },
+    { label: 'missing', usedPercent: 'bad' },
+  ] }));
+  assert.deepStrictEqual(rows[1], { name: 'Codex', window: '5-hour', used: 35, resetsAt: 1798156901000, old: false });
+  assert.strictEqual(rows[2].used, null);
+  assert.strictEqual(rows[2].resetsAt, null);
+  assert.strictEqual(rows[3].used, null);
+  assert.strictEqual(rows[3].resetsAt, null);
+  assert.match(rows[4].error, /invalid/);
+  assert.ok(read(() => 'not json')[1].error);
+  assert.ok(read(() => { const e = new Error('offline'); e.stderr = '  \n'; throw e; })[1].error);
+});

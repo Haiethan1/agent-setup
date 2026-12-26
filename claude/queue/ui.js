@@ -132,6 +132,7 @@ function workerRows(state, { live = () => w.statuses(), login = q.DEPS.login, br
 
 // gh and hc run synchronously: in a thread of their own, so "Stop all" never waits for GitHub.
 const rowsInThread = state => new Promise((done, fail) => new Worker(__filename, { workerData: { rows: state } }).once('message', done).once('error', fail));
+const countInThread = () => new Promise((done, fail) => new Worker(__filename, { workerData: { count: true } }).once('message', done).once('error', fail));
 
 // One run at a time, and the answer is kept for a while: each one asks GitHub.
 function cached(ms, read) {
@@ -144,11 +145,24 @@ function cached(ms, read) {
   return get;
 }
 
-function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, limits = readLimits, page = path.join(__dirname, 'ui.html') }) {
+function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, limits = readLimits, liveCount = countInThread, page = path.join(__dirname, 'ui.html') }) {
   const expected = digest(`Bearer ${secret}`);
   const status = cached(5 * 60000, () => run(['status']));
   const workers = cached(60000, () => rows(q.readState(dir)));
-  const usage = cached(5 * 60000, () => Promise.resolve().then(limits).catch(e => [{ name: 'Limits', error: q.firstLine(e) }]));
+  let readings = null, readAt = 0, pending = false, failed = false, refreshPending = false;
+  function usage(fresh) {
+    if (fresh && pending) refreshPending = true;
+    if (!pending && (fresh || !readings || failed || Date.now() - readAt > 5 * 60000)) {
+      pending = true;
+      Promise.resolve().then(limits).then(value => {
+        readings = value; readAt = Date.now(); failed = value.some(r => Object.hasOwn(r, 'error'));
+      }, e => { readings = [{ name: 'Limits', error: q.firstLine(e) || 'reading failed' }]; failed = true; }).finally(() => {
+        pending = false;
+        if (refreshPending) { refreshPending = false; usage(true); }
+      });
+    }
+    return readings;
+  }
   const send = (res, code, body, type = 'application/json', extra = {}) => {
     res.writeHead(code, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', ...extra });
     res.end(type === 'application/json' ? JSON.stringify(body) : body);
@@ -167,12 +181,14 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
       if (req.method === 'GET' && url === '/api/state') {
         const fresh = query === 'fresh';
         const state = q.readState(dir);
-        const [plan, list, readings] = await Promise.all([status(fresh), workers(fresh), usage(false)]);
+        usage(fresh);
+        const [plan, list, count] = await Promise.all([status(fresh), workers(fresh), Promise.resolve().then(liveCount).catch(() => null)]);
         const settings = q.readSettings(dir);
-        const claude = window => { const r = readings.find(x => x.name === 'Claude' && x.window === window && !x.error); return r && { used: r.used, resets_at: r.resetsAt / 1000 }; };
+        const claude = window => { const r = readings?.find(x => x.name === 'Claude' && x.window === window && !Object.hasOwn(x, 'error') && Number.isFinite(x.used)); return r && { used: r.used, resets_at: r.resetsAt == null ? null : r.resetsAt / 1000 }; };
         const week = claude('weekly'), five = claude('5-hour');
-        const waits = five && w.fiveGate(five, list.filter(r => r.live).length);
-        const gate = (week && w.weekGate(week, settings)) || (waits && `New issues wait: Claude ${waits}`) || null;
+        const waits = five && count != null && w.fiveGate(five, count);
+        const gate = [(week && w.weekGate(week, settings)) || (waits && `New issues wait: Claude ${waits}`) || (week && w.weekPriorityGate(week, settings)),
+          count == null && 'Limit state unknown: could not read running workers'].filter(Boolean).join('. ') || null;
         // A browser on this Mac must not keep the token: workers can read its files.
         const local = req.socket.remoteAddress === req.socket.localAddress;
         return send(res, 200, { local, on: Boolean(state.on), paused: Boolean(state.paused), settings, repos: Object.keys(q.REPOS), workers: list, status: plan, limits: readings, limitGate: gate });
@@ -205,6 +221,7 @@ function oldWorkers(names, dir = q.STATE_DIR, port = w.UI_PORT) {
 module.exports = { token, stage, workerRows, branchOf, server, oldWorkers, problem };
 
 if (!isMainThread && workerData?.rows) parentPort.postMessage(workerRows(workerData.rows));
+if (!isMainThread && workerData?.count) parentPort.postMessage(w.liveNames().size);
 
 if (isMainThread && require.main === module) {
   const args = process.argv.slice(2);
