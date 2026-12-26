@@ -77,8 +77,9 @@ async function main() {
   app.closeAllConnections();
   app.close();
 
-  // The 5-hour window is named too, counting running workers only.
-  const busy = ui.server({ secret, dir, board: () => [], run: async () => ({ ok: true, text: '' }), rows: () => [{ key: 'a#1', live: true }, { key: 'a#2', live: false }],
+  // The 5-hour window is named too. Only the queue's own terminals count, by the rule the queue uses.
+  assert.deepStrictEqual(w.slotNames(new Set(['q-a-1', 'notes'])), ['q-a-1']);
+  const busy = ui.server({ secret, dir, board: () => [], run: async () => ({ ok: true, text: '' }), rows: () => [],
     limits: () => [{ name: 'Claude', window: '5-hour', used: 73, resetsAt: 2000000000000 }], liveCount: () => 2 });
   const busyPort = await listen(busy, '127.0.0.1');
   const waiting = await (await fetch(`http://127.0.0.1:${busyPort}/api/state`, { headers: { authorization: good } })).json();
@@ -97,7 +98,7 @@ async function main() {
   await started;
   const firstSlow = await (await slowState).json();
   assert.strictEqual(firstSlow.limits, null);
-  assert.strictEqual(firstSlow.board, null);
+  assert.deepStrictEqual([firstSlow.board, firstSlow.reading], [null, true]);
   await fetch(`http://127.0.0.1:${slowPort}/api/state?fresh`, { headers: { authorization: good } });
   assert.strictEqual((await (await fetch(`http://127.0.0.1:${slowPort}/api/state`, { headers: { authorization: good } })).json()).limits, null);
   const stopped = await fetch(`http://127.0.0.1:${slowPort}/api/command`, { method: 'POST',
@@ -117,9 +118,10 @@ async function main() {
   const retryPort = await listen(retry, '127.0.0.1');
   const getRetry = async suffix => (await fetch(`http://127.0.0.1:${retryPort}/api/state${suffix}`, { headers: { authorization: good } })).json();
   assert.match((await getRetry('')).limits[0].error, /offline/);
-  assert.match((await getRetry('')).limitGate, /only gemini-best and urgent issues start/);
-  await getRetry('?fresh');
-  assert.strictEqual(attempts, 3);
+  await getRetry('');
+  assert.strictEqual(attempts, 1); // a failed reading is kept for a while too
+  assert.match((await getRetry('?fresh')).limitGate, /only gemini-best and urgent issues start/);
+  assert.strictEqual(attempts, 2);
   retry.closeAllConnections();
   retry.close();
 

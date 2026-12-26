@@ -37,5 +37,5 @@ test('JSON validates Codex values and reports malformed sources and blank stderr
   assert.strictEqual(rows[3].resetsAt, null);
   assert.match(rows[4].error, /invalid/);
   assert.ok(read(() => 'not json')[1].error);
-  assert.ok(read(() => { const e = new Error('offline'); e.stderr = '  \n'; throw e; })[1].error);
+  assert.strictEqual(read(() => { const e = new Error('offline'); e.stderr = '  \n'; throw e; })[1].error, 'offline');
 });

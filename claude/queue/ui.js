@@ -126,7 +126,7 @@ function workerRows(state, { live = () => w.statuses(), login = q.DEPS.login, br
       let pr = null, error = liveError;
       try { pr = prOf(run ||= login(), key); } catch (e) { error = q.firstLine(e); }
       const facts = { live: agents.has(r.name) || Boolean(liveError), status: agents.get(r.name), branch: branch(key), pr };
-      return { key, live: agents.has(r.name), branch: facts.branch, stage: stage(r, facts), pr: pr && { number: pr.number, url: pr.url }, ...(error && { error }) };
+      return { key, branch: facts.branch, stage: stage(r, facts), pr: pr && { number: pr.number, url: pr.url }, ...(error && { error }) };
     });
 }
 
@@ -146,35 +146,31 @@ function cached(ms, read) {
   return get;
 }
 
+// Never waited for: answers with the last rows (null at first) while a new read runs. Rows with an error are read again sooner.
+function background(read, broken) {
+  let rows = null, at = 0, busy = false, failed = false, again = false;
+  const get = fresh => {
+    if (fresh && busy) again = true;
+    if (!busy && (fresh || !rows || Date.now() - at > (failed ? 2 : 5) * 60000)) {
+      busy = true;
+      Promise.resolve().then(read).then(value => { rows = value; failed = value.some(r => Object.hasOwn(r, 'error')); },
+        e => { rows = broken(q.firstLine(e) || 'reading failed'); failed = true; }).finally(() => {
+        at = Date.now(); busy = false;
+        if (again) { again = false; get(true); }
+      });
+    }
+    return rows;
+  };
+  get.busy = () => busy;
+  return get;
+}
+
 function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, limits = readLimits, liveCount = countInThread, board = boardInThread, page = path.join(__dirname, 'ui.html') }) {
   const expected = digest(`Bearer ${secret}`);
   const status = cached(5 * 60000, () => run(['status']));
   const workers = cached(60000, () => rows(q.readState(dir)));
-  let readings = null, readAt = 0, pending = false, failed = false, refreshPending = false;
-  function usage(fresh) {
-    if (fresh && pending) refreshPending = true;
-    if (!pending && (fresh || !readings || failed || Date.now() - readAt > 5 * 60000)) {
-      pending = true;
-      Promise.resolve().then(limits).then(value => {
-        readings = value; readAt = Date.now(); failed = value.some(r => Object.hasOwn(r, 'error'));
-      }, e => { readings = [{ name: 'Limits', error: q.firstLine(e) || 'reading failed' }]; failed = true; }).finally(() => {
-        pending = false;
-        if (refreshPending) { refreshPending = false; usage(true); }
-      });
-    }
-    return readings;
-  }
-  let boardValue = null, boardAt = 0, boardPending = false, boardRefresh = false;
-  function boardReading(fresh, state) {
-    if (fresh && boardPending) boardRefresh = true;
-    if (!boardPending && (fresh || !boardValue || boardValue.some(r => r.error) || Date.now() - boardAt > 5 * 60000)) {
-      boardPending = true;
-      Promise.resolve().then(() => board(state)).then(value => { boardValue = value; boardAt = Date.now(); }, e => {
-        boardValue = Object.keys(q.REPOS).map(name => ({ name, error: q.firstLine(e) || 'reading failed' }));
-      }).finally(() => { boardPending = false; if (boardRefresh) { boardRefresh = false; boardReading(true, q.readState(dir)); } });
-    }
-    return boardValue;
-  }
+  const usage = background(limits, error => [{ name: 'Limits', error }]);
+  const releases = background(() => board(q.readState(dir)), error => Object.keys(q.REPOS).map(name => ({ name, error })));
   const send = (res, code, body, type = 'application/json', extra = {}) => {
     res.writeHead(code, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', ...extra });
     res.end(type === 'application/json' ? JSON.stringify(body) : body);
@@ -194,8 +190,9 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
         const fresh = query === 'fresh';
         const state = q.readState(dir);
         usage(fresh);
-        const boardResult = boardReading(fresh, state);
+        releases(fresh);
         const [plan, list, count] = await Promise.all([status(fresh), workers(fresh), Promise.resolve().then(liveCount).catch(() => null)]);
+        const readings = usage(), releaseRows = releases();
         const settings = q.readSettings(dir);
         const claude = window => { const r = readings?.find(x => x.name === 'Claude' && x.window === window && !Object.hasOwn(x, 'error') && Number.isFinite(x.used)); return r && { used: r.used, resets_at: r.resetsAt == null ? null : r.resetsAt / 1000 }; };
         const week = claude('weekly'), five = claude('5-hour');
@@ -204,7 +201,7 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
           count == null && 'Limit state unknown: could not read running workers'].filter(Boolean).join('. ') || null;
         // A browser on this Mac must not keep the token: workers can read its files.
         const local = req.socket.remoteAddress === req.socket.localAddress;
-        return send(res, 200, { local, on: Boolean(state.on), paused: Boolean(state.paused), settings, repos: Object.keys(q.REPOS), workers: list, status: plan, limits: readings, limitGate: gate, board: boardResult });
+        return send(res, 200, { local, on: Boolean(state.on), paused: Boolean(state.paused), settings, repos: Object.keys(q.REPOS), workers: list, status: plan, limits: readings, limitGate: gate, board: releaseRows, reading: usage.busy() || releases.busy() });
       }
       if (req.method === 'POST' && url === '/api/command') {
         let body = '';
@@ -235,7 +232,7 @@ module.exports = { token, stage, workerRows, branchOf, server, oldWorkers, probl
 
 if (!isMainThread && workerData?.rows) parentPort.postMessage(workerRows(workerData.rows));
 if (!isMainThread && workerData?.board) parentPort.postMessage(require('./board').readBoard(workerData.board));
-if (!isMainThread && workerData?.count) parentPort.postMessage(w.liveNames().size);
+if (!isMainThread && workerData?.count) parentPort.postMessage(w.slotNames(w.liveNames()).length);
 
 if (isMainThread && require.main === module) {
   const args = process.argv.slice(2);

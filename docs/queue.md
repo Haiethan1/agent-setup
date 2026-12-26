@@ -134,7 +134,7 @@ After each timer run, `queue tick` starts `queue automerge` as its own process. 
 - **Workers:** their sandbox cannot read the token or the clipboard, connect to the port or listen on it, so they cannot imitate the page either. It also blocks port `9229`, where Node opens a debugger for any of your programs a worker signals; a program you gave another debugger port is not covered. The same limits as below apply (a local daemon such as Docker is outside the sandbox). The page refuses to start beside a worker whose sandbox is older than this rule; a worker started by an older copy of the queue while the page runs is not noticed.
 - **Stages** are worked out from the worker's branch, PR and review comments: reading the issue, developing (verifying looks the same), in review, fixing review findings, both reviews ok, then finished, handed off, held or stopped.
 - The release board shows each active release issue, why it waits, develop commits ahead of main, and the last release. Unknown release state is shown when comparison is incomplete.
-- `status` and the release board ask GitHub and are kept for 5 minutes, workers for 1. "Refresh" reads again; the board loads in the background and retries errors.
+- `status` and the release board ask GitHub and are kept for 5 minutes, workers for 1. "Refresh" reads again; the board and the limits load in the background, and a failed read is tried again after 2 minutes.
 
 ## Background run
 

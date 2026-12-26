@@ -397,6 +397,9 @@ function liveNames(hcLs = out('hc', ['ls']), ps = processes()) {
   return new Set([...JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && t.name).map(t => t.name), ...marked(ps).map(p => p.name)]);
 }
 
+// The queue's own terminals: each takes a slot.
+const slotNames = names => [...names].filter(n => n.startsWith('q-'));
+
 // Terminals whose Claude is working, waiting on a question, or has not said.
 const busyNames = (hcLs = out('hc', ['ls'])) => new Set(JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && !QUIET.includes(t.status)).map(t => t.name));
 
@@ -1034,7 +1037,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
   const dead = deadCandidates.filter(readable);
   for (const k of (only ? [only, ...handed] : [...handed, ...dead]).filter(readable)) delete state.handoff[k]; // spent: kept, it would list a running issue as ready
   if (only && !next.some(i => i.key === only)) q.refuse(`${only} would not run: ${skipped.find(i => i.key === only)?.why || 'it is not in the queue'}`);
-  const slots = [...running].filter(n => n.startsWith('q-'));
+  const slots = slotNames(running);
   const lines = [...closed], tried = new Set();
   const again = new Set(dead);
   // A restart of the Mac or an outage is not the issue's fault.
@@ -1184,4 +1187,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')}${b === 'automerge' ? '' : ' (for new workers)'}`];
 });
 
-module.exports = { CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, weekGate, weekPriorityGate, fiveGate, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };
+module.exports = { CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, weekGate, weekPriorityGate, fiveGate, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, slotNames, killWorker, worktree };
