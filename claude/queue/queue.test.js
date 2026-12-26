@@ -477,6 +477,16 @@ async function main() {
     await merge('ValorantApp#12', depsFor(leaky, { log: e => logged.push(e) }));
     assert.deepStrictEqual(leaky.posted.map(p => /\(Gemini\)/.test(p)), [true], 'the other review is still posted');
     assert.ok(logged.some(e => /Claude review holds an email address/.test(e.reason)) && !JSON.stringify(logged).includes('alice@'));
+
+    const { postReviews } = require('./reviews');
+    const file = path.join(fs.mkdtempSync(path.join(scratch, 'p-')), 'r.json'), sent = [];
+    fs.writeFileSync(file, JSON.stringify({ Claude: { text: `- /home/alice/private/x.js:3 and C:\\Users\\bob\\y.js leak\n🤖 Written by Claude, reviewed and approved by Ethan\nVERDICT: ok` } }));
+    const to = (number, run = (...a) => sent.push([a[1], a[3]])) => postReviews({ run, repo: `${OWNER}/ValorantApp`, number, head: HEAD, file });
+    assert.throws(() => to(1, () => { throw Object.assign(new Error('Command failed: gh api'), { stderr: 'gh: Forbidden (HTTP 403)\n' }); }), /Claude: gh: Forbidden \(HTTP 403\)/);
+    to(1); to(1); to(2);
+    assert.deepStrictEqual(sent.map(s => s[0].split('/')[4]), ['1', '2'], 'once per PR, also when two PRs have the same commit');
+    assert.match(sent[0][1], /- ~\/private\/x\.js:3 and ~\\y\.js leak/);
+    assert.ok(!/approved by Ethan/.test(sent[0][1]) && /VERDICT: ok/.test(sent[0][1]));
   }
 
   const unwanted = makeState('ValorantApp');

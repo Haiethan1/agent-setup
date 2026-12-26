@@ -228,21 +228,23 @@ function readRecord(file) {
   catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
 }
 
-// The owner reads the reviews on the PR, so each recorded one is posted there once. Only for people: a comment is
+// The owner reads the reviews on the PR, so each recorded one is posted there once (another PR can have the same commit). Only for people: a comment is
 // never read as a verdict.
 function postReviews({ run, repo, number, head, file }) {
   const record = readRecord(file), failed = [];
   for (const who of ['Claude', ...SECOND]) {
     const r = record[who];
-    if (!r || r.posted) continue;
-    const text = ownText(who, r.text).replaceAll(os.homedir(), '~').replace(/<!--/g, '&lt;!--').replace(/@(?=\w)/g, '@\u200b').trim();
+    if (!r || r.posted === number) continue;
+    const text = ownText(who, r.text).replaceAll(os.homedir(), '~').replace(/(?<![\w.])(\/Users|\/home|[A-Z]:\\Users)[\\/][^\\/\s`'"):]+/gi, '~')
+      .replace(/^[^\w\n]*Written by (Claude|Gemini|Codex)\b.*$/gim, '') // the footer is ours to write
+      .replace(/<!--/g, '&lt;!--').replace(/@(?=\w)/g, '@\u200b').trim();
     const cut = text.length > 60000 ? `${text.slice(0, 45000)}\n\n(The middle is cut.)\n\n${text.slice(-15000)}` : text; // GitHub's limit is 65536
     if (identifies(cut)) { failed.push(`the ${who} review holds an email address, user name, host name or home path: read it in ${file}`); continue; }
     try {
       run('api', `repos/${repo}/issues/${number}/comments`, '-f',
         `body=## Automated review (${who})\n\nCommit ${head}, reviewed by the queue before merging.\n\n${cut}\n\n🤖 Written by ${who}, automated review, not read by a human`);
-    } catch (e) { failed.push(`${who}: ${e.message.split('\n')[0]}`); continue; }
-    r.posted = true;
+    } catch (e) { failed.push(`${who}: ${String(e.stderr || e.message).trim().split('\n')[0]}`); continue; }
+    r.posted = number;
     save(file, record);
   }
   if (failed.length) throw new Error(failed.join('; '));
