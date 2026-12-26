@@ -150,14 +150,12 @@ function cached(ms, read) {
 function background(read, broken) {
   let rows = null, at = 0, busy = false, failed = false, again = false;
   const get = fresh => {
-    if (fresh && busy) again = true;
+    if (fresh && busy) again = true; // a command may have changed what the running read has already passed
     if (!busy && (fresh || !rows || Date.now() - at > (failed ? 2 : 5) * 60000)) {
       busy = true;
-      Promise.resolve().then(read).then(value => { rows = value; failed = value.some(r => Object.hasOwn(r, 'error')); },
-        e => { rows = broken(q.firstLine(e) || 'reading failed'); failed = true; }).finally(() => {
-        at = Date.now(); busy = false;
-        if (again) { again = false; get(true); }
-      });
+      Promise.resolve().then(read).then(value => { failed = value.some(r => Object.hasOwn(r, 'error')); rows = value; })
+        .catch(e => { failed = true; rows = broken(q.firstLine(e) || 'reading failed'); })
+        .finally(() => { at = Date.now(); busy = false; if (again) { again = false; get(true); } });
     }
     return rows;
   };
@@ -171,6 +169,7 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
   const workers = cached(60000, () => rows(q.readState(dir)));
   const usage = background(limits, error => [{ name: 'Limits', error }]);
   const releases = background(() => board(q.readState(dir)), error => Object.keys(q.REPOS).map(name => ({ name, error })));
+  const running = cached(10000, liveCount); // the page asks every 2 seconds while something is read
   const send = (res, code, body, type = 'application/json', extra = {}) => {
     res.writeHead(code, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', ...extra });
     res.end(type === 'application/json' ? JSON.stringify(body) : body);
@@ -191,10 +190,11 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
         const state = q.readState(dir);
         usage(fresh);
         releases(fresh);
-        const [plan, list, count] = await Promise.all([status(fresh), workers(fresh), Promise.resolve().then(liveCount).catch(() => null)]);
+        const [plan, list, count] = await Promise.all([status(fresh), workers(fresh), running().catch(() => null)]);
         const readings = usage(), releaseRows = releases();
         const settings = q.readSettings(dir);
-        const claude = window => { const r = readings?.find(x => x.name === 'Claude' && x.window === window && !Object.hasOwn(x, 'error') && Number.isFinite(x.used)); return r && { used: r.used, resets_at: r.resetsAt == null ? null : r.resetsAt / 1000 }; };
+        // A limit whose reset has passed no longer holds anything back.
+        const claude = window => { const r = readings?.find(x => x.name === 'Claude' && x.window === window && !Object.hasOwn(x, 'error') && Number.isFinite(x.used) && x.resetsAt > Date.now()); return r && { used: r.used, resets_at: r.resetsAt / 1000 }; };
         const week = claude('weekly'), five = claude('5-hour');
         const waits = five && count != null && w.fiveGate(five, count);
         const gate = [(week && w.weekGate(week, settings)) || (waits && `New issues wait: Claude ${waits}`) || (week && w.weekPriorityGate(week, settings)),
