@@ -8,7 +8,7 @@ const ui = require('./ui'), w = require('./workers');
 // Exercise the HTTP handler without binding a socket.
 function handler(options) {
   const create = http.createServer;
-  try { http.createServer = fn => fn; return ui.server({ secret: 'test', dir: path.join(os.homedir(), 'empty'), run: async () => ({ text: '' }), rows: () => [], liveCount: () => 0, ...options }); }
+  try { http.createServer = fn => fn; return ui.server({ secret: 'test', dir: path.join(os.homedir(), 'empty'), run: async () => ({ text: '' }), rows: () => [], board: () => [], liveCount: () => 0, ...options }); }
   finally { http.createServer = create; }
 }
 async function call(handle, method = 'GET', body) {
@@ -40,7 +40,7 @@ test('a failed limits poll schedules another poll', async () => {
   const element = id => { if (!elements.has(id)) elements.set(id, { hidden: false, options: [], replaceChildren() {}, append() {} }); return elements.get(id); };
   const timers = [];
   let calls = 0;
-  const state = { local: true, settings: {}, status: { text: '' }, limits: null, limitsReading: true, repos: [], workers: [] };
+  const state = { local: true, settings: {}, status: { text: '' }, limits: null, board: null, reading: true, repos: [], workers: [] };
   const context = { document: { getElementById: element, createElement: () => ({}), querySelectorAll: () => [] },
     localStorage: { getItem: () => 'test', removeItem() {}, setItem() {} },
     fetch: async () => { if (++calls === 2) throw new Error('offline'); return { ok: true, json: async () => state }; },
@@ -71,11 +71,11 @@ test('the real limits subprocess returns JSON readings through the page', async 
   try {
     const handle = handler({ liveCount: () => 2 });
     let state = await call(handle);
-    for (let n = 0; n < 100 && state.limitsReading; n++) {
+    for (let n = 0; n < 100 && state.reading; n++) {
       await new Promise(resolve => setTimeout(resolve, 50));
       state = await call(handle);
     }
-    assert.equal(state.limitsReading, false);
+    assert.equal(state.reading, false);
     assert.match(state.limitGate, /73% and 2 worker/);
     assert.equal(state.limits.find(r => r.name === 'Gemini').used, 90);
     assert.ok(state.limits.find(r => r.name === 'Codex').error);

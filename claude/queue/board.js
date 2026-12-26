@@ -18,8 +18,8 @@ function releaseState(prs, compare) {
 
 // The timer never starts these again by itself.
 function halted(worker, status) {
-  if (!worker || !['Developing', 'Ready', 'Reviewing'].includes(status)) return false;
-  return worker.finished ? status === 'Ready' : Boolean(worker.stopped || (worker.handedOff && worker.parked));
+  if (!worker || !['Developing', 'Ready', 'Reviewing', 'Blocked'].includes(status)) return false;
+  return Boolean(worker.stopped || (worker.finished && status !== 'Reviewing') || (!worker.finished && worker.handedOff && worker.parked));
 }
 
 function readBoard(state, { q = require('./queue'), waiting = require('./waiting'), login = q.DEPS.login } = {}) {
@@ -50,7 +50,7 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
         commits = new Set(shas);
       } catch { if (!Number.isInteger(ahead)) ahead = null; }
       const releases = JSON.parse(run('pr', 'list', '-R', `${q.OWNER}/${name}`, '--state', 'merged', '--base', 'main', '--head', 'develop', '--limit', '30', '--json', 'mergedAt'));
-      const lastRelease = releases.map(r => r.mergedAt).sort().at(-1) || null;
+      const lastRelease = releases.map(r => r.mergedAt).filter(Boolean).sort().at(-1) || null;
       const openPrs = q.pages(run, `repos/${q.OWNER}/${name}/pulls?state=open&per_page=100`).flat();
       const items = judged.map(issue => {
         const source = repo.issues.find(i => i.number === issue.number);
@@ -63,7 +63,7 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
         } else if (halted(state.workers?.[issue.key], issue.status)) {
           facts.waiting = true; // whatever its labels say, nothing runs until the owner starts it again
           reason = `stopped: "queue start ${issue.key}" continues it`;
-        } else if (['Developing', 'Ready'].includes(issue.status)) { // a worker has it, or will get it back: its PR is not the owner's yet
+        } else if (['Developing', 'Ready'].includes(issue.status) || (issue.status === 'Blocked' && Object.hasOwn(state.handoff, issue.key))) { // its PR is not the owner's yet
           facts.working = issue.status === 'Developing';
         } else {
           const linked = new Set(source.closedByPullRequestsReferences.nodes.filter(p => p.state === 'OPEN' && p.repository?.nameWithOwner === `${q.OWNER}/${name}`).map(p => p.number));
