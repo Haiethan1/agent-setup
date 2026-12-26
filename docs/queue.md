@@ -116,6 +116,7 @@ If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` a
 - `queue automerge` — what the timer runs after each tick, see "Automatic merge".
 - `queue set <repo> automerge on|off` — default `on`.
 - `queue merge <repo>#<number>` — run all checks and the quick check, then merge that exact commit (`0` merged, `1` refused, `2` unknown).
+- `node claude/queue/agents-view.js [--json]` — print instruction files, skills, and `MODEL` settings each agent sees on disk, flagging overrides, non-`gemini-helium-*` `AGY_MODEL`, missing instruction files, and skill mismatches.
 
 ## Automatic merge
 
