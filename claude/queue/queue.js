@@ -7,7 +7,7 @@
 // Everything runs with the limited login. Anything that cannot be read means refuse.
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), net = require('net'), os = require('os'), path = require('path');
-const { parsePr, onlyOwnerPushed } = require('../skills/review-pr/review');
+const { parsePr, onlyOwnerPushed, requestsChanges } = require('../skills/review-pr/review');
 const { reviewHead, readRecord, recordFile, lastSecond, asksOwner, agySync, bin, REVIEWERS, SECOND,
   codexQuota, secondReviewers, availableReviewers } = require('./reviews');
 
@@ -152,6 +152,18 @@ async function checkReviews({ repo, number, config }, { head, closes }, dir, fai
   const mergeLines = r => r.text.replace(/\p{Cf}/gu, '').split(/[\r\n\u{2028}\u{2029}]/u).filter(l => /^\W*MERGE\W*:/i.test(l));
   const claudeMay = r => !config.results || (mergeLines(r).length > 0 && mergeLines(r).every(l => l.trim() === 'MERGE: claude') && !asksOwner(r.text));
   if (!allowed.length) refuse('no eligible second reviewer: the owner merges');
+  const recorded = SECOND.filter(who => now[who]);
+  const all = ['Claude', ...recorded].map(who => now[who]).filter(Boolean);
+  const fix = now.Claude && recorded.some(who => allowed.includes(who)) && recorded.every(who => allowed.includes(who))
+    && all.every(r => !asksOwner(r.text) && mergeLines(r).length && mergeLines(r).every(l => l.trim() === 'MERGE: claude'))
+    && all.every(r => r.ok || requestsChanges(r.text)) && all.some(r => requestsChanges(r.text));
+  if (fix) {
+    const who = ['Claude', ...recorded].find(name => !now[name].ok);
+    const e = new Refused(`the ${who} review of head ${head.slice(0, 7)} does not say "VERDICT: ok"; read it in ${file}`);
+    e.fix = true;
+    e.findings = ['Claude', ...recorded].map(who => `${who}:\n${now[who].text}`).join('\n\n');
+    throw e;
+  }
   const check = who => {
     const review = now[who];
     if (!review) refuse(`no ${who} review of head ${head.slice(0, 7)}: ${failed[who] || 'none is recorded'}`);
@@ -160,7 +172,6 @@ async function checkReviews({ repo, number, config }, { head, closes }, dir, fai
     if (!claudeMay(review)) refuse(`the ${who} review does not say "MERGE: claude"; read it in ${file}`);
   };
   check('Claude');
-  const recorded = SECOND.filter(who => now[who]);
   for (const who of recorded) check(who);
   if (recorded.some(who => allowed.includes(who))) return;
   if (recorded.length) refuse(`the ${recorded.join(' and ')} review is ineligible: the owner merges`);
@@ -388,10 +399,12 @@ async function merge(spec, deps = {}) {
     }
   } catch (e) {
     outcome = { result: 'refused', reason: e instanceof Refused ? e.message : `could not check: ${firstLine(e)}` };
+    if (e instanceof Refused && e.fix) Object.assign(outcome, { fix: true, findings: e.findings });
   } finally {
     held?.close();
   }
-  log({ ...at, ...outcome });
+  const { findings, ...logged } = outcome;
+  log({ ...at, ...logged });
   return outcome;
 }
 
@@ -415,8 +428,8 @@ function readJson(file, defaults) {
   return { ...defaults, ...value };
 }
 
-// Keys are like "party-games#143". held: why. handoff: the approval time the issue was taken with.
-const readState = dir => readJson(path.join(dir, 'state.json'), { held: {}, taken: [], handoff: {}, lastRepo: '', workers: {}, paused: false, streak: [], outbox: [] });
+// Keys are like "party-games#143". held: why. handoff: the approval time the issue was taken with. fixed: PRs that had their fix round.
+const readState = dir => readJson(path.join(dir, 'state.json'), { fixed: [], held: {}, taken: [], handoff: {}, lastRepo: '', workers: {}, paused: false, streak: [], outbox: [] });
 const readSettings = dir => readJson(path.join(dir, 'settings.json'), { max_workers: 2, permissions: {} });
 
 // The numbers of the list under "## <heading>". An unreadable line invalidates the whole list.

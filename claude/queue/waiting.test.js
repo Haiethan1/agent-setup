@@ -1,6 +1,6 @@
 // node claude/queue/waiting.test.js
 require('./test-home');
-const assert = require('assert');
+const assert = require('assert'), fs = require('fs'), path = require('path');
 const q = require('./queue');
 const { waiting, extractSections } = require('./waiting');
 
@@ -376,6 +376,17 @@ async function main() {
   {
     const res = extractSections('## QA\na\tb\x07c');
     assert.deepStrictEqual(res.qa, ['a bc']);
+  }
+
+  // A PR whose one fix round is used says so.
+  {
+    const q = require('./queue');
+    fs.mkdirSync(q.STATE_DIR, { recursive: true });
+    fs.writeFileSync(path.join(q.STATE_DIR, 'state.json'), JSON.stringify({ fixed: [`${repoName}#101`] }));
+    const out = await waiting({ login: makeGh({ prs: { [repoName]: [makePr(repoName, 101), makePr(repoName, 102)] } }) });
+    fs.rmSync(q.STATE_DIR, { recursive: true });
+    assert.strictEqual(out.text.split('its one automatic fix round is used').length, 2, out.text);
+    assert.ok(out.text.indexOf('fix round is used') < out.text.indexOf(`${repoName}#102`));
   }
 
   console.log('waiting: ok');
