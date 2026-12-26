@@ -359,7 +359,8 @@ function claudeUsage(base = process.env.AI_DASH_DATA || path.join(os.homedir(), 
   return usage;
 }
 
-const readUsage = read => read() ?? q.refuse('Claude usage is unknown: use any Claude session so its status line saves a reading, then try again');
+const UNKNOWN_USAGE = 'Claude usage is unknown: use any Claude session so its status line saves a reading, then try again';
+const readUsage = read => read() ?? q.refuse(UNKNOWN_USAGE);
 
 // A raised weekly stop ends with the week it was set in.
 const raisedStop = (week, settings) => sameWindow(settings.weekly_stop?.resets_at, week.resets_at) ? settings.weekly_stop.percent : WEEKLY_STOP;
@@ -1207,4 +1208,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')}${b === 'automerge' ? '' : ' (for new workers)'}`];
 });
 
-module.exports = { CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, weekGate, weekPriorityGate, fiveGate, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, slotNames, killWorker, worktree };
+module.exports = { CODEX, UI_PORT, UNKNOWN_USAGE, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, weekGate, weekPriorityGate, fiveGate, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, slotNames, killWorker, worktree };

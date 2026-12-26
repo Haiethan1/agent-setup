@@ -96,7 +96,7 @@ async function load(fresh) {
       return li;
     }) : [el('li', 'none')]));
     $('message').textContent = 'Read at ' + new Date().toLocaleTimeString();
-  } catch (e) { $('message').textContent = e.message; }
+  } catch (e) { $('message').textContent = e.message; if (token) { clearTimeout(limitsTimer); limitsTimer = setTimeout(() => load(), 2000); } }
 }
 
 async function run(args, question) {
