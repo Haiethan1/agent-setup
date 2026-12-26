@@ -436,14 +436,14 @@ async function main() {
   {
     const party = 'party-games', sha = n => n.toString(16).padStart(40, '0');
     const moved = { timelineItems: { nodes: [{ createdAt: '2026-01-02' }] } };
-    const run = (name, startedAt) => ({ name, startedAt });
+    const run = (name, createdAt, startedAt = createdAt) => ({ name, startedAt, checkSuite: { createdAt } }); // a re-run only starts later
     const data = {
       prs: {
         ValorantApp: [201, 202, 203, 204, 205, 206].map(n => makePr('ValorantApp', n, { sha: sha(n), labels: n === 204 ? ['blocked'] : n === 206 ? ['needs-owner'] : [], body: n === 205 ? '## Needs the owner\nmigrate first' : '' })),
         [party]: [makePr(party, 301, { sha: sha(301) })],
       },
       graph: { 201: moved, 202: moved, 203: { latestOpinionatedReviews: { nodes: [{ state: 'CHANGES_REQUESTED', author: { login: 'friend' } }] } } },
-      contexts: { 201: [run('build', '2026-01-01')], 202: [run('build', '2026-01-01'), run('build', '2026-01-03')] },
+      contexts: { 201: [run('build', '2026-01-01', '2026-01-03')], 202: [run('build', '2026-01-01'), run('build', '2026-01-03')] },
     };
     const ok = { Claude: { pr: 205, ok: true, text: 'VERDICT: ok' }, Gemini: { pr: 205, ok: true, text: 7 } };
     const readRecord = file => file.includes(sha(205)) ? ok : {};
@@ -466,7 +466,10 @@ async function main() {
       ['VERDICT: ok\nVERDICT: changes needed', false], ['VERDICT: changes needed\nMERGE: owner\nVERDICT: ok\nVERDICT: changes needed', false]]) {
       const res = await waiting({ login: makeGh(data), readRecord: file => file.includes(sha(205)) ? { Gemini: { pr: 205, ok: false, text } } : {} });
       assert.strictEqual(/gh pr merge 205 /.test(res.text), listed, text);
+      if (listed) assert.match(res.text, /#205 .*leaves the merge to you \(MERGE: owner\): read it in reviews\//);
     }
+    data.prs.ValorantApp.find(p => p.number === 202).state = 'closed'; // merged since the list was read
+    assert.doesNotMatch((await waiting({ login: makeGh(data), readRecord })).text, /gh pr merge 202 /);
     const broken = await waiting({ login: makeGh(data), readRecord: () => { throw new Error('bad file'); } });
     assert.match(broken.text, /recorded reviews could not be read[\s\S]*Nothing is ready/);
   }
