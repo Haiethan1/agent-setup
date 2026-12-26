@@ -44,6 +44,14 @@ function allowed(args) {
 const cli = args => new Promise(done => execFile(process.execPath, [path.join(__dirname, 'queue.js'), ...args], { maxBuffer: 16 << 20 },
   (error, stdout, stderr) => done({ ok: !error, text: `${stdout}${stderr}`.trim() })));
 
+// Limits may run synchronous quota commands; keep them out of the server process.
+const readLimits = () => new Promise((resolve, reject) => execFile(process.execPath,
+  [path.join(__dirname, '../skills/limits/scripts/limits.js'), '--json'], { timeout: 130000, maxBuffer: 1 << 20 },
+  (error, stdout) => {
+    if (error) return reject(error);
+    try { resolve(JSON.parse(stdout)); } catch (e) { reject(e); }
+  }));
+
 // The branch in a worker's folder, read as plain files: git run there would obey what the worker planted.
 function branchOf(key, trees = path.dirname(w.notePath(key))) {
   const number = key.split('#')[1];
@@ -124,6 +132,7 @@ function workerRows(state, { live = () => w.statuses(), login = q.DEPS.login, br
 
 // gh and hc run synchronously: in a thread of their own, so "Stop all" never waits for GitHub.
 const rowsInThread = state => new Promise((done, fail) => new Worker(__filename, { workerData: { rows: state } }).once('message', done).once('error', fail));
+const countInThread = () => new Promise((done, fail) => new Worker(__filename, { workerData: { count: true } }).once('message', done).once('error', fail));
 
 // One run at a time, and the answer is kept for a while: each one asks GitHub.
 function cached(ms, read) {
@@ -136,10 +145,21 @@ function cached(ms, read) {
   return get;
 }
 
-function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, page = path.join(__dirname, 'ui.html') }) {
+function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, limits = readLimits, liveCount = countInThread, page = path.join(__dirname, 'ui.html') }) {
   const expected = digest(`Bearer ${secret}`);
   const status = cached(5 * 60000, () => run(['status']));
   const workers = cached(60000, () => rows(q.readState(dir)));
+  const running = cached(10000, liveCount); // the page asks every 2 seconds while the limits are read
+  let readings = null, readAt = 0, pending = false, failed = false;
+  function usage(fresh) {
+    if (!pending && (fresh || !readings || Date.now() - readAt > (failed ? 2 : 5) * 60000)) {
+      pending = true;
+      Promise.resolve().then(limits).then(value => { failed = value.some(r => Object.hasOwn(r, 'error')); readings = value; })
+        .catch(e => { failed = true; readings = [{ name: 'Limits', error: q.firstLine(e) || 'reading failed' }]; })
+        .finally(() => { readAt = Date.now(); pending = false; });
+    }
+    return readings;
+  }
   const send = (res, code, body, type = 'application/json', extra = {}) => {
     res.writeHead(code, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', ...extra });
     res.end(type === 'application/json' ? JSON.stringify(body) : body);
@@ -158,10 +178,19 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, pag
       if (req.method === 'GET' && url === '/api/state') {
         const fresh = query === 'fresh';
         const state = q.readState(dir);
-        const [plan, list] = await Promise.all([status(fresh), workers(fresh)]);
+        usage(fresh);
+        const [plan, list, count] = await Promise.all([status(fresh), workers(fresh), running().catch(() => null)]);
+        const settings = q.readSettings(dir);
+        // A limit whose reset has passed no longer holds anything back.
+        const claude = window => { const r = readings?.find(x => x.name === 'Claude' && x.window === window && !Object.hasOwn(x, 'error') && Number.isFinite(x.used) && x.resetsAt > Date.now()); return r && { used: r.used, resets_at: r.resetsAt / 1000 }; };
+        const week = claude('weekly'), five = claude('5-hour');
+        const waits = five && count != null && w.fiveGate(five, count);
+        const unknownUsage = readings?.some(r => r.name === 'Claude' && r.error === 'no saved reading');
+        const gate = [unknownUsage ? `New issues wait: ${w.UNKNOWN_USAGE}` : (week && w.weekGate(week, settings)) || (waits && `New issues wait: Claude ${waits}`) || (week && w.weekPriorityGate(week, settings)),
+          count == null && 'Limit state unknown: could not read running workers'].filter(Boolean).join('. ') || null;
         // A browser on this Mac must not keep the token: workers can read its files.
         const local = req.socket.remoteAddress === req.socket.localAddress;
-        return send(res, 200, { local, on: Boolean(state.on), paused: Boolean(state.paused), settings: q.readSettings(dir), repos: Object.keys(q.REPOS), workers: list, status: plan });
+        return send(res, 200, { local, on: Boolean(state.on), paused: Boolean(state.paused), settings, repos: Object.keys(q.REPOS), workers: list, status: plan, limits: readings, limitsReading: pending, limitGate: gate });
       }
       if (req.method === 'POST' && url === '/api/command') {
         let body = '';
@@ -170,7 +199,7 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, pag
         try { args = JSON.parse(body).args; } catch { /* refused below */ }
         if (!allowed(args)) return send(res, 400, { error: 'not a command this page runs' });
         const result = await run(args);
-        status.drop(); workers.drop();
+        status.drop(); workers.drop(); running.drop();
         return send(res, 200, result);
       }
       send(res, 404, { error: 'not found' });
@@ -191,6 +220,7 @@ function oldWorkers(names, dir = q.STATE_DIR, port = w.UI_PORT) {
 module.exports = { token, stage, workerRows, branchOf, server, oldWorkers, problem };
 
 if (!isMainThread && workerData?.rows) parentPort.postMessage(workerRows(workerData.rows));
+if (!isMainThread && workerData?.count) parentPort.postMessage(w.slotNames(w.liveNames()).length);
 
 if (isMainThread && require.main === module) {
   const args = process.argv.slice(2);

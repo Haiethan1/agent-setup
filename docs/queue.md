@@ -127,7 +127,7 @@ After each timer run, `queue tick` starts `queue automerge` as its own process. 
 
 ## Web page
 
-`node ~/path/to/agent-setup/claude/queue/ui.js --lan` (from the main checkout) serves one page on port `47620`: on or paused, the settings, each worker with its issue, PR and stage, the `queue status` text, and the controls (start, stop, pause, resume, settings). It runs the `queue` commands above; `merge`, `add`, `undo` and `retry` are not offered. Without `--lan` only this Mac can open it. Run it by hand (ctrl+c to stop), or keep it running with launchd (below).
+`node ~/path/to/agent-setup/claude/queue/ui.js --lan` (from the main checkout) serves one page on port `47620`: on or paused, the settings, each worker with its issue, PR and stage, the `queue status` text, how much of the Claude, Codex and Gemini limits is used and which one new issues wait on, and the controls (start, stop, pause, resume, settings). It runs the `queue` commands above; `merge`, `add`, `undo` and `retry` are not offered. Without `--lan` only this Mac can open it. Run it by hand (ctrl+c to stop), or keep it running with launchd (below).
 
 - **Sign in** with the token in `~/.claude/queue/ui-token` (`pbcopy < ~/.claude/queue/ui-token`; Universal Clipboard carries it to an iPhone). Another device keeps it until "Forget the token"; a browser on this Mac keeps it only until the tab is reloaded or closed, because workers can read browser files. To log every device out, delete the file and restart the page.
 - **Plain HTTP:** anyone who can read your network's traffic can take the token and control the queue. Use it only on a network you trust, until Tailscale. Never forward the port on the router.

@@ -32,6 +32,9 @@
     <button data-issue="start">Start it</button><button data-issue="stop">Stop it</button>
   </p>
   <pre id="output" role="status"></pre>
+  <h2>Usage limits</h2>
+  <p id="limit-gate"></p>
+  <ul id="limits"></ul>
   <h2>Workers</h2>
   <ul id="workers"></ul>
   <h2>Next issues and skipped ones</h2>
@@ -48,6 +51,7 @@
 const $ = id => document.getElementById(id);
 const KEY = 'queue-token';
 let token = localStorage.getItem(KEY); // saved only on other devices: see load()
+let limitsTimer;
 const el = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
 
 function show(signedIn) { $('login').hidden = signedIn; $('main').hidden = !signedIn; }
@@ -70,6 +74,11 @@ async function load(fresh) {
     $('running').textContent = (s.on ? 'On' : 'Off') + (s.paused ? ', paused' : '');
     $('settings').textContent = JSON.stringify(s.settings, null, 2);
     $('status').textContent = s.status.text;
+    $('limit-gate').textContent = s.limitGate || '';
+    $('limits').replaceChildren(...(s.limits ? s.limits.map(r => el('li', r.name + (r.window ? ' ' + r.window : '') + ': ' +
+      (Object.hasOwn(r, 'error') ? (r.error.trim() || 'reading failed') : (r.used == null ? 'unknown' : Math.round(r.used) + '%') + ' used, resets ' + (r.resetsAt == null ? 'unknown' : new Date(r.resetsAt).toLocaleString()) + (r.old ? ' (may be old)' : '')))) : [el('li', 'Reading limits…')]));
+    clearTimeout(limitsTimer);
+    if (s.limitsReading) limitsTimer = setTimeout(() => load(), 2000);
     if (!$('repo').options.length) {
       $('repo').replaceChildren(...s.repos.map(r => el('option', r)));
       $('max').value = s.settings.max_workers;
@@ -87,7 +96,7 @@ async function load(fresh) {
       return li;
     }) : [el('li', 'none')]));
     $('message').textContent = 'Read at ' + new Date().toLocaleTimeString();
-  } catch (e) { $('message').textContent = e.message; }
+  } catch (e) { $('message').textContent = e.message; if (token) { clearTimeout(limitsTimer); limitsTimer = setTimeout(() => load(), 2000); } }
 }
 
 async function run(args, question) {
