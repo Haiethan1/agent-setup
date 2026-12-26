@@ -132,6 +132,7 @@ function workerRows(state, { live = () => w.statuses(), login = q.DEPS.login, br
 
 // gh and hc run synchronously: in a thread of their own, so "Stop all" never waits for GitHub.
 const rowsInThread = state => new Promise((done, fail) => new Worker(__filename, { workerData: { rows: state } }).once('message', done).once('error', fail));
+const boardInThread = state => new Promise((done, fail) => new Worker(__filename, { workerData: { board: state } }).once('message', done).once('error', fail));
 const countInThread = () => new Promise((done, fail) => new Worker(__filename, { workerData: { count: true } }).once('message', done).once('error', fail));
 
 // One run at a time, and the answer is kept for a while: each one asks GitHub.
@@ -145,7 +146,7 @@ function cached(ms, read) {
   return get;
 }
 
-function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, limits = readLimits, liveCount = countInThread, page = path.join(__dirname, 'ui.html') }) {
+function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, limits = readLimits, liveCount = countInThread, board = boardInThread, page = path.join(__dirname, 'ui.html') }) {
   const expected = digest(`Bearer ${secret}`);
   const status = cached(5 * 60000, () => run(['status']));
   const workers = cached(60000, () => rows(q.readState(dir)));
@@ -162,6 +163,17 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
       });
     }
     return readings;
+  }
+  let boardValue = null, boardAt = 0, boardPending = false, boardRefresh = false;
+  function boardReading(fresh, state) {
+    if (fresh && boardPending) boardRefresh = true;
+    if (!boardPending && (fresh || !boardValue || boardValue.some(r => r.error) || Date.now() - boardAt > 5 * 60000)) {
+      boardPending = true;
+      Promise.resolve().then(() => board(state)).then(value => { boardValue = value; boardAt = Date.now(); }, e => {
+        boardValue = Object.keys(q.REPOS).map(name => ({ name, error: q.firstLine(e) || 'reading failed' }));
+      }).finally(() => { boardPending = false; if (boardRefresh) { boardRefresh = false; boardReading(true, q.readState(dir)); } });
+    }
+    return boardValue;
   }
   const send = (res, code, body, type = 'application/json', extra = {}) => {
     res.writeHead(code, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', ...extra });
@@ -182,6 +194,7 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
         const fresh = query === 'fresh';
         const state = q.readState(dir);
         usage(fresh);
+        const boardResult = boardReading(fresh, state);
         const [plan, list, count] = await Promise.all([status(fresh), workers(fresh), Promise.resolve().then(liveCount).catch(() => null)]);
         const settings = q.readSettings(dir);
         const claude = window => { const r = readings?.find(x => x.name === 'Claude' && x.window === window && !Object.hasOwn(x, 'error') && Number.isFinite(x.used)); return r && { used: r.used, resets_at: r.resetsAt == null ? null : r.resetsAt / 1000 }; };
@@ -191,7 +204,7 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
           count == null && 'Limit state unknown: could not read running workers'].filter(Boolean).join('. ') || null;
         // A browser on this Mac must not keep the token: workers can read its files.
         const local = req.socket.remoteAddress === req.socket.localAddress;
-        return send(res, 200, { local, on: Boolean(state.on), paused: Boolean(state.paused), settings, repos: Object.keys(q.REPOS), workers: list, status: plan, limits: readings, limitGate: gate });
+        return send(res, 200, { local, on: Boolean(state.on), paused: Boolean(state.paused), settings, repos: Object.keys(q.REPOS), workers: list, status: plan, limits: readings, limitGate: gate, board: boardResult });
       }
       if (req.method === 'POST' && url === '/api/command') {
         let body = '';
@@ -221,6 +234,7 @@ function oldWorkers(names, dir = q.STATE_DIR, port = w.UI_PORT) {
 module.exports = { token, stage, workerRows, branchOf, server, oldWorkers, problem };
 
 if (!isMainThread && workerData?.rows) parentPort.postMessage(workerRows(workerData.rows));
+if (!isMainThread && workerData?.board) parentPort.postMessage(require('./board').readBoard(workerData.board));
 if (!isMainThread && workerData?.count) parentPort.postMessage(w.liveNames().size);
 
 if (isMainThread && require.main === module) {

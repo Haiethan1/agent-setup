@@ -10,6 +10,9 @@
   button, input, select { font: inherit; padding: 8px 12px; margin: 0 4px 8px 0; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85rem; }
   li { margin-bottom: 10px; overflow-wrap: anywhere; }
+  .columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .columns section { min-width: 0; } .columns h4 { margin-bottom: 0; } .columns ul { padding-left: 1.2em; }
+  @media (max-width: 600px) { .columns { grid-template-columns: 1fr; } }
   [hidden] { display: none !important; }
 </style>
 <h1>Queue</h1>
@@ -35,6 +38,8 @@
   <h2>Usage limits</h2>
   <p id="limit-gate"></p>
   <ul id="limits"></ul>
+  <h2>Release board</h2>
+  <div id="board"></div>
   <h2>Workers</h2>
   <ul id="workers"></ul>
   <h2>Next issues and skipped ones</h2>
@@ -77,8 +82,24 @@ async function load(fresh) {
     $('limit-gate').textContent = s.limitGate || '';
     $('limits').replaceChildren(...(s.limits ? s.limits.map(r => el('li', r.name + (r.window ? ' ' + r.window : '') + ': ' +
       (Object.hasOwn(r, 'error') ? (r.error.trim() || 'reading failed') : (r.used == null ? 'unknown' : Math.round(r.used) + '%') + ' used, resets ' + (r.resetsAt == null ? 'unknown' : new Date(r.resetsAt).toLocaleString()) + (r.old ? ' (may be old)' : '')))) : [el('li', 'Reading limits…')]));
+    $('board').replaceChildren(...(s.board ? s.board.map(repo => {
+      const section = el('section', '');
+      section.append(el('h3', repo.name));
+      if (repo.error) { section.append(el('p', 'Could not read: ' + repo.error)); return section; }
+      section.append(el('p', (repo.release ? 'Active release #' + repo.release.number + ': ' + repo.release.title : 'No active release') +
+        ' · develop ahead of main: ' + (repo.ahead == null ? 'unknown' : repo.ahead) +
+        ' · last release: ' + (repo.lastRelease ? new Date(repo.lastRelease).toLocaleDateString() : 'never released')));
+      const columns = el('div', ''); columns.className = 'columns';
+      for (const name of ['not approved', 'queued', 'working', 'waiting on the owner', 'merged', 'released']) {
+        const col = el('section', ''); col.append(el('h4', name));
+        const list = el('ul', '');
+        list.replaceChildren(...repo.items.filter(i => i.column === name).map(i => el('li', i.key + ': ' + i.title + (i.reason ? ' — ' + i.reason : ''))));
+        col.append(list); columns.append(col);
+      }
+      section.append(columns); return section;
+    }) : [el('p', 'Reading release board…')]));
     clearTimeout(limitsTimer);
-    if (!s.limits) limitsTimer = setTimeout(() => load(), 2000);
+    if (!s.limits || !s.board || s.board.some(r => r.error)) limitsTimer = setTimeout(() => load(), 2000);
     if (!$('repo').options.length) {
       $('repo').replaceChildren(...s.repos.map(r => el('option', r)));
       $('max').value = s.settings.max_workers;

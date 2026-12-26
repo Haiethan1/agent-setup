@@ -32,7 +32,7 @@ async function main() {
     { name: 'Gemini', window: 'weekly', used: 34, resetsAt: 2000000000000, old: false },
   ];
   const limits = async () => { limitReads++; return readings; };
-  const app = ui.server({ secret, dir, run: async args => { ran.push(args); return { ok: true, text: 'fake' }; }, rows: () => [{ key: 'party-games#1' }], limits, liveCount: () => 0 });
+  const app = ui.server({ secret, dir, board: () => [], run: async args => { ran.push(args); return { ok: true, text: 'fake' }; }, rows: () => [{ key: 'party-games#1' }], limits, liveCount: () => 0 });
   const port = await listen(app, '127.0.0.1');
   const call = async (url, { auth, args, body } = {}) => {
     const res = await fetch(`http://127.0.0.1:${port}${url}`, { method: args || body ? 'POST' : 'GET', headers: auth ? { authorization: auth } : {}, body: body ?? (args && JSON.stringify({ args })) });
@@ -78,7 +78,7 @@ async function main() {
   app.close();
 
   // The 5-hour window is named too, counting running workers only.
-  const busy = ui.server({ secret, dir, run: async () => ({ ok: true, text: '' }), rows: () => [{ key: 'a#1', live: true }, { key: 'a#2', live: false }],
+  const busy = ui.server({ secret, dir, board: () => [], run: async () => ({ ok: true, text: '' }), rows: () => [{ key: 'a#1', live: true }, { key: 'a#2', live: false }],
     limits: () => [{ name: 'Claude', window: '5-hour', used: 73, resetsAt: 2000000000000 }], liveCount: () => 2 });
   const busyPort = await listen(busy, '127.0.0.1');
   const waiting = await (await fetch(`http://127.0.0.1:${busyPort}/api/state`, { headers: { authorization: good } })).json();
@@ -89,22 +89,30 @@ async function main() {
   // A slow limits read cannot hold up the stop command.
   let finishLimits, startedLimits;
   const started = new Promise(resolve => { startedLimits = resolve; });
-  const slow = ui.server({ secret, dir, run: async () => ({ ok: true, text: 'stopped' }), rows: () => [],
+  let finishBoard, boardReads = 0;
+  const slow = ui.server({ secret, dir, board: () => { boardReads++; return new Promise(resolve => { finishBoard = resolve; }); }, run: async () => ({ ok: true, text: 'stopped' }), rows: () => [],
     limits: () => new Promise(resolve => { finishLimits = resolve; startedLimits(); }), liveCount: () => 0 });
   const slowPort = await listen(slow, '127.0.0.1');
   const slowState = fetch(`http://127.0.0.1:${slowPort}/api/state`, { headers: { authorization: good }, signal: AbortSignal.timeout(1000) });
   await started;
-  assert.strictEqual((await (await slowState).json()).limits, null);
+  const firstSlow = await (await slowState).json();
+  assert.strictEqual(firstSlow.limits, null);
+  assert.strictEqual(firstSlow.board, null);
+  await fetch(`http://127.0.0.1:${slowPort}/api/state?fresh`, { headers: { authorization: good } });
   assert.strictEqual((await (await fetch(`http://127.0.0.1:${slowPort}/api/state`, { headers: { authorization: good } })).json()).limits, null);
   const stopped = await fetch(`http://127.0.0.1:${slowPort}/api/command`, { method: 'POST',
     headers: { authorization: good }, body: JSON.stringify({ args: ['stop'] }), signal: AbortSignal.timeout(1000) });
   assert.strictEqual((await stopped.json()).text, 'stopped');
+  finishBoard([]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.strictEqual(boardReads, 2);
+  finishBoard([]);
   finishLimits([]);
   slow.closeAllConnections();
   slow.close();
 
   let attempts = 0;
-  const retry = ui.server({ secret, dir, run: async () => ({ text: '' }), rows: () => [], liveCount: () => 0,
+  const retry = ui.server({ secret, dir, board: () => [], run: async () => ({ text: '' }), rows: () => [], liveCount: () => 0,
     limits: () => { if (++attempts === 1) throw new Error('offline'); return [{ name: 'Claude', window: 'weekly', used: 85, resetsAt: 2000000000000 }]; } });
   const retryPort = await listen(retry, '127.0.0.1');
   const getRetry = async suffix => (await fetch(`http://127.0.0.1:${retryPort}/api/state${suffix}`, { headers: { authorization: good } })).json();
@@ -115,7 +123,7 @@ async function main() {
   retry.closeAllConnections();
   retry.close();
 
-  const unknown = ui.server({ secret, dir, run: async () => ({ text: '' }), rows: () => [], liveCount: () => { throw new Error('offline'); },
+  const unknown = ui.server({ secret, dir, board: () => [], run: async () => ({ text: '' }), rows: () => [], liveCount: () => { throw new Error('offline'); },
     limits: () => [{ name: 'Claude', window: '5-hour', used: 73, resetsAt: 2000000000000 }] });
   const unknownPort = await listen(unknown, '127.0.0.1');
   const unknownState = await (await fetch(`http://127.0.0.1:${unknownPort}/api/state`, { headers: { authorization: good } })).json();
@@ -124,7 +132,7 @@ async function main() {
   unknown.close();
 
   // Without fake rows they are read in a thread; with no workers that asks GitHub nothing.
-  const real = ui.server({ secret, dir, run: async () => ({ ok: true, text: '' }), limits });
+  const real = ui.server({ secret, dir, board: () => [], run: async () => ({ ok: true, text: '' }), limits });
   const at2 = await listen(real, '127.0.0.1');
   const answer = await (await fetch(`http://127.0.0.1:${at2}/api/state`, { headers: { authorization: good } })).json();
   assert.deepStrictEqual(answer.workers, []);
