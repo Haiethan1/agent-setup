@@ -293,6 +293,7 @@ assert.strictEqual(identifies(`<${os.userInfo().username}>`), true);
 {
   assert.strictEqual(identifies(`x${os.userInfo().username}x`), false); // only as a whole word
   assert.strictEqual(identifies('Contact alice@example.com for info.'), true);
+  assert.strictEqual(identifies('Contact ü@example.test'), true);
   assert.strictEqual(identifies(`Path: ${os.homedir()}/secret`), true);
   assert.strictEqual(identifies(`User ${os.userInfo().username} ran this`), true);
   assert.strictEqual(identifies('Looks good.\nNo issues found.\nVERDICT: ok'), false);
