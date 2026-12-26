@@ -127,7 +127,7 @@ After each timer run, `queue tick` starts `queue automerge` as its own process. 
 
 ## Web page
 
-`node ~/path/to/agent-setup/claude/queue/ui.js --lan` (from the main checkout) serves one page on port `47620`: on or paused, the settings, each worker with its issue, PR and stage, the `queue status` text, and the controls (start, stop, pause, resume, settings). It runs the `queue` commands above; `merge`, `add`, `undo` and `retry` are not offered. Without `--lan` only this Mac can open it. Nothing starts it for you; stop it with ctrl+c.
+`node ~/path/to/agent-setup/claude/queue/ui.js --lan` (from the main checkout) serves one page on port `47620`: on or paused, the settings, each worker with its issue, PR and stage, the `queue status` text, and the controls (start, stop, pause, resume, settings). It runs the `queue` commands above; `merge`, `add`, `undo` and `retry` are not offered. Without `--lan` only this Mac can open it. Run it by hand (ctrl+c to stop), or keep it running with launchd (below).
 
 - **Sign in** with the token in `~/.claude/queue/ui-token` (`pbcopy < ~/.claude/queue/ui-token`; Universal Clipboard carries it to an iPhone). Another device keeps it until "Forget the token"; a browser on this Mac keeps it only until the tab is reloaded or closed, because workers can read browser files. To log every device out, delete the file and restart the page.
 - **Plain HTTP:** anyone who can read your network's traffic can take the token and control the queue. Use it only on a network you trust, until Tailscale. Never forward the port on the router.
@@ -135,9 +135,17 @@ After each timer run, `queue tick` starts `queue automerge` as its own process. 
 - **Stages** are worked out from the worker's branch, PR and review comments: reading the issue, developing (verifying looks the same), in review, fixing review findings, both reviews ok, then finished, handed off, held or stopped.
 - `status` asks GitHub and is kept for 5 minutes, workers for 1. "Refresh" reads again.
 
+### Keep it running
+
+- **Install:** run `bash install.sh` from the main checkout. It writes `~/Library/LaunchAgents/com.agent-setup.queue-ui.plist`, which starts `ui.js --lan` at login (`RunAtLoad`) and restarts it if it stops (`KeepAlive`, throttled to 30 seconds). It loads at your next login, or now with the line `install.sh` prints: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.agent-setup.queue-ui.plist`. Re-run `install.sh` after moving `node`, `gh`, `hc`, `claude` or `agy`, because the job keeps the `PATH` it saw.
+- **Check it runs:** `launchctl print gui/$(id -u)/com.agent-setup.queue-ui` (look for `state = running`). Errors go to `~/.claude/queue/ui.err`; stdout goes to `/dev/null`, and the sign-in token is never logged.
+- **Open from a phone at home:** find this Mac's address on your home network (System Settings → Network, or `ipconfig getifaddr en0`), open `http://<mac-address>:47620/` on the phone, and sign in with the token as described under **Sign in** above.
+- **Restart after pulling new code:** `launchctl kickstart -k gui/$(id -u)/com.agent-setup.queue-ui`. (After re-running `install.sh` to update the plist, run `bootout` below and then `bootstrap` again.)
+- **Remove it:** `launchctl bootout gui/$(id -u)/com.agent-setup.queue-ui` and delete `~/Library/LaunchAgents/com.agent-setup.queue-ui.plist`.
+
 ## Background run
 
-`install.sh` writes `~/Library/LaunchAgents/com.agent-setup.queue.plist`, which runs `queue tick` every 5 minutes. It loads at your next login, or now with the `launchctl bootstrap` line `install.sh` prints. Re-run `install.sh` after moving `node`, `gh`, `hc`, `claude` or `agy`, because the job keeps the `PATH` it saw.
+`install.sh` writes `~/Library/LaunchAgents/com.agent-setup.queue.plist`, which runs `queue tick` every 5 minutes. It also writes `~/Library/LaunchAgents/com.agent-setup.queue-ui.plist` for the [Web page](#web-page). It loads at your next login, or now with the `launchctl bootstrap` line `install.sh` prints. Re-run `install.sh` after moving `node`, `gh`, `hc`, `claude` or `agy`, because the job keeps the `PATH` it saw.
 
 The timer does nothing until you type `queue start` (with no issue), which arms it even if usage says to wait, except that it also watches workers you started by name. From then until `queue stop` it closes finished workers, fills free slots, and watches the running ones:
 
