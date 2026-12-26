@@ -11,7 +11,7 @@ const bin = path.join(tmp, 'bin'), home = path.join(tmp, 'home'), bare = path.jo
 for (const d of [bin, path.join(home, '.config', 'gh-worker'), bare]) fs.mkdirSync(d, { recursive: true });
 const seen = path.join(tmp, 'seen'), tabJson = path.join(tmp, 'tab.json');
 const stub = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-stub('agy', `[[ "$2" == /quota ]] && exit 0\n/usr/bin/env > "${seen}"; echo ran`);
+stub('agy', `[[ "$2" == /quota ]] && exit 0\n/usr/bin/env > "${seen}"; if [[ \${STUB_OUTPUT+x} ]]; then printf %s "$STUB_OUTPUT"; else printf '%s' '{"response":"ran"}'; fi`);
 stub('gh', '[[ "$GH_CONFIG_DIR" == "$HOME/.config/gh-worker" && -z "$GH_TOKEN$GITHUB_TOKEN" ]] && echo "$STUB_TOKEN" || echo gho_owner');
 stub('herdr-app', `printf %s "$3" > "${tabJson}"`);
 stub('sleep', ':');
@@ -78,6 +78,38 @@ for (const model of ['claude-x', 'Sonnet-5', 'OPUS', 'haiku', 'GPT-5', 'oss-120b
 }
 for (const extra of [['--model', 'claude-x'], ['--model=gpt-5'], ['-model', 'opus']]) assert.strictEqual(sh('agy-run.sh', ['read', 'hi', ...extra]).status, 5, extra.join(' '));
 assert.strictEqual(sh('agy-run.sh', ['read', 'hi', '--add-dir', '/x/opus', '--model', 'gemini-helium-low']).status, 0);
+
+// Helium is the default policy; the override never permits known third-party models.
+for (const [script, args] of [['agy-run.sh', ['read', 'hi']], ['agy-tab.sh', ['n', tmp, 'hi']]]) {
+  for (const [model, override, status] of [
+    ['gemini-helium-high', '', 0], ['gemini-4-hydrogen', '', 5],
+    ['gemini-4-hydrogen', '1', 0], ['claude-x', '1', 5],
+  ]) {
+    r = sh(script, args, { AGY_MODEL: model, AGY_ALLOW_OTHER_GEMINI: override });
+    assert.strictEqual(r.status, status, `${script} ${model}: ${r.stderr}`);
+    if (status === 5) assert.match(r.stderr, /^AGY_MODEL_REFUSED/m);
+    if (status === 5 && model === 'gemini-4-hydrogen') assert.match(r.stderr, /AGY_ALLOW_OTHER_GEMINI=1/);
+  }
+}
+for (const flag of ['--model', '-model', '--model=', '-model=']) {
+  const args = flag.endsWith('=') ? [flag + 'gemini-4-hydrogen'] : [flag, 'gemini-4-hydrogen'];
+  assert.strictEqual(sh('agy-run.sh', ['read', 'hi', ...args]).status, 5);
+  assert.strictEqual(sh('agy-run.sh', ['read', 'hi', ...args], { AGY_ALLOW_OTHER_GEMINI: '1' }).status, 0);
+  const third = flag.endsWith('=') ? [flag + 'claude-x'] : [flag, 'claude-x'];
+  assert.strictEqual(sh('agy-run.sh', ['read', 'hi', ...third], { AGY_ALLOW_OTHER_GEMINI: '1' }).status, 5);
+}
+for (const [output, format, status, denied] of [
+  ['', 'json', 1], ['not json', 'json', 1], ['{"response":""}', 'json', 1],
+  [JSON.stringify({ response: '  \t ' }), 'json', 1],
+  ['{"response":"","denied_actions":["blocked"]}', 'json', 1, 'blocked'],
+  ['{"response":"answer"}', 'json', 0], ['', 'text', 1], ['  \t ', 'text', 1], ['answer', 'text', 0],
+]) {
+  r = sh('agy-run.sh', ['read', 'hi'], { STUB_OUTPUT: output, AGY_FORMAT: format });
+  assert.strictEqual(r.status, status, `${format} ${JSON.stringify(output)}: ${r.stderr}`);
+  assert.strictEqual(r.stdout, output + '\n');
+  if (status) assert.match(r.stderr, /AGY_EMPTY_RESPONSE/);
+  if (denied) assert.ok(r.stderr.includes(denied));
+}
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('ok');

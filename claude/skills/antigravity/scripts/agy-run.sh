@@ -11,13 +11,14 @@
 #
 # Env overrides:
 #   AGY_MODEL      model id (default: gemini-helium-medium; see `agy models`)
+#   AGY_ALLOW_OTHER_GEMINI=1  allow other Google models if Helium is unavailable
 #   AGY_TIMEOUT    print timeout (default: 600s)
 #   AGY_FORMAT     text|json (default: json -> includes status, usage, denied_actions)
 #   AGY_MIN_QUOTA  refuse to start below this % remaining in any Gemini window (default 3)
 #   AGY_WARN_QUOTA warn below this % (default 25)
 #
-# Exit codes: 0 ok | 1 agy error | 2 usage | 3 model id gone | 4 quota low/exhausted
-#             5 non-Gemini model refused | 6 limited GitHub login missing
+# Exit codes: 0 ok | 1 agy error/empty response | 2 usage | 3 model id gone | 4 quota low/exhausted
+#             5 model refused | 6 limited GitHub login missing
 #
 # Every read/write run gets the limited GitHub login (~/.config/gh-worker), never the normal one.
 # Run from the directory the agent should work in (agy uses cwd as workspace).
@@ -97,4 +98,25 @@ if [[ $rc -ne 0 ]] && grep -qiE 'quota|exhaust|RESOURCE_EXHAUSTED|429|rate.?limi
 fi
 
 printf '%s\n' "$out"
+if [[ $rc -eq 0 && ( "$format" == json || "$format" == text ) ]]; then
+  printf '%s' "$out" | node -e '
+    let input = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", chunk => input += chunk);
+    process.stdin.on("end", () => {
+      let response = input, denied;
+      if (process.argv[1] === "json") {
+        try {
+          const result = JSON.parse(input);
+          response = result && result.response;
+          denied = result && result.denied_actions;
+        } catch (_) { response = ""; }
+      }
+      if (typeof response !== "string" || !response.trim()) {
+        console.error("AGY_EMPTY_RESPONSE" + (denied != null ? ": " + JSON.stringify(denied) : ""));
+        process.exitCode = 1;
+      }
+    });
+  ' "$format" || exit 1
+fi
 exit $rc
