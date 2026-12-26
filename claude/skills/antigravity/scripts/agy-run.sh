@@ -51,13 +51,14 @@ shift 2
 
 for arg in "$@"; do
   case "$arg" in
-    --output-format|--output-format=*) echo "Use AGY_FORMAT instead of --output-format." >&2; exit 2 ;;
+    -output-format|--output-format|-output-format=*|--output-format=*) echo "Use AGY_FORMAT instead of --output-format." >&2; exit 2 ;;
   esac
 done
 
 model="${AGY_MODEL:-gemini-helium-medium}"
 timeout="${AGY_TIMEOUT:-600s}"
 format="${AGY_FORMAT:-json}"
+[[ "$format" == json || "$format" == text ]] || { echo "AGY_FORMAT must be json or text." >&2; exit 2; }
 
 . "$(dirname "$0")/agy-common.sh" || exit 1
 agy_check_model "$model" "$@" || exit $?

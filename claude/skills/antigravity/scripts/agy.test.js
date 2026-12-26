@@ -126,7 +126,10 @@ assert.match(r.stderr, /quota exhausted/);
 r = sh('agy-run.sh', ['read', 'hi'], { STUB_OUTPUT: '', STUB_STDERR: 'not recognized as a known model\n', STUB_STATUS: '1' });
 assert.strictEqual(r.status, 3);
 assert.match(r.stderr, /not recognized as a known model/);
-for (const args of [['--output-format', 'text'], ['--output-format=text']]) {
+r = sh('agy-run.sh', ['read', 'hi'], { AGY_FORMAT: 'stream-json' });
+assert.strictEqual(r.status, 2);
+assert.match(r.stderr, /json or text/);
+for (const args of [['--output-format', 'text'], ['--output-format=text'], ['-output-format', 'text'], ['-output-format=text']]) {
   r = sh('agy-run.sh', ['read', 'hi', ...args]);
   assert.strictEqual(r.status, 2);
   assert.match(r.stderr, /AGY_FORMAT/);
@@ -135,6 +138,13 @@ for (const args of [['--output-format', 'text'], ['--output-format=text']]) {
 r = sh('agy-run.sh', ['read', 'hi'], { TMPDIR: tmp });
 assert.strictEqual(r.status, 0, r.stderr);
 assert.ok(!fs.readdirSync(tmp).some(name => name.startsWith('agy-stderr.')));
+
+// hc does not pass the environment on, so agy-hc.sh must name what the wrapper needs.
+stub('hc', 'printf "%s\\n" "$@"');
+r = sh('agy-hc.sh', ['read', 'hi'], { AGY_ALLOW_OTHER_GEMINI: '1', AGY_FORMAT: 'text' });
+assert.strictEqual(r.status, 0, r.stderr);
+assert.match(r.stdout, /^AGY_ALLOW_OTHER_GEMINI=1$/m);
+assert.match(r.stdout, /^AGY_FORMAT=text$/m);
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('ok');
