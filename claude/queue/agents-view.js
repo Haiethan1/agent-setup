@@ -28,7 +28,7 @@ function checkFile(file, { noSymlink = false } = {}) {
   }
 }
 
-function readIncludes(file, { markdown = false } = {}, seen = new Set()) {
+function readIncludes(file, { markdown = false, home = os.homedir() } = {}, seen = new Set()) {
   if (isEnvFile(file)) return [{ path: file, status: 'error', reason: '.env skipped' }];
   const info = checkFile(file);
   if (info.status !== 'ok') return [info];
@@ -39,13 +39,37 @@ function readIncludes(file, { markdown = false } = {}, seen = new Set()) {
   let text;
   try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return [{ path: file, status: 'error', reason: e.code || 'unreadable' }]; }
   const out = [info];
+  let fence = null;
   for (const line of text.split(/\r?\n/)) {
-    const m = markdown ? line.match(/^@\[[^\]]*\]\(([^)]+)\)/) : line.match(/^@(\S.*)$/);
-    if (!m) continue;
-    const target = path.resolve(path.dirname(file), m[1].trim());
-    out.push(...readIncludes(target, { markdown }, seen));
+    const fm = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (fm && fm[1][0] === fence[0] && fm[1].length >= fence.length && !fm[2].trim()) fence = null;
+      continue;
+    }
+    if (fm && !(fm[1][0] === '`' && fm[2].includes('`'))) { fence = fm[1]; continue; }
+    if (markdown) {
+      const m = line.match(/^@\[[^\]]*\]\(([^)]+)\)/);
+      if (m) out.push(...readIncludes(path.resolve(path.dirname(file), m[1].trim()), { markdown, home }, seen));
+      continue;
+    }
+    const stripped = line.replace(/(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)/g, ' ');
+    for (const m of stripped.matchAll(/(?:^|[\s(])@([^\s"'()<>[\]]+)/g)) {
+      const raw = m[1].replace(/[.,:;!?]+$/, '');
+      if (!raw) continue;
+      const target = raw.startsWith('~/') ? path.join(home, raw.slice(2)) : path.resolve(path.dirname(file), raw);
+      out.push(...readIncludes(target, { markdown, home }, seen));
+    }
   }
   return out;
+}
+
+function flagSkillMismatches(entries, flag, prefix = '') {
+  const withSkills = entries.filter(a => Array.isArray(a.skills));
+  const allSkills = [...new Set(withSkills.flatMap(a => a.skills))].sort();
+  for (const skill of allSkills) {
+    const has = withSkills.filter(a => a.skills.includes(skill)).map(a => a.name);
+    if (has.length < withSkills.length) flag('skill-mismatch', `${prefix}${skill}: only in ${has.join(', ')}`);
+  }
 }
 
 function listSkills(dirs) {
@@ -107,9 +131,9 @@ function agentsView(home = os.homedir(), repos = defaultRepos(), { root = ROOT }
   for (const [name, w] of Object.entries(wrappers)) if (name.startsWith('agy-')) checkAgy(name, w.model);
 
   const agents = [
-    { name: 'Claude Code', instructions: readIncludes(path.join(home, '.claude', 'CLAUDE.md')),
+    { name: 'Claude Code', instructions: readIncludes(path.join(home, '.claude', 'CLAUDE.md'), { home }),
       ...listSkills([path.join(home, '.claude', 'skills')]), defaults: {} },
-    { name: 'Gemini via agy', instructions: readIncludes(path.join(home, '.gemini', 'config', 'AGENTS.md'), { markdown: true }),
+    { name: 'Gemini via agy', instructions: readIncludes(path.join(home, '.gemini', 'config', 'AGENTS.md'), { markdown: true, home }),
       ...listSkills([path.join(home, '.gemini', 'config', 'skills'), path.join(home, '.agents', 'skills')]),
       defaults: { 'agy-run.sh': wrappers['agy-run.sh'], 'agy-tab.sh': wrappers['agy-tab.sh'] } },
     { name: 'Codex', instructions: [checkFile(path.join(home, '.codex', 'AGENTS.md')), checkFile(path.join(root, 'agy', 'AGENTS.md'))],
@@ -117,23 +141,27 @@ function agentsView(home = os.homedir(), repos = defaultRepos(), { root = ROOT }
   ];
   for (const a of agents) for (const f of a.instructions) if (f.status !== 'ok') flag('missing-instruction', `${a.name}: ${f.status} ${f.path}`);
 
-  const withSkills = agents.filter(a => Array.isArray(a.skills));
-  const allSkills = [...new Set(withSkills.flatMap(a => a.skills))].sort();
-  for (const skill of allSkills) {
-    const has = withSkills.filter(a => a.skills.includes(skill)).map(a => a.name);
-    if (has.length < withSkills.length) flag('skill-mismatch', `${skill}: only in ${has.join(', ')}`);
-  }
+  flagSkillMismatches(agents, flag);
 
   const settings = ['settings.json', 'settings.local.json'].map(n => readModelEnv(path.join(home, '.claude', n)));
   for (const s of settings) if ('AGY_MODEL' in s.models) checkAgy(s.path, s.models.AGY_MODEL);
 
   const repoViews = repos.map(dir => {
+    const isOwnRepo = path.resolve(dir) === path.resolve(root);
     const instructions = {
-      'Claude Code': checkFile(path.join(dir, 'CLAUDE.md')),
-      'Gemini via agy': checkFile(path.join(dir, 'AGENTS.md')),
-      Codex: checkFile(path.join(dir, 'AGENTS.md'), { noSymlink: true }),
+      'Claude Code': readIncludes(path.join(dir, 'CLAUDE.md'), { home }),
+      'Gemini via agy': [checkFile(path.join(dir, 'AGENTS.md'))],
+      Codex: [checkFile(path.join(dir, 'AGENTS.md'), { noSymlink: true })],
     };
-    for (const [agent, f] of Object.entries(instructions)) if (f.status !== 'ok') flag('missing-instruction', `${path.basename(dir)} (${agent}): ${f.status} ${f.path}`);
+    if (!isOwnRepo) {
+      for (const [agent, files] of Object.entries(instructions)) {
+        for (const f of files) if (f.status !== 'ok') flag('missing-instruction', `${path.basename(dir)} (${agent}): ${f.status} ${f.path}`);
+      }
+    }
+    const claudeSkills = listSkills([path.join(dir, '.claude', 'skills')]);
+    const sharedSkills = listSkills([path.join(dir, '.agents', 'skills')]);
+    const skills = { 'Claude Code': claudeSkills, 'Gemini via agy': sharedSkills, Codex: sharedSkills };
+    flagSkillMismatches(Object.entries(skills).map(([name, s]) => ({ name, skills: s.skills })), flag, `${path.basename(dir)}: `);
     const repoSettings = ['settings.json', 'settings.local.json'].map(n => readModelEnv(path.join(dir, '.claude', n)));
     for (const s of repoSettings) {
       for (const [k, v] of Object.entries(s.models)) {
@@ -141,7 +169,7 @@ function agentsView(home = os.homedir(), repos = defaultRepos(), { root = ROOT }
         if (k === 'AGY_MODEL') checkAgy(s.path, v);
       }
     }
-    return { path: dir, name: path.basename(dir), instructions, settings: repoSettings };
+    return { path: dir, name: path.basename(dir), instructions, skills, settings: repoSettings };
   });
 
   return { agents, settings, repos: repoViews, flags };
@@ -158,13 +186,18 @@ function formatText(view) {
     out.push(`== ${a.name} ==`);
     for (const f of a.instructions) out.push(`  instruction: ${fmtFile(f)}`);
     out.push(a.skills === null ? '  skills: (no documented skills folder)' : `  skills (${a.skills.length}): ${a.skills.join(', ') || '(none)'}`);
+    if (a.name === 'Claude Code') out.push('  note: plugin skills are not listed');
     for (const s of a.sources) if (s.status !== 'ok') out.push(`  skills dir: ${fmtFile(s)}`);
     for (const [name, w] of Object.entries(a.defaults)) out.push(`  default (${name}): ${w.model ?? `[${w.status}${w.reason ? `: ${w.reason}` : ''}]`}`);
   }
   out.push('== User settings ==', ...view.settings.map(s => `  ${fmtModels(s)}`));
   for (const r of view.repos) {
     out.push(`== Repo: ${r.name} (${r.path}) ==`);
-    for (const [agent, f] of Object.entries(r.instructions)) out.push(`  ${agent}: ${fmtFile(f)}`);
+    for (const [agent, files] of Object.entries(r.instructions)) for (const f of files) out.push(`  ${agent}: ${fmtFile(f)}`);
+    for (const [agent, s] of Object.entries(r.skills)) {
+      out.push(`  ${agent} skills (${s.skills.length}): ${s.skills.join(', ') || '(none)'}`);
+      for (const d of s.sources) if (d.status === 'error') out.push(`  ${agent} skills dir: ${fmtFile(d)}`);
+    }
     for (const s of r.settings) out.push(`  ${fmtModels(s)}`);
   }
   out.push('== Flags ==', ...(view.flags.length ? view.flags.map(f => `  [${f.kind}] ${f.message}`) : ['  none']));
