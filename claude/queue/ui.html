@@ -4,9 +4,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Queue</title>
 <style nonce="NONCE">
-  :root { color-scheme: light dark; --bg:#faf9f5; --surround:#f0eee6; --card:#fffefa; --text:#3d3929; --muted:#70695e; --line:#ddd9ce; --accent:#d97757; --button:#a84225; --accent-soft:#f8e9e1; }
+  :root { color-scheme: light dark; --bg:#faf9f5; --surround:#f0eee6; --card:#fffefa; --text:#3d3929; --muted:#70695e; --line:#ddd9ce; --accent:#d97757; --button:#a84225; --focus:#a84225; --accent-soft:#f8e9e1; }
   @media (prefers-color-scheme: dark) {
-    :root { --bg:#262624; --surround:#30302e; --card:#30302e; --text:#faf9f5; --muted:#c4bdb1; --line:#55534d; --accent:#d97757; --button:#a84225; --accent-soft:#49342d; }
+    :root { --bg:#262624; --surround:#30302e; --card:#30302e; --text:#faf9f5; --muted:#c4bdb1; --line:#55534d; --accent:#d97757; --button:#a84225; --focus:#d97757; --accent-soft:#49342d; }
   }
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 system-ui,-apple-system,BlinkMacSystemFont,sans-serif; }
@@ -29,14 +29,18 @@
   button { border-radius:999px; cursor:pointer; font-weight:650; }
   input,select { border-radius:12px; min-width:0; }
   button:hover { border-color:var(--accent); }
-  button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
   .primary { background:var(--button); border-color:var(--button); color:#fff; }
   .input-row input { flex:1 1 150px; }
   label { font-weight:650; }
   .field-label { display:block; margin-top:14px; }
   pre { white-space:pre-wrap; overflow-wrap:anywhere; font: .875rem/1.5 ui-monospace,SFMono-Regular,monospace; }
-  #output:empty, #limit-gate:empty { display:none; }
-  #output,#limit-gate { margin:12px 0 0; }
+  #limit-gate:empty { display:none; }
+  #limit-gate { margin:12px 0 0; }
+  .result { position:fixed; z-index:10; right:16px; bottom:max(16px, env(safe-area-inset-bottom)); left:16px; max-width:700px; margin:auto; }
+  .result.active { display:flex; align-items:flex-start; gap:12px; padding:12px; border:1px solid var(--line); border-radius:16px; background:var(--card); box-shadow:0 4px 20px #0003; }
+  #output { min-width:0; flex:1; max-height:30vh; overflow:auto; margin:0; }
+  #output:empty { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
   ul { padding-left:1.25rem; margin:12px 0 0; }
   li { overflow-wrap:anywhere; margin-bottom:10px; }
   a { color:inherit; }
@@ -73,7 +77,6 @@
   <section class="panel command" aria-labelledby="command-title">
     <div class="section-head"><div><p class="eyebrow">Queue control</p><h2 id="command-title">Queue controls</h2></div><strong id="running" class="state"></strong></div>
     <div class="actions"><button class="primary" data-run="start">Start</button><button data-run="stop">Stop all</button><button data-run="pause">Pause</button><button data-run="resume">Resume</button><button id="refresh">Refresh</button></div>
-    <pre id="output" role="status"></pre>
   </section>
   <section class="panel workers" aria-labelledby="workers-title"><p class="eyebrow">In progress</p><h2 id="workers-title">Workers</h2><ul id="workers"></ul></section>
   <section class="panel usage" aria-labelledby="usage-title"><p class="eyebrow">Capacity</p><h2 id="usage-title">Usage limits</h2><p id="limit-gate"></p><ul id="limits"></ul></section>
@@ -86,6 +89,7 @@
     <div class="setting"><label for="stop">Weekly stop % until reset</label><div class="setting-controls"><input id="stop" type="number" min="90" max="100" value="90"><button id="set-stop">Set</button></div></div>
     <button class="forget" id="forget">Forget the token on this device</button>
   </section>
+  <div id="result" class="result"><pre id="output" role="status"></pre><button id="dismiss-output" type="button" hidden>Dismiss</button></div>
 </main>
 </div>
 <script nonce="NONCE">
@@ -162,12 +166,14 @@ async function load(fresh) {
 
 async function run(args, question) {
   if (question && !confirm(question)) return;
-  $('output').textContent = 'running: queue ' + args.join(' ');
-  try { $('output').textContent = (await api('/api/command', args)).text; }
-  catch (e) { $('output').textContent = e.message; }
+  const report = text => { $('result').classList.add('active'); $('dismiss-output').hidden = false; $('output').textContent = text; };
+  report('running: queue ' + args.join(' '));
+  try { report((await api('/api/command', args)).text); }
+  catch (e) { report(e.message); }
   load(true);
 }
 
+$('dismiss-output').onclick = () => { $('output').textContent = ''; $('result').classList.remove('active'); $('dismiss-output').hidden = true; };
 $('login').onsubmit = e => { e.preventDefault(); token = $('token').value.trim(); $('token').value = ''; $('message').textContent = ''; load(); };
 $('forget').onclick = () => { token = null; localStorage.removeItem(KEY); show(false); };
 $('refresh').onclick = () => load(true);
