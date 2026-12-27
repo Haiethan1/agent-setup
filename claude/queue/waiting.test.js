@@ -492,9 +492,10 @@ async function main() {
     assert.match(down.text, /Incomplete: could not read ValorantApp, party-games\.\nNothing is ready/);
     // Only non-Claude runners append an objection to owner-merge reviews.
     for (const [text, listed] of [['MERGE: owner\nVERDICT: ok\n\nVERDICT: changes needed', true], ['MERGE: owner\nVERDICT: ok\nVERDICT: changes needed', true], ['MERGE: owner\nVERDICT: changes needed\nVERDICT: changes needed', false],
-      ['VERDICT: ok\nVERDICT: changes needed', false], ['VERDICT: changes needed\nMERGE: owner\nVERDICT: ok\nVERDICT: changes needed', false]]) {
+      ['VERDICT: ok\nVERDICT: changes needed', false], ['MERGE: owner', false], ['MERGE: owner\nVERDICT: changes needed', false], ['VERDICT: changes needed\nMERGE: owner\nVERDICT: ok\nVERDICT: changes needed', false]]) {
       const res = await waiting({ login: makeGh(data), readRecord: file => file.includes(sha(205)) ? { Gemini: { pr: 205, ok: false, text } } : {} });
       assert.strictEqual(/gh pr merge 205 /.test(res.text), listed, text);
+      if (listed) assert.match(res.text, /#205 .*only Gemini has a recorded review of this head/);
       if (listed) assert.match(res.text, /#205 .*leaves the merge to you \(MERGE: owner\): read it in reviews\//);
     }
     data.prs.ValorantApp.find(p => p.number === 202).state = 'closed'; // merged since the list was read
