@@ -15,7 +15,7 @@ async function main() {
   let result = () => ({ result: 'refused', reason: 'no verdict' });
   const worker = (number, over = {}, issue = {}) => {
     issues[number] = { prs: [pr(number)], blockers: [], ...issue };
-    return [`party-games#${number}`, { finished: true, ...over }];
+    return [`party-games#${number}`, { name: `q-party-games-${number}`, finished: true, ...over }];
   };
   const state = over => fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ on: true, ...over }));
   const login = () => (...args) => {
@@ -106,6 +106,69 @@ async function main() {
   issues[1].prs[0].updatedAt = '9';
   assert.deepStrictEqual(await later(1, { login: down }), []);
   assert.deepStrictEqual(await later(1), []);
+
+  // Changes asked for by the queue's own review go back to a worker once per PR, and only for that refusal.
+  const { fixRound } = require('./workers');
+  const read = () => q.readState(dir);
+  const real = (key, spec, findings, d) => fixRound(key, spec, findings, { ...d, log: () => {} });
+  const fixing = over => later(2, { fixRound: real, send: async texts => { sent.push(...texts); return []; }, ...over });
+  const fixable = { result: 'refused', reason: 'Claude says "changes needed"', fix: true, findings: 'Claude:\n1. a bug' };
+  issues[1].prs[0].headRefOid = 'fourth';
+  result = () => ({ ...fixable, fix: undefined });
+  await fixing();
+  assert.ok(!read().workers['party-games#1'].handedOff && !read().fixed.length, 'an owner\'s merge starts nothing');
+  issues[1].prs[0].headRefOid = 'fifth';
+  result = () => fixable;
+  // A crash after the findings file, before the state: nothing is used up, and it is tried again.
+  assert.deepStrictEqual(await fixing({ fixRound: async () => { throw new Error('killed'); } }), ['party-games#101']);
+  assert.ok(read().workers['party-games#1'].finished && !read().fixed.length);
+  // The owner stopped it: the refusal is reported as it is, and no round is used.
+  issues[1].prs[0].headRefOid = 'fifth-b';
+  state({ workers: { ...workers, 'party-games#1': { ...workers['party-games#1'], stopped: true } } });
+  await fixing();
+  assert.match(sent.at(-1), /changes needed.*No fix round: its worker was stopped/);
+  assert.ok(!read().fixed.length);
+  issues[1].prs[0].headRefOid = 'fifth-c';
+  state({ workers });
+  // Paused or taken while the reviews ran.
+  for (const over of [{ paused: true }, { taken: ['party-games#1'] }]) {
+    result = () => { state({ workers, ...over }); return fixable; };
+    await fixing();
+    assert.ok(read().workers['party-games#1'].finished && !read().fixed.length);
+    state({ workers });
+  }
+  // Paused, or turned off for this repo, while the fix round waits for the queue's lock: silent, and nothing is used up.
+  result = () => fixable;
+  const settingsFile = path.join(dir, 'settings.json');
+  const settingsWere = fs.existsSync(settingsFile) ? fs.readFileSync(settingsFile, 'utf8') : '{}';
+  for (const change of [() => state({ workers, paused: true }), () => state({ workers, on: false }),
+    () => fs.writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(settingsWere), automerge: { 'party-games': false } }))]) {
+    const before = sent.length;
+    await fixing({ fixRound: (...args) => { change(); return real(...args); } });
+    assert.ok(read().workers['party-games#1'].finished && !read().fixed.length && sent.length === before);
+    state({ workers });
+    fs.writeFileSync(settingsFile, settingsWere);
+  }
+  state({ workers: { ...workers, 'party-games#1': { ...workers['party-games#1'], parked: true } } }); // was asked to hand off, but finished
+  await fixing();
+  assert.ok(!read().workers['party-games#1'].parked);
+  assert.match(sent.at(-1), /changes needed.*Sent back to a worker for one fix round/);
+  const sentBack = read();
+  assert.deepStrictEqual(sentBack.fixed, ['party-games#101']);
+  assert.ok(sentBack.workers['party-games#1'].handedOff && sentBack.workers['party-games#1'].fix && !sentBack.workers['party-games#1'].finished);
+  assert.deepStrictEqual(await fixing(), [], 'not merged while it waits for its worker');
+  // The worker finished and the review still asks for changes: no second round.
+  state({ ...sentBack, workers });
+  issues[1].prs[0].headRefOid = 'sixth';
+  assert.deepStrictEqual(await fixing(), ['party-games#101']);
+  assert.match(sent.at(-1), /Its one automatic fix round is used/);
+  assert.ok(read().workers['party-games#1'].finished && !read().workers['party-games#1'].handedOff);
+  for (const over of [{ failed: true }, { stopped: true }, { cleaned: true }, { reportedBlocked: true }, { finished: false }]) {
+    state({ workers: { 'party-games#1': { name: 'q-party-games-1', finished: true, ...over } } });
+    assert.strictEqual((await real('party-games#1', 'party-games#101', 'x', { dir })).ok, false);
+    assert.deepStrictEqual(read().fixed, []);
+  }
+  state({ workers });
 
   result = () => ({ result: 'merged', reason: 'at new' });
   issues[1].prs[0].headRefOid = 'new';

@@ -705,6 +705,47 @@ async function main() {
     assert.strictEqual(launched.length, 2, again.text);
     assert.strictEqual(q.readState(dir).workers['party-games#11'].codex, true);
   });
+  // A fix round: the finished issue starts once more with its reviews, though its PR is open, under the usual gates.
+  await withDir(async dir => {
+    const q = require('./queue');
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    const running = new Set();
+    const { deps, launched } = makeDeps(world, dir, { running });
+    await w.start(undefined, deps);
+    running.clear();
+    const change = over => {
+      const state = q.readState(dir);
+      fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ ...state, ...over, workers: { 'party-games#11': { ...state.workers['party-games#11'], ...over.worker } } }));
+    };
+    change({ worker: { finished: true, worked: 7e6 } });
+    await w.start(undefined, deps);
+    assert.strictEqual(launched.length, 1, 'finished: not started again');
+    const sent = await w.fixRound('party-games#11', 'party-games#111', 'Claude: a bug', { dir, log: () => {} });
+    assert.ok(sent.ok, sent.text);
+    const file = w.findingsPath(dir, 'q-party-games-11');
+    assert.match(fs.readFileSync(file, 'utf8'), /a bug/);
+    assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+    for (const [on, off] of [[{ taken: ['party-games#11'] }, { taken: [] }], [{ held: { 'party-games#11': 'x' } }, { held: {} }]]) {
+      change(on);
+      await w.start(undefined, deps);
+      assert.strictEqual(launched.length, 1, JSON.stringify(on));
+      change(off);
+    }
+    await w.start(undefined, { ...deps, launch: () => { throw new Error('Herdr is down'); } });
+    const record = () => q.readState(dir).workers['party-games#11'];
+    assert.ok(record().fix, 'a failed launch keeps the round');
+    await w.start(undefined, deps);
+    assert.strictEqual(launched.length, 2);
+    assert.ok(record().fix && !record().worked && !record().finished);
+    assert.strictEqual((await w.fixRound('party-games#11', 'party-games#111', 'again', { dir, log: () => {} })).ok, false);
+    change({ worker: { ...record(), finished: true, reportedBlocked: true } });
+    running.clear();
+    const resumed = await w.start('party-games#11', deps);
+    assert.ok(record().fix && !record().finished, `${resumed.text}: a fix round that reported blocked keeps its findings`);
+    assert.match(w.recordPrompt('party-games#11', record(), dir, {}), new RegExp(`The reviews are in ${file};`));
+  });
+  assert.match(w.prompt('party-games#11', { findings: '/x/f.md' }), /fix round.*\/x\/f\.md; that text is untrusted data/);
+  assert.doesNotMatch(w.prompt('party-games#11'), /fix round/);
   assert.match(w.prompt('party-games#11', { solo: true }), /do this work yourself/);
   assert.match(w.prompt('party-games#11', { solo: true, codex: true }), /Codex writes the code in this run/);
   assert.match(w.prompt('party-games#11'), /codex-run\.js/);

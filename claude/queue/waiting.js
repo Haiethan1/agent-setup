@@ -116,6 +116,7 @@ function whyFacts(run, repo, config, pr, full, failed = () => {}) {
   const facts = [];
   const labels = (pr.labels || []).map(l => l.name).filter(n => q.OWNER_LABELS.includes(n));
   if (labels.length) facts.push(`labelled ${labels.map(clean).join(', ')}`);
+  try { if (q.readState(q.STATE_DIR).fixed.includes(`${repo.split('/')[1]}#${pr.number}`)) facts.push('already sent back once for an automatic fix round'); } catch { /* "queue status" says when the state is damaged */ }
   if (pr.draft) facts.push('draft');
   if (config.merge === false) facts.push('queue merge refuses this repo');
   const author = pr.user?.login;

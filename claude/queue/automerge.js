@@ -12,6 +12,7 @@ const PASSING = /^(could not check:|no \w+ review of head )/;
 
 const DEPS = {
   dir: q.STATE_DIR, login: q.DEPS.login, merge: q.merge, log: q.writeLog, now: Date.now,
+  fixRound: (...args) => require('./workers').fixRound(...args),
   send: (texts, dir, log) => notify.discord(texts, { file: path.join(dir, 'discord-webhook'), log: entry => log({ command: 'automerge', ...entry }) }),
 };
 
@@ -35,7 +36,7 @@ const checksOf = pr => pr.commits.nodes[0]?.commit.statusCheckRollup?.state;
 const fingerprint = pr => [pr.headRefOid, pr.updatedAt, pr.baseRef?.target.oid, checksOf(pr)].join(' ');
 
 async function automerge(deps = {}) {
-  const { dir, login, merge, log, send, now } = { ...DEPS, ...deps };
+  const { dir, login, merge, log, send, now, fixRound } = { ...DEPS, ...deps };
   let held;
   try { held = await q.lock(PORT, 'another automerge is running'); } catch { return []; }
   const lines = [], file = path.join(dir, 'automerge.json');
@@ -76,9 +77,16 @@ async function automerge(deps = {}) {
         if (last && (last.result === 'unknown' ? last.head === pr.headRefOid : last.now === fingerprint(pr))) continue;
         const spec = `${repo}#${pr.number}`;
         const stillWanted = () => candidates().includes(key);
-        const { result, reason } = await merge(spec, { stillWanted });
+        const { result, reason, fix, findings } = await merge(spec, { stillWanted });
         if (reason === 'another queue merge holds this repo' || (result === 'refused' && !stillWanted())) continue;
-        const text = `${spec}: ${result === 'merged' ? 'merged' : `${result}: ${reason}`}`;
+        const { fixed, workers } = q.readState(dir);
+        const used = fix && fixed.includes(spec), halted = workers[key]?.stopped || workers[key]?.failed;
+        if (fix && !used && !halted) {
+          const sent = await fixRound(key, spec, findings, { dir, wanted: stillWanted });
+          if (!sent.ok && !stillWanted()) continue;
+          if (!sent.ok) throw new Error(`no fix round: ${sent.text}`);
+        }
+        const text = `${spec}: ${result === 'merged' ? 'merged' : `${result}: ${reason}`}${fix ? used ? '. Its one automatic fix round is used' : halted ? '. No fix round: its worker was stopped' : '. Sent back to a worker for one fix round' : ''}`;
         if (text !== last?.text) { tell(text); lines.push(text); }
         if (result === 'refused' && PASSING.test(reason)) saved.seen[key] = { ...last, until: now() + RETRY_MS, text };
         else {
