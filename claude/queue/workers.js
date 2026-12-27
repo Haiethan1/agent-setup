@@ -425,6 +425,35 @@ const READY = '<!-- queue-done: ready -->', BLOCKED = '<!-- queue-done: blocked 
 const FINISHED = '<!-- queue-done -->', HANDED_OFF = '<!-- queue-handoff -->';
 const MARKERS = [READY, BLOCKED, FINISHED, HANDED_OFF];
 
+const cleanFinding = (text, max) => String(text ?? '').replace(/[\p{Cc}\p{Cf}]+/gu, '').replace(/\s+/g, ' ').trim().slice(0, max);
+
+// Untrusted worker text under "## Findings" in a queue-done comment: list items outside code fences, up to the next heading or footer.
+function parseFindings(body) {
+  const items = [];
+  let inSection = false, fence = null;
+  for (const raw of String(body ?? '').split(/\r?\n/)) {
+    const fm = raw.match(/^\s*(`{3,}|~{3,})/);
+    if (fm && (!fence || raw.trim().startsWith(fm[1][0].repeat(fence.len)))) {
+      fence = fence ? null : { ch: fm[1][0], len: fm[1].length };
+      continue;
+    }
+    if (fence) continue;
+    if (/^##\s+findings\s*$/i.test(raw.trim())) { inSection = true; continue; }
+    if (!inSection) continue;
+    if (/^#{1,2}\s+/.test(raw) || /^\s*🤖/u.test(raw)) break;
+    const m = raw.match(/^\s*(?:[-*]|\d+[.)])\s+(.+)$/);
+    if (!m) continue;
+    const text = cleanFinding(m[1], 1120);
+    if (!text || /^(?:none|n\/a)\.?$/i.test(text)) continue;
+    const sep = text.match(/ [—-] /);
+    const title = cleanFinding(sep ? text.slice(0, sep.index) : text, 120);
+    const details = sep ? cleanFinding(text.slice(sep.index + sep[0].length), 1000) : '';
+    if (title) items.push({ title, body: details });
+    if (items.length >= 20) break;
+  }
+  return items;
+}
+
 // Closes finished workers so they free their slots. The record stays, so the issue is not restarted on its own.
 function closeFinished(run, state, running, { busy, claudes, boot, kill, log, note }, save, { tell, unread }) {
   const lines = [];
@@ -434,18 +463,19 @@ function closeFinished(run, state, running, { busy, claudes, boot, kill, log, no
     if (w.finished || w.handedOff || working(w)) continue;
     if ((w.stopped || w.failed) && !running.has(w.name)) continue; // nothing to close, and it may be the owner's by now
     const [repo, number] = key.split('#');
-    let how, reported;
+    let how, reported, findings = [];
     try {
       const said = q.pages(run, `repos/${q.OWNER}/${repo}/issues/${number}/comments?since=${w.started}&per_page=100`).flat()
         // Others with write access can edit the owner's comment into a marker, so an edited one does not count.
         .filter(c => q.ownUnedited(c) && Date.parse(c.created_at) >= Date.parse(w.started))
-        .map(c => MARKERS.find(m => c.body?.startsWith(m))).filter(Boolean);
+        .map(c => ({ marker: MARKERS.find(m => c.body?.startsWith(m)), body: c.body })).filter(c => c.marker);
       if (!said.length || working(w)) continue; // it may have woken during the read
-      const outcome = said.filter(m => m !== HANDED_OFF).at(-1); // the latest word wins
+      const outcome = said.filter(c => c.marker !== HANDED_OFF).at(-1); // the latest word wins
       how = outcome ? 'finished' : 'handedOff'; // a finished issue is never restarted as a handoff
-      reported = outcome === READY ? 'ready' : outcome === BLOCKED ? 'blocked' : 'ready or blocked';
+      reported = outcome?.marker === READY ? 'ready' : outcome?.marker === BLOCKED ? 'blocked' : 'ready or blocked';
+      if (how === 'finished') findings = parseFindings(outcome.body);
       if (running.has(w.name)) { kill(w.name); running.delete(w.name); }
-      if (outcome === BLOCKED) w.reportedBlocked = true; // not "blocked": watch() uses that for a live question
+      if (outcome?.marker === BLOCKED) w.reportedBlocked = true; // not "blocked": watch() uses that for a live question
       // Also for one already gone: "queue stats" counts these lines.
       lines.push(how === 'handedOff' ? `closed ${w.name}: it handed off, and a new worker continues it when usage allows`
         : `closed ${w.name}: it reported ${reported} on the issue (to ask it something before the PR merges: cd to its worktree, then claude --resume "${repo} #${number}"; the folder is removed once the PR merges)`);
@@ -453,11 +483,19 @@ function closeFinished(run, state, running, { busy, claudes, boot, kill, log, no
     } catch (e) { unread.add(key); lines.push(`could not close ${w.name}: ${q.firstLine(e)}`); continue; }
     if (how === 'finished') fs.rmSync(note(key), { force: true }); // a later run must not follow it
     w[how] = true;
-    if (how === 'finished') state.streak = [];
+    if (how === 'finished') {
+      state.streak = [];
+      if (findings.length) w.findings = findings;
+    }
     if (how === 'handedOff' && w.overtime && !w.stopped) {
       w.failed = true;
       lines.push(`${key} is held: it ran over 2 hours. "queue retry ${key}" gives it 2 more.`);
       tell(`${key}: held after 2 hours`);
+    } else if (findings.length) {
+      const pending = findings.map((f, i) => `${i + 1}. ${f.title} (queue file ${key} ${i + 1})`);
+      const summary = `${key}: ${reported}\nproposed issues (untrusted worker text):\n${pending.join('\n')}`.slice(0, 1900);
+      lines.push(...summary.split('\n').slice(1));
+      tell(summary);
     } else tell(`${key}: ${how === 'finished' ? reported : 'handed off'}`);
     save();
   }
@@ -819,6 +857,11 @@ function summarize({ now, dir }, run, state, save, tell, repos, skippedRepos = n
     const keys = skipped.filter(i => i.status === status).map(i => i.key);
     if (keys.length) lines.push(`${status.toLowerCase()}: ${keys.join(', ')}`);
   }
+  const proposed = Object.entries(state.workers || {}).map(([key, w]) => {
+    const left = (w.findings || []).filter(f => !f.issue).length;
+    return left ? `${key} (${left})` : null;
+  }).filter(Boolean);
+  if (proposed.length) lines.push(`proposed issues: ${proposed.join(', ')}`);
   report.prune(dir, { now: at });
   state.summary = today;
   if (!skippedRepos.size) {
@@ -1215,6 +1258,29 @@ const take = (spec, deps) => locked({ ...PATIENT, ...deps }, async (d, state, sa
   return [`${key} is yours: the queue leaves it alone until "queue start ${key}"`, ...end([key], d, state, save)];
 });
 
+// Files one owner-approved finding from a worker's queue-done report, with no labels (never agent:ready).
+const file = (spec, num, deps) => locked({ ...PATIENT, ...deps }, async ({ login }, state, save) => {
+  const { repo, key } = issueOf(spec);
+  const index = Number(num);
+  const item = Number.isInteger(index) && index > 0 ? state.workers[key]?.findings?.[index - 1] : null;
+  if (!item) q.refuse(`no proposed finding ${num} for ${key}`);
+  if (item.issue) q.refuse(`${key} finding ${num} was already filed as ${repo}#${item.issue}`);
+  const run = login();
+  const me = q.api(run, 'user').login;
+  if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
+  const title = cleanFinding(item.title, 120);
+  const body = [
+    `Proposed from ${key}'s worker finish report (untrusted worker text, approved by the owner).`,
+    ...(item.body ? ['', cleanFinding(item.body, 1000)] : []),
+    '',
+    'Filed by `queue file` without `agent:ready`.',
+  ].join('\n');
+  const created = q.api(run, `repos/${q.OWNER}/${repo}/issues`, '-X', 'POST', '-f', `title=${title}`, '-f', `body=${body}`);
+  item.issue = created.number;
+  save();
+  return [`filed ${repo}#${created.number} from ${key} finding ${num}${created.html_url ? `: ${created.html_url}` : ''}`];
+});
+
 const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   const settings = q.readSettings(dir);
   const [a, b, c] = args;
@@ -1230,4 +1296,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')}${b === 'automerge' ? '' : ' (for new workers)'}`];
 });
 
-module.exports = { recordPrompt, fixRound, findingsPath, CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree, UNKNOWN_USAGE, weekGate, weekPriorityGate, fiveGate, slotNames };
+module.exports = { parseFindings, file, recordPrompt, fixRound, findingsPath, CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree, UNKNOWN_USAGE, weekGate, weekPriorityGate, fiveGate, slotNames };

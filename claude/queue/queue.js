@@ -704,6 +704,7 @@ function workers(command, args) {
   if (command === 'handoff' && args.length <= 1) return w.handoff(spec);
   if ((command === 'pause' || command === 'resume') && !args.length) return w.pause(command === 'pause');
   if (command === 'take' && args.length === 1) return w.take(spec);
+  if (command === 'file' && args.length === 2 && /^[1-9]\d*$/.test(args[1])) return w.file(spec, args[1]);
   if (command === 'set') return w.set(args);
   if (command !== 'worker' || args.length !== 1) return null;
   try { return Promise.resolve({ ok: true, code: w.worker(spec) }); }
@@ -726,7 +727,7 @@ if (require.main === module) {
     });
   } else if (command !== 'merge' || !spec || extra.length) {
     console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue together <repo>', 'queue waiting', 'queue start|stop|handoff [<repo>#<number>]', 'queue tick (the background job: what "queue start" does, plus watching the workers)', 'queue pause|resume', 'queue logs [<repo>[#<n>]]', 'queue stats [days]', 'queue undo <repo>#<pr>', 'queue add <path>', 'queue retry <repo>#<n> [--fresh]',
-      'queue take <repo>#<number>', 'queue automerge (queue merge for finished workers; the timer runs it)', 'queue set max_workers 1|2|3', 'queue set <repo> automerge on|off', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
+      'queue take <repo>#<number>', 'queue file <repo>#<number> <n>', 'queue automerge (queue merge for finished workers; the timer runs it)', 'queue set max_workers 1|2|3', 'queue set <repo> automerge on|off', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
     process.exit(1);
   } else {
     merge(spec).then(({ result, reason }) => {

@@ -2420,6 +2420,68 @@ async function main() {
     assert.strictEqual(calls, 1);
   });
 
+  // Leftover findings from a worker's queue-done report are listed as proposed issues and filed only via "queue file", without agent:ready.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    const gh = fakeGh(world);
+    const created = [];
+    const body = [
+      '<!-- queue-done: ready -->',
+      'PR open.',
+      '',
+      '```md',
+      '## Findings',
+      '- Fake item inside code fence',
+      '```',
+      '',
+      '## Findings',
+      '- Fix\x00 null crash — in src/foo.js\x07 line 12',
+      '- Add rate limit',
+      '',
+      '🤖 Written by Claude',
+      '- Not a finding after footer',
+    ].join('\n');
+    const m = makeDeps(world, dir, {
+      busy: () => new Set(),
+      login: () => (...args) => {
+        if (/\/comments\?/.test(args[1])) return JSON.stringify([[{ user: { login: OWNER }, body, created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' }]]);
+        if (args[1] === `repos/${OWNER}/party-games/issues` && args.includes('POST')) {
+          created.push(args);
+          return JSON.stringify({ number: 99, html_url: `https://github.com/${OWNER}/party-games/issues/99` });
+        }
+        return gh(...args);
+      },
+    });
+    await w.start(undefined, m.deps);
+    const done = await w.start(undefined, m.deps);
+    assert.strictEqual(created.length, 0, 'never files without owner approval');
+    const saved = readState(dir).workers['party-games#11'].findings;
+    assert.deepStrictEqual(saved, [
+      { title: 'Fix null crash', body: 'in src/foo.js line 12' },
+      { title: 'Add rate limit', body: '' },
+    ]);
+    const ping = m.pings.find(p => p.startsWith('party-games#11: ready'));
+    assert.match(ping, /proposed issues \(untrusted worker text\)/);
+    assert.match(ping, /1\. Fix null crash \(queue file party-games#11 1\)/);
+    assert.match(ping, /2\. Add rate limit \(queue file party-games#11 2\)/);
+    assert.match(done.text, /proposed issues/);
+
+    // Morning summary lists unfiled proposed issues.
+    const morning = [];
+    w.summarize({ now: () => Date.parse('2026-12-27T12:00:00Z'), dir }, m.deps.login(), readState(dir), () => {}, t => morning.push(t), []);
+    assert.match(morning[0], /proposed issues: party-games#11 \(2\)/);
+
+    // Owner approves #1 -> files without labels / agent:ready; refuses duplicate and out-of-range.
+    assert.strictEqual((await w.file('party-games#11', '3', m.deps)).ok, false);
+    const filed = await w.file('party-games#11', '1', m.deps);
+    assert.strictEqual(filed.ok, true, filed.text);
+    assert.match(filed.text, /filed party-games#99 from party-games#11 finding 1/);
+    assert.strictEqual(created.length, 1);
+    assert.ok(!created[0].some(a => /^(?:--label|-l|labels?(?:\[\d*\])?=)/i.test(a)), `must not set labels: ${created[0].join(' ')}`);
+    assert.strictEqual(readState(dir).workers['party-games#11'].findings[0].issue, 99);
+    assert.strictEqual((await w.file('party-games#11', '1', m.deps)).ok, false);
+  });
+
   console.log('ok');
 }
 
