@@ -363,7 +363,28 @@ function claudeUsage(base = process.env.AI_DASH_DATA || path.join(os.homedir(), 
   return usage;
 }
 
-const readUsage = read => read() ?? q.refuse('Claude usage is unknown: use any Claude session so its status line saves a reading, then try again');
+const UNKNOWN_USAGE = 'Claude usage is unknown: use any Claude session so its status line saves a reading, then try again';
+const readUsage = read => read() ?? q.refuse(UNKNOWN_USAGE);
+
+// A raised weekly stop ends with the week it was set in.
+const raisedStop = (week, settings) => sameWindow(settings.weekly_stop?.resets_at, week.resets_at) ? settings.weekly_stop.percent : WEEKLY_STOP;
+
+// Why nothing starts, or null. The queue page shows the same text (#123).
+function weekGate(week, settings) {
+  const stop = Math.min(raisedStop(week, settings), HANDOFF_WEEK); // a worker started above it would hand off at once
+  return week.used >= stop ? `Claude weekly usage is ${week.used}%, and nothing starts at ${stop}%` : null;
+}
+
+function weekPriorityGate(week, settings) {
+  return week.used >= WEEKLY_GEMINI_BEST && raisedStop(week, settings) === WEEKLY_STOP
+    ? `Claude weekly usage is ${week.used}%, so only gemini-best and urgent issues start` : null;
+}
+
+// Why no more issues start in this 5-hour window, or null.
+function fiveGate(five, workers) {
+  const need = five.used + PER_WORKER * workers;
+  return need >= FIVE_HOUR_STOP ? `5-hour usage is ${five.used}% and ${workers} worker(s) are running (${need}% of ${FIVE_HOUR_STOP}%)` : null;
+}
 
 function issueOf(spec) {
   const { repo, number } = q.target(spec);
@@ -380,6 +401,9 @@ const marked = ps => ps.split('\n').map(line => ({ group: Number(line.trim().spl
 function liveNames(hcLs = out('hc', ['ls']), ps = processes()) {
   return new Set([...JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && t.name).map(t => t.name), ...marked(ps).map(p => p.name)]);
 }
+
+// The queue's own terminals: each takes a slot.
+const slotNames = names => [...names].filter(n => n.startsWith('q-'));
 
 // Terminals whose Claude is working, waiting on a question, or has not said.
 const busyNames = (hcLs = out('hc', ['ls'])) => new Set(JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && !QUIET.includes(t.status)).map(t => t.name));
@@ -680,7 +704,7 @@ function launch({ name, cwd, key, repo }) {
     '--', process.execPath, path.join(__dirname, 'queue.js'), 'worker', key]);
 }
 
-const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), busy: () => busyNames(), note: notePath, gemini: () => q.geminiQuota(), codex: () => codexQuota({ cwd: ROOT }).catch(() => null), ping: notify.mac, send: (texts, dir) => notify.discord(texts, { file: path.join(dir, 'discord-webhook') }), setAside, launch, worktree, kill: killWorker, usage: claudeUsage,
+const DEPS = { login: q.DEPS.login, log: q.DEPS.log, dir: q.STATE_DIR, live: () => liveNames(), busy: () => busyNames(), note: notePath, gemini: () => q.geminiQuota(), codex: () => codexQuota({ cwd: ROOT }).catch(() => null), ping: notify.mac, send: (texts, dir, log) => notify.discord(texts, { file: path.join(dir, 'discord-webhook'), log: entry => log({ command: 'workers', ...entry }) }), setAside, launch, worktree, kill: killWorker, usage: claudeUsage,
   status: () => statuses(), claudes: () => new Set(marked(processes()).map(p => p.name)), say: (name, text) => out('hc', ['send', name, text]),
   boot: () => Date.now() - os.uptime() * 1000, now: () => Date.now(), signedIn, wait: q.DEPS.wait, patience: 60, summarize, tidy };
 
@@ -748,7 +772,7 @@ async function locked(deps, work, tick) {
           else save(saved);
         }
       }
-      if (saved.outbox.length) save({ ...saved, outbox: await d.send(saved.outbox, d.dir) });
+      if (saved.outbox.length) save({ ...saved, outbox: await d.send(saved.outbox, d.dir, d.log) });
     } catch { /* kept for next time */ }
     held?.close();
   }
@@ -989,12 +1013,11 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
   const reading = usage();
   if (tick && reading == null) tick.quiet = true;
   const { five_hour: five, seven_day: week, fresh } = readUsage(() => reading);
-  // A raised weekly stop ends with the week it was set in.
-  const raised = sameWindow(settings.weekly_stop?.resets_at, week.resets_at) ? settings.weekly_stop.percent : WEEKLY_STOP;
-  const stop = Math.min(raised, HANDOFF_WEEK); // a worker started above it would hand off at once
-  if (week.used >= stop) {
+  const raised = raisedStop(week, settings);
+  const gate = weekGate(week, settings);
+  if (gate) {
     if (tick) tick.quiet = true;
-    q.refuse(`Claude weekly usage is ${week.used}%, and nothing starts at ${stop}%`);
+    q.refuse(gate);
   }
   const max = fresh ? Math.min(MAX_WORKERS, Math.max(1, Math.floor(settings.max_workers) || 1)) : 1;
   if (only) {
@@ -1015,11 +1038,12 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     closed.push(`${key} is held: it ran over 2 hours. "queue retry ${key}" gives it 2 more.`);
     save();
   }
-  const { next, skipped } = q.plan(repos, { ...state, handoff });
+  const plan = q.plan(repos, { ...state, handoff });
+  const { next, skipped } = plan;
   const dead = deadCandidates.filter(readable);
   for (const k of (only ? [only, ...handed] : [...handed, ...dead]).filter(readable)) delete state.handoff[k]; // spent: kept, it would list a running issue as ready
   if (only && !next.some(i => i.key === only)) q.refuse(`${only} would not run: ${skipped.find(i => i.key === only)?.why || 'it is not in the queue'}`);
-  const slots = [...running].filter(n => n.startsWith('q-'));
+  const slots = slotNames(running);
   const lines = [...closed], tried = new Set();
   const again = new Set(dead);
   // A restart of the Mac or an outage is not the issue's fault.
@@ -1041,16 +1065,19 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
   const codexWindows = next.some(({ repo, geminiBest }) => !geminiBest && CODEX.repos.includes(repo)) ? (await codex())?.windows : null;
   const codexReady = codexWindows?.length && codexWindows.every(w => w.remaining >= GEMINI_LOW);
   const soon = low.every(x => x.resets - Date.now() <= HOUR);
+  // Its worker is done with it: only a typed "queue start" runs it again.
+  const spent = key => { const w = state.workers[key]; return Boolean(w && (w.failed || w.stopped || (!w.handedOff && !again.has(key)))); };
   for (const { key, repo, number, approved, high, urgent, geminiBest } of next) {
     const name = workerName(key);
     const before = state.workers[key];
     if (before?.failed) continue;
-    if (only ? key !== only : before && (before.stopped || (!before.handedOff && !again.has(key)))) continue;
+    if (only ? key !== only : spent(key)) continue;
     if (running.has(name)) continue;
     if (!only && !urgent && broken.has(repo)) { lines.push(`${key} waits: ${repo}'s develop is broken`); continue; }
     // What is left of the week goes to the issues that lean least on Claude.
-    if (week.used >= WEEKLY_GEMINI_BEST && !only && !urgent && !geminiBest && raised === WEEKLY_STOP) {
-      lines.push(`${key} waits: Claude weekly usage is ${week.used}%, so only gemini-best and urgent issues start`);
+    const priorityGate = weekPriorityGate(week, settings);
+    if (priorityGate && !only && !urgent && !geminiBest) {
+      lines.push(`${key} waits: ${priorityGate}`);
       continue;
     }
     // A continued issue keeps its writer: one writer per PR.
@@ -1061,8 +1088,8 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
       continue;
     }
     if (slots.length >= max) { lines.push(fresh ? `all ${max} worker slots are taken` : 'no fresh usage reading, so only one worker runs: run "queue start" again after any Claude session has worked a little'); break; }
-    const need = five.used + PER_WORKER * slots.length;
-    if (need >= FIVE_HOUR_STOP) { lines.push(`${key} waits: 5-hour usage is ${five.used}% and ${slots.length} worker(s) are running (${need}% of ${FIVE_HOUR_STOP}%)`); break; }
+    const full = fiveGate(five, slots.length);
+    if (full) { lines.push(`${key} waits: ${full}`); break; }
     if (slots.filter(n => ofRepo(repo).test(n)).length >= (q.REPOS[repo].cap ?? max)) { lines.push(`${key} waits: ${repo} is at its limit`); continue; }
     tried.add(key);
     const aside = startOver || before?.aside; // still owed if an earlier try failed before it was done
@@ -1086,7 +1113,24 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
       break;
     }
     slots.push(name);
+    if (state.idleRepos?.[repo]) { delete state.idleRepos[repo]; save(); }
     lines.push(`started ${key} in ${name}`);
+  }
+  if (auto && slots.length < max && five.used + PER_WORKER * slots.length < FIVE_HOUR_STOP
+      && (week.used < WEEKLY_GEMINI_BEST || raised !== WEEKLY_STOP) && !tick?.reason) {
+    for (const { name } of repos) {
+      const busy = slots.filter(n => ofRepo(name).test(n)).length;
+      if (broken.has(name) || next.some(i => i.repo === name && !spent(i.key)) || state.idleRepos?.[name]
+          || busy >= (q.REPOS[name].cap ?? max)) continue;
+      let count = '';
+      try {
+        const n = plan.judged.filter(i => i.repo === name && i.listed && i.status === 'Not approved').length;
+        if (!n && busy) continue; // the rest waits for the running issue, not for the owner
+        count = `; ${n} active release issue${n === 1 ? ' needs' : 's need'} approval`;
+      } catch { /* the notice still matters if the count cannot be read */ }
+      state.idleRepos = { ...state.idleRepos, [name]: true };
+      tell(`${name}: free worker slots, but nothing can start${count}`);
+    }
   }
   for (const key of handed) {
     const why = skipped.find(i => i.key === key)?.why;
@@ -1186,4 +1230,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')}${b === 'automerge' ? '' : ' (for new workers)'}`];
 });
 
-module.exports = { recordPrompt, fixRound, findingsPath, CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree };
+module.exports = { recordPrompt, fixRound, findingsPath, CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree, UNKNOWN_USAGE, weekGate, weekPriorityGate, fiveGate, slotNames };

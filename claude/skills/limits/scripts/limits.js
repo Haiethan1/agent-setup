@@ -23,6 +23,30 @@ const gemini = text => text.trim().split('\n').map(row => {
   return line('Gemini', /week/i.test(window) ? 'weekly' : '5-hour', 100 - parseFloat(left), Date.parse(reset));
 });
 
+// Machine-readable readings retain reset timestamps in milliseconds.
+function jsonRows(reads = {}) {
+  const sources = [
+    ['Claude', () => {
+      const u = (reads.claude || claudeUsage)();
+      if (!u) return [{ name: 'Claude', error: 'no saved reading' }];
+      return [['5-hour', u.five_hour], ['weekly', u.seven_day]].map(([window, w]) =>
+        w.resets_at ? { name: 'Claude', window, used: w.used, resetsAt: w.resets_at * 1000, old: !u.fresh }
+          : { name: 'Claude', window, error: 'no reading since the last reset' });
+    }],
+    ['Codex', () => JSON.parse((reads.codex || (() => run(process.execPath, [skill('codex/scripts/codex-run.js'), 'quota', '--json'])))()).windows
+      .map(w => ({ name: 'Codex', window: w.label, used: Number.isFinite(w.usedPercent) ? w.usedPercent : null, resetsAt: Number.isFinite(w.resetsAt) && Number.isFinite(w.resetsAt * 1000) && Number.isFinite(new Date(w.resetsAt * 1000).getTime()) ? w.resetsAt * 1000 : null, old: false }))],
+    ['Gemini', () => (reads.gemini || (() => run('bash', [skill('antigravity/scripts/agy-run.sh'), 'quota'])))().trim().split('\n').map(row => {
+      const [, window, left, reset] = row.split('\t');
+      const used = 100 - parseFloat(left), resetsAt = Date.parse(reset);
+      if (!window || !Number.isFinite(used) || !Number.isFinite(resetsAt)) throw new Error('invalid quota reading');
+      return { name: 'Gemini', window: /week/i.test(window) ? 'weekly' : '5-hour', used, resetsAt, old: false };
+    })],
+  ];
+  return sources.flatMap(([name, read]) => {
+    try { return read(); } catch (e) { return [{ name, error: [e.stderr, e.message, e].map(x => String(x ?? '').trim().split('\n')[0]).find(Boolean) || 'reading failed' }]; }
+  });
+}
+
 function main() {
   for (const [name, read] of [
     ['Claude', () => claude(claudeUsage())],
@@ -34,5 +58,8 @@ function main() {
   }
 }
 
-if (require.main === module) main();
-module.exports = { claude, codex, gemini };
+if (require.main === module) {
+  if (process.argv.includes('--json')) console.log(JSON.stringify(jsonRows()));
+  else main();
+}
+module.exports = { claude, codex, gemini, jsonRows };

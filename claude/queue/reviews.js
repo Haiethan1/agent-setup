@@ -193,7 +193,8 @@ function secondReviewers(repo, pr, closes, logDir) {
   if (!require('./workers').CODEX.repos.includes(repo.split('/')[1])) return ['Gemini']; // today's rule, even if Gemini wrote it
   const writers = new Set();
   for (const line of strippedLines(pr.body || '')) {
-    if (!/written\W*by/i.test(line)) continue;
+    // Only this exact sentence ending is prose (ValorantApp #423); every other "written by" still counts.
+    if (!/written\W*by/i.test(line.replace(/\brewritten by the filter\.?\s*$/i, ''))) continue;
     if (/^🤖 Written by \w+, (?:automated|reviewed)[\w, ]*$/u.test(line)) continue; // pr-reply's footer on the text, not the code's writer
     const words = line.toLowerCase().replace(/written\W*by/, '').match(/[\p{L}\p{M}\p{N}]+/gu) || [];
     const names = words.filter(word => word !== 'and');
