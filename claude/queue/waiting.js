@@ -3,7 +3,7 @@ const q = require('./queue');
 const fs = require('fs'), path = require('path'), os = require('os');
 const { problem } = require('./clashes');
 const reviews = require('./reviews');
-const { requestsChanges, onlyOwnerPushed } = require('../skills/review-pr/review');
+const { requestsChanges, verdictEvent, onlyOwnerPushed } = require('../skills/review-pr/review');
 
 const CAP = 12;
 const splitLines = text => String(text ?? '').split(/\r\n|[\r\n\u2028\u2029]/);
@@ -271,9 +271,10 @@ async function waiting(deps = {}) {
           try { recorded = Object.entries(readRecord(reviews.recordFile(reviewDir, repo, sha))).filter(([, r]) => r && r.pr === pr.number); }
           catch { status.push('recorded reviews could not be read'); missed(); }
         }
-        if (recorded.some(entry => requestsChanges(said(entry)) || (!entry[1].ok && !reviews.asksOwner(said(entry))))) status.push('recorded review needs changes');
+        if (recorded.some(entry => requestsChanges(said(entry)) || (!entry[1].ok && !(reviews.asksOwner(said(entry)) && verdictEvent(said(entry), false) === 'approve')))) status.push('recorded review needs changes');
         const asked = recorded.some(r => reviews.asksOwner(said(r))) ? `a recorded review leaves the merge to you (MERGE: owner): read it in ${reviews.recordFile('reviews', repo, sha)} under ~/.claude/queue` : '';
-        const missingReview = !recorded.length ? "no recorded review of this head: read the PR's review comments first" : '';
+        const missingReview = !recorded.length ? "no recorded review of this head: read the PR's review comments first"
+          : recorded.length === 1 ? `only ${recorded[0][0]} has a recorded review of this head` : '';
         if (full && !status.length && config.merge !== false && full.user?.login === q.OWNER && full.head?.repo?.full_name === repo && !full.draft && full.base?.ref === 'develop' && full.mergeable === true && pr.user?.login === q.OWNER && pr.head?.repo?.full_name === repo && !pr.draft && pr.base?.ref === 'develop')
           ready.push({ name, pr, sha, admin: config.admin, facts, asked, missingReview, needs: extractSections(full.body || pr.body || '').needs.some(l => l.trim()) ? 'read its "Needs the owner" above first' : '' });
         return formatPr(run, name, config, { ...item, pr: { ...pr, body: full?.body ?? pr.body } }, facts, status, clashes[name]);
