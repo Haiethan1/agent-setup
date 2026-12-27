@@ -198,7 +198,7 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
         // A limit whose reset has passed no longer holds anything back.
         const claude = window => { const r = readings?.find(x => x.name === 'Claude' && x.window === window && !Object.hasOwn(x, 'error') && Number.isFinite(x.used) && x.resetsAt > Date.now()); return r && { used: r.used, resets_at: r.resetsAt / 1000 }; };
         const week = claude('weekly'), five = claude('5-hour');
-        const waits = five && count != null && w.fiveGate(five, count);
+        const waits = five && count != null && w.fiveGate(five, count, settings);
         const unknownUsage = readings?.some(r => r.name === 'Claude' && r.error === 'no saved reading');
         const gate = [unknownUsage ? `New issues wait: ${w.UNKNOWN_USAGE}` : (week && w.weekGate(week, settings)) || (waits && `New issues wait: Claude ${waits}`) || (week && w.weekPriorityGate(week, settings)),
           count == null && 'Limit state unknown: could not read running workers'].filter(Boolean).join('. ') || null;

@@ -367,11 +367,13 @@ const UNKNOWN_USAGE = 'Claude usage is unknown: use any Claude session so its st
 const readUsage = read => read() ?? q.refuse(UNKNOWN_USAGE);
 
 // A raised weekly stop ends with the week it was set in.
-const raisedStop = (week, settings) => sameWindow(settings.weekly_stop?.resets_at, week.resets_at) ? settings.weekly_stop.percent : WEEKLY_STOP;
+const raisedStop = (week, settings) => (settings.weekly_limit ?? WEEKLY_STOP) < WEEKLY_STOP ? settings.weekly_limit
+  : sameWindow(settings.weekly_stop?.resets_at, week.resets_at) ? settings.weekly_stop.percent : WEEKLY_STOP;
+const weekStop = (week, settings) => Math.min(raisedStop(week, settings), HANDOFF_WEEK);
 
 // Why nothing starts, or null. The queue page shows the same text (#123).
 function weekGate(week, settings) {
-  const stop = Math.min(raisedStop(week, settings), HANDOFF_WEEK); // a worker started above it would hand off at once
+  const stop = weekStop(week, settings); // a worker started above it would hand off at once
   return week.used >= stop ? `Claude weekly usage is ${week.used}%, and nothing starts at ${stop}%` : null;
 }
 
@@ -381,9 +383,10 @@ function weekPriorityGate(week, settings) {
 }
 
 // Why no more issues start in this 5-hour window, or null.
-function fiveGate(five, workers) {
+function fiveGate(five, workers, settings = {}) {
   const need = five.used + PER_WORKER * workers;
-  return need >= FIVE_HOUR_STOP ? `5-hour usage is ${five.used}% and ${workers} worker(s) are running (${need}% of ${FIVE_HOUR_STOP}%)` : null;
+  const stop = settings.five_hour_stop ?? FIVE_HOUR_STOP;
+  return need >= stop ? `5-hour usage is ${five.used}% and ${workers} worker(s) are running (${need}% of ${stop}%)` : null;
 }
 
 function issueOf(spec) {
@@ -1038,7 +1041,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     closed.push(`${key} is held: it ran over 2 hours. "queue retry ${key}" gives it 2 more.`);
     save();
   }
-  const plan = q.plan(repos, { ...state, handoff });
+  const plan = q.plan(repos, { ...state, handoff }, settings);
   const { next, skipped } = plan;
   const dead = deadCandidates.filter(readable);
   for (const k of (only ? [only, ...handed] : [...handed, ...dead]).filter(readable)) delete state.handoff[k]; // spent: kept, it would list a running issue as ready
@@ -1088,7 +1091,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
       continue;
     }
     if (slots.length >= max) { lines.push(fresh ? `all ${max} worker slots are taken` : 'no fresh usage reading, so only one worker runs: run "queue start" again after any Claude session has worked a little'); break; }
-    const full = fiveGate(five, slots.length);
+    const full = fiveGate(five, slots.length, settings);
     if (full) { lines.push(`${key} waits: ${full}`); break; }
     if (slots.filter(n => ofRepo(repo).test(n)).length >= (q.REPOS[repo].cap ?? max)) { lines.push(`${key} waits: ${repo} is at its limit`); continue; }
     tried.add(key);
@@ -1116,7 +1119,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     if (state.idleRepos?.[repo]) { delete state.idleRepos[repo]; save(); }
     lines.push(`started ${key} in ${name}`);
   }
-  if (auto && slots.length < max && five.used + PER_WORKER * slots.length < FIVE_HOUR_STOP
+  if (auto && slots.length < max && five.used + PER_WORKER * slots.length < settings.five_hour_stop
       && (week.used < WEEKLY_GEMINI_BEST || raised !== WEEKLY_STOP) && !tick?.reason) {
     for (const { name } of repos) {
       const busy = slots.filter(n => ofRepo(name).test(n)).length;
@@ -1201,7 +1204,14 @@ const fixRound = (key, pr, findings, deps) => locked({ ...PATIENT, wanted: () =>
   return [`${key}: ${pr} goes back to a worker for one fix round`];
 });
 
-const pause = (paused, deps) => locked({ ...PATIENT, ...deps }, async (d, state, save) => {
+const pause = (paused, deps, repo) => locked({ ...PATIENT, ...deps }, async (d, state, save) => {
+  if (repo !== undefined) {
+    if (!Object.hasOwn(q.REPOS, repo)) q.refuse(`${repo} is not a queue repo`);
+    state.pausedRepos = state.pausedRepos.filter(name => name !== repo);
+    if (paused) state.pausedRepos.push(repo);
+    save();
+    return [paused ? `${repo} paused: running workers continue` : `${repo} resumed`];
+  }
   state.paused = paused;
   if (!paused) state.streak = [];
   save();
@@ -1219,15 +1229,19 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   const settings = q.readSettings(dir);
   const [a, b, c] = args;
   if (a === 'max_workers' && /^[1-3]$/.test(b) && args.length === 2) settings.max_workers = Number(b);
+  else if (a === 'focus' && args.length === 2 && (b === 'none' || Object.hasOwn(q.REPOS, b))) settings.focus = b === 'none' ? '' : b;
+  else if (a === 'five_hour_stop' && /^(?:[1-9]|[1-7]\d|80)$/.test(b) && args.length === 2) settings.five_hour_stop = Number(b);
+  else if (a === 'weekly_stop' && /^(?:[1-9]|[1-8]\d|90)$/.test(b) && args.length === 2) { settings.weekly_limit = Number(b); delete settings.weekly_stop; }
   else if (Object.hasOwn(q.REPOS, a) && b === 'permissions' && ['auto', 'skip'].includes(c) && args.length === 3) settings.permissions = { ...settings.permissions, [a]: c };
   else if (Object.hasOwn(q.REPOS, a) && b === 'automerge' && ['on', 'off'].includes(c) && args.length === 3) settings.automerge = { ...settings.automerge, [a]: c === 'on' };
   else if (a === 'weekly_stop' && /^(9\d|100)$/.test(b) && c === '--until-reset' && args.length === 3) {
+    if (settings.weekly_limit < WEEKLY_STOP) q.refuse('restore weekly_stop to 90 before setting a temporary increase');
     const { resets_at } = readUsage(usage).seven_day;
     if (!resets_at) q.refuse('this week has no usage reading yet, so there is no reset to wait for');
     settings.weekly_stop = { percent: Number(b), resets_at };
-  } else q.refuse('usage: queue set max_workers 1|2|3\n       queue set <repo> permissions auto|skip\n       queue set <repo> automerge on|off\n       queue set weekly_stop 90..100 --until-reset');
+  } else q.refuse('usage: queue set max_workers 1|2|3\n       queue set focus <repo>|none\n       queue set five_hour_stop 1..80\n       queue set weekly_stop 1..90\n       queue set <repo> permissions auto|skip\n       queue set <repo> automerge on|off\n       queue set weekly_stop 90..100 --until-reset');
   writeJson(path.join(dir, 'settings.json'), settings);
   return [`set ${args.join(' ')}${b === 'automerge' ? '' : ' (for new workers)'}`];
 });
 
-module.exports = { recordPrompt, fixRound, findingsPath, CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree, UNKNOWN_USAGE, weekGate, weekPriorityGate, fiveGate, slotNames };
+module.exports = { recordPrompt, fixRound, findingsPath, CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree, UNKNOWN_USAGE, weekGate, weekStop, weekPriorityGate, fiveGate, slotNames };
