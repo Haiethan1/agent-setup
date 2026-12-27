@@ -174,6 +174,31 @@ async function main() {
   issues[1].prs[0].headRefOid = 'new';
   assert.deepStrictEqual(await once(), ['party-games#101']);
   assert.strictEqual(sent.at(-1), 'queue: party-games#101: merged');
+  // A slow clash check holds its own lock, after the merge message has been sent.
+  fs.rmSync(path.join(dir, 'automerge.json'));
+  const originalLock = q.lock, held = new Set(), events = [];
+  q.lock = async port => {
+    if (held.has(port)) throw Error('busy');
+    held.add(port); return { close: () => held.delete(port) };
+  };
+  let started, release;
+  const checking = new Promise(resolve => { started = resolve; });
+  const finish = new Promise(resolve => { release = resolve; });
+  issues[1].prs[0].headRefOid = 'concurrent1';
+  const opts = { dir, login, log: () => {}, send: async messages => { events.push(...messages); return []; },
+    merge: async spec => { events.push(`merge ${spec}`); return { result: 'merged' }; },
+    openPrs: () => ({ develop: 'concurrent', included: [{ number: 1, head: 'a' }] }),
+    together: async () => { events.push('check'); started(); await finish; return { code: 0, text: 'ok', develop: 'concurrent', included: [{ number: 1, head: 'a' }] }; } };
+  try {
+    const first = automerge(opts); await checking;
+    assert(events.indexOf('queue: party-games#101: merged') < events.indexOf('check'));
+    assert(!held.has(47613)); assert(held.has(47614));
+    issues[1].prs[0].headRefOid = 'concurrent2';
+    await automerge(opts);
+    assert.strictEqual(events.filter(e => e === 'merge party-games#101').length, 2);
+    assert.strictEqual(events.filter(e => e === 'check').length, 1);
+    release(); await first;
+  } finally { release(); q.lock = originalLock; }
 
   // Check output stays in the merge result; notifications contain only a short first line.
   issues[1].prs[0].headRefOid = 'failure';

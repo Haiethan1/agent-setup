@@ -1,6 +1,7 @@
 // queue waiting: merge-day summary of open PRs in queue repos (terminal only, no Discord, no writes).
 const q = require('./queue');
-const path = require('path'), os = require('os');
+const fs = require('fs'), path = require('path'), os = require('os');
+const { problem } = require('./clashes');
 const reviews = require('./reviews');
 const { requestsChanges, onlyOwnerPushed } = require('../skills/review-pr/review');
 
@@ -135,7 +136,7 @@ function whyFacts(run, repo, config, pr, full, failed = () => {}) {
   return facts;
 }
 
-function formatPr(run, name, config, { pr, after }, facts, status) {
+function formatPr(run, name, config, { pr, after }, facts, status, clash) {
   const base = pr.base?.ref || '';
   const tags = [];
   if (after) tags.push(`after #${after}, then change its base to develop`);
@@ -144,6 +145,16 @@ function formatPr(run, name, config, { pr, after }, facts, status) {
   const header = `${name}#${pr.number}  ${clean(pr.title)}${tags.length ? `  (${tags.join('; ')})` : ''}`;
 
   const sections = extractSections(pr.body || '');
+  if (clash?.code === 1 && typeof clash.key === 'string' && typeof clash.text === 'string' &&
+      clash.key.split(' ').includes(`${pr.number}:${pr.head?.sha}`)) {
+    for (const line of new Set([...splitLines(clash.text), ...(Array.isArray(clash.remembered) ? clash.remembered : []).filter(item => typeof item?.line === 'string' && String(item.key).split(' ').includes(`${pr.number}:${pr.head?.sha}`)).map(item => item.line)])) {
+      const relevant = /^#\d+ left out/.test(line) ? line.startsWith(`#${pr.number} `) : new RegExp(`#${pr.number}(?!\\d)`).test(line.split(' in ')[0]);
+      if (problem(line) && relevant) {
+        const prefix = /^(conflict: |#\d+ passes alone but fails merged after)/.test(line) ? 'clashes with other open PRs' : 'checked with the other open PRs';
+        facts.push(`${prefix}: ${clean(line)}`);
+      }
+    }
+  }
   const needsQuoted = quoteLines(sections.needs);
   const qaQuoted = quoteLines(sections.qa);
   const deployQuoted = quoteLines(sections.deploy);
@@ -166,6 +177,8 @@ async function waiting(deps = {}) {
     const run = login();
     const me = q.api(run, 'user').login;
     if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
+    let clashes = {};
+    try { clashes = JSON.parse(fs.readFileSync(path.join(deps.dir || q.STATE_DIR, 'clashes.json'), 'utf8')) || {}; } catch { /* no saved check */ }
     let ok = true;
     const blocks = [], ready = [], unread = [];
     const wait = deps.wait || (ms => new Promise(r => setTimeout(r, ms)));
@@ -181,8 +194,11 @@ async function waiting(deps = {}) {
         blocks.push(`${name}: could not read (${clean(q.firstLine(e))})`);
         continue;
       }
+      const retry = clashes[name]?.retry;
+      const broken = (Array.isArray(clashes[name]?.remembered) ? clashes[name].remembered : []).find(item => /^develop itself fails/.test(item?.line));
+      const warning = retry?.reason && Number.isFinite(retry.at) ? `  check could not run since ${new Date(retry.at).toISOString()}: ${clean(retry.reason)}` : '';
       if (!prs.length) {
-        blocks.push(`${name}: no open PRs`);
+        blocks.push([`${name}: no open PRs`, warning].filter(Boolean).join('\n'));
         continue;
       }
       const ordered = orderPrs(repo, prs);
@@ -260,9 +276,9 @@ async function waiting(deps = {}) {
         const missingReview = !recorded.length ? "no recorded review of this head: read the PR's review comments first" : '';
         if (full && !status.length && config.merge !== false && full.user?.login === q.OWNER && full.head?.repo?.full_name === repo && !full.draft && full.base?.ref === 'develop' && full.mergeable === true && pr.user?.login === q.OWNER && pr.head?.repo?.full_name === repo && !pr.draft && pr.base?.ref === 'develop')
           ready.push({ name, pr, sha, admin: config.admin, facts, asked, missingReview, needs: extractSections(full.body || pr.body || '').needs.some(l => l.trim()) ? 'read its "Needs the owner" above first' : '' });
-        return formatPr(run, name, config, { ...item, pr: { ...pr, body: full?.body ?? pr.body } }, facts, status);
+        return formatPr(run, name, config, { ...item, pr: { ...pr, body: full?.body ?? pr.body } }, facts, status, clashes[name]);
       });
-      blocks.push([`${name}:`, ...lines].join('\n'));
+      blocks.push([`${name}:`, ...(warning ? [warning] : []), ...(broken ? [`  ${clean(broken.line)}`] : []), ...lines].join('\n'));
     }
     const list = ['Merge list (in this order):'];
     if (unread.length) list.push(`Incomplete: could not read ${unread.join(', ')}.`);

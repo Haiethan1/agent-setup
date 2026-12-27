@@ -98,7 +98,7 @@ function check(target, prs) {
     for (const [command, ...args] of target.commands) {
       const r = exec(command, ...args);
       if (r.status === 0) continue;
-      const tail = `${r.stdout || ''}${r.stderr || ''}`.trim().split('\n').slice(-15).join('\n');
+      const tail = `${r.stdout || ''}${r.stderr || ''}`.trim().split(/\r\n|[\r\n\u2028\u2029]/).slice(-15).map(line => `  ${line}`).join('\n');
       return `"${[command, ...args].join(' ')}" failed (${r.error?.message || `exit ${r.status ?? r.signal}`})\n${tail}`;
     }
     return '';
@@ -121,12 +121,13 @@ function blame(target, prs, whole) {
 
 async function together(name, deps = {}) {
   const d = { login: q.DEPS.login, env: q.limitedLogin, ...deps };
-  let held, code = 2, text;
+  let held, code = 2, text, develop, included;
   try {
     const config = Object.hasOwn(q.REPOS, name) ? q.REPOS[name] : undefined;
     if (!config?.check) q.refuse(`name a queue repo with a quick check: ${Object.keys(q.REPOS).filter(r => q.REPOS[r].check).join(', ')}`);
     held = await q.lock(config.port); // not beside a merge: party-games' tests use fixed ports
-    const { develop, included, skipped } = openPrs(d.login(), `${q.OWNER}/${name}`);
+    let skipped;
+    ({ develop, included, skipped } = openPrs(d.login(), `${q.OWNER}/${name}`));
     // From here on PR code runs: no more gh calls, and nothing that logs in.
     const { GH_TOKEN, GH_CONFIG_DIR, ...rest } = d.env();
     const env = { ...rest, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
@@ -143,7 +144,8 @@ async function together(name, deps = {}) {
       lines.push('no open queue PRs: nothing to check');
     } else {
       const { merged, conflicts } = mergeable(target, included);
-      const failed = merged.length ? check(target, merged) : '';
+      // Once more before blaming a PR: a network error or a flaky test would stay on record until the next push.
+      const failed = merged.length && check(target, merged) && check(target, merged);
       lines.push(...conflicts);
       if (failed) lines.push(blame(target, merged, failed));
       else if (merged.length) lines.push(`the check passes with ${names(merged)} merged`);
@@ -156,7 +158,7 @@ async function together(name, deps = {}) {
     held?.close();
   }
   // File names and test output come from the PRs: no control characters in the terminal.
-  return { ok: code === 0, code, text: text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ' ') };
+  return { ok: code === 0, code, develop, included, text: text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ' ') };
 }
 
 module.exports = { together, openPrs };

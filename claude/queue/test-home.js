@@ -1,3 +1,4 @@
+// Queue lock ports: 47610 (script), 47611-47612 (repos), 47613 (automerge), 47614 (clash checks).
 // Redirect HOME so no test run can write to the real ~/.claude/queue.
 const fs = require('fs'), net = require('net'), os = require('os'), path = require('path');
 
