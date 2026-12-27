@@ -436,8 +436,21 @@ function readJson(file, defaults) {
 }
 
 // Keys are like "party-games#143". held: why. handoff: the approval time the issue was taken with. fixed: PRs that had their fix round.
-const readState = dir => readJson(path.join(dir, 'state.json'), { fixed: [], held: {}, taken: [], handoff: {}, lastRepo: '', workers: {}, paused: false, streak: [], outbox: [] });
-const readSettings = dir => readJson(path.join(dir, 'settings.json'), { max_workers: 2, permissions: {} });
+const readState = dir => {
+  const state = readJson(path.join(dir, 'state.json'), { fixed: [], held: {}, taken: [], handoff: {}, lastRepo: '', workers: {}, paused: false, pausedRepos: [], streak: [], outbox: [] });
+  if (state.pausedRepos.some(name => typeof name !== 'string')) refuse('state.json is damaged: pausedRepos');
+  state.pausedRepos = state.pausedRepos.filter(name => Object.hasOwn(REPOS, name));
+  return state;
+};
+const readSettings = dir => {
+  const s = readJson(path.join(dir, 'settings.json'), { max_workers: 2, permissions: {}, focus: '', five_hour_stop: 80, weekly_limit: 90 });
+  const valid = (n, max) => Number.isInteger(n) && n >= 1 && n <= max;
+  if ((s.focus && !Object.hasOwn(REPOS, s.focus)) || !valid(s.five_hour_stop, 80) || !valid(s.weekly_limit, 90)
+      || (s.weekly_stop !== undefined && (!s.weekly_stop || typeof s.weekly_stop !== 'object' || Array.isArray(s.weekly_stop)
+        || !Number.isInteger(s.weekly_stop.percent) || s.weekly_stop.percent < 90 || s.weekly_stop.percent > 100
+        || !Number.isFinite(s.weekly_stop.resets_at) || s.weekly_stop.resets_at <= 0))) refuse('settings.json is damaged: queue controls');
+  return s;
+};
 
 // The numbers of the list under "## <heading>". An unreadable line invalidates the whole list.
 // Anything that looks like a list or table line counts, so a mistyped one cannot drop out and activate a later release.
@@ -583,14 +596,15 @@ const alternate = lists => Array.from({ length: Math.max(0, ...lists.map(l => l.
   .flat().filter(Boolean);
 
 // The order: urgent bugs, then handed-off issues, then each release's list, taking turns between repos.
-function plan(repos, state) {
+function plan(repos, state, settings = {}) {
   const judged = repos.map(({ name, release, issues }) => {
     const list = release?.list || [];
     const at = n => list.includes(n) ? list.indexOf(n) : list.length + n;
     return [...issues].sort((a, b) => at(a.number) - at(b.number)).map(issue => {
       const key = `${name}#${issue.number}`;
-      return { key, repo: name, number: issue.number, title: issue.title, listed: list.includes(issue.number),
-        ...judge(issue, key, list.includes(issue.number), state) };
+      const result = judge(issue, key, list.includes(issue.number), state);
+      if (!result.why && state.pausedRepos?.includes(name)) Object.assign(result, { status: 'Paused', why: 'repo paused' });
+      return { key, repo: name, number: issue.number, title: issue.title, listed: list.includes(issue.number), ...result };
     });
   });
   // The repo that started last goes second.
@@ -601,7 +615,7 @@ function plan(repos, state) {
   const release = alternate(runnable.map(l => l.filter(i => !i.urgent && !i.handoff)));
   return {
     next: [...urgent.map(i => ({ ...i, why: 'urgent bug' })), ...handed.map(i => ({ ...i, why: 'handed off' })),
-      ...release.map(i => ({ ...i, why: 'next in the active release' }))],
+      ...release.map(i => ({ ...i, why: 'next in the active release' }))].sort((a, b) => Number(b.repo === settings.focus) - Number(a.repo === settings.focus)),
     skipped: judged.flat().filter(i => i.why && i.why !== 'closed'),
     judged: judged.flat(),
   };
@@ -610,10 +624,12 @@ function plan(repos, state) {
 // Titles come from public repos: no control characters in the terminal.
 const clean = text => String(text).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
 
-function report(repos, { next, skipped }, settings) {
+function report(repos, { next, skipped }, settings, state, usage) {
   const line = (i, n) => `  ${n}${i.key}  ${clean(i.why)}  | ${clean(i.title)}`;
   return [
     ...repos.map(r => r.release ? `${r.name}: active release #${r.release.number} ${clean(r.release.title)}` : `${r.name}: no open release`),
+    `Focus: ${settings.focus || 'none'}; paused repos: ${state.pausedRepos.join(', ') || 'none'}`,
+    `Limits: 5-hour ${settings.five_hour_stop}%; weekly ${usage ? require('./workers').weekStop(usage.seven_day, settings) : settings.weekly_limit}%${!usage && settings.weekly_stop ? ' (temporary override depends on usage reset)' : ''}`,
     '',
     next.length ? `Would run, in this order, ${settings.max_workers} at a time (nothing is started):` : 'Nothing would run.',
     ...next.map((i, n) => line(i, `${n + 1}. `)),
@@ -663,11 +679,11 @@ async function status({ comment = false } = {}, deps = {}) {
     if (me !== OWNER) refuse(`the limited login belongs to ${me}, not ${OWNER}`);
     resume(state); // in memory only: status saves no state
     const repos = Object.keys(REPOS).map(name => readRepo(run, name, state));
-    const result = plan(repos, state);
+    const result = plan(repos, state, settings);
     const time = new Date().toISOString();
     if (comment) for (const r of repos) if (r.release) writeComment(run, r.name, r.release.number, commentBody(r, result.judged, time));
     log({ command: 'status', next: result.next.map(i => i.key), skipped: Object.fromEntries(result.skipped.map(i => [i.key, i.why])) });
-    return { ok: true, text: report(repos, result, settings) };
+    return { ok: true, text: report(repos, result, settings, state, (deps.usage || require('./workers').claudeUsage)()) };
   } catch (e) {
     const reason = e instanceof Refused ? e.message : `could not check: ${firstLine(e)}`;
     log({ command: 'status', result: 'refused', reason });
@@ -702,7 +718,7 @@ function workers(command, args) {
   if (command === 'retry' && spec && (args.length === 1 || (args.length === 2 && args[1] === '--fresh'))) return w.start(spec, {}, { retry: true, fresh: args.length === 2 });
   if (command === 'stop' && args.length <= 1) return w.stop(spec);
   if (command === 'handoff' && args.length <= 1) return w.handoff(spec);
-  if ((command === 'pause' || command === 'resume') && !args.length) return w.pause(command === 'pause');
+  if ((command === 'pause' || command === 'resume') && args.length <= 1) return w.pause(command === 'pause', undefined, spec);
   if (command === 'take' && args.length === 1) return w.take(spec);
   if (command === 'file' && args.length === 2 && /^[1-9]\d*$/.test(args[1])) return w.file(spec, args[1]);
   if (command === 'set') return w.set(args);
@@ -726,8 +742,8 @@ if (require.main === module) {
       process.exitCode = ok ? 0 : 1;
     });
   } else if (command !== 'merge' || !spec || extra.length) {
-    console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue together <repo>', 'queue waiting', 'queue start|stop|handoff [<repo>#<number>]', 'queue tick (the background job: what "queue start" does, plus watching the workers)', 'queue pause|resume', 'queue logs [<repo>[#<n>]]', 'queue stats [days]', 'queue undo <repo>#<pr>', 'queue add <path>', 'queue retry <repo>#<n> [--fresh]',
-      'queue take <repo>#<number>', 'queue file <repo>#<number> <n>', 'queue automerge (queue merge for finished workers; the timer runs it)', 'queue set max_workers 1|2|3', 'queue set <repo> automerge on|off', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
+    console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue together <repo>', 'queue waiting', 'queue start|stop|handoff [<repo>#<number>]', 'queue tick (the background job: what "queue start" does, plus watching the workers)', 'queue pause|resume [<repo>]', 'queue logs [<repo>[#<n>]]', 'queue stats [days]', 'queue undo <repo>#<pr>', 'queue add <path>', 'queue retry <repo>#<n> [--fresh]',
+      'queue take <repo>#<number>', 'queue file <repo>#<number> <n>', 'queue automerge (queue merge for finished workers; the timer runs it)', 'queue set max_workers 1|2|3', 'queue set focus <repo>|none', 'queue set five_hour_stop 1..80', 'queue set weekly_stop 1..90', 'queue set <repo> automerge on|off', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
     process.exit(1);
   } else {
     merge(spec).then(({ result, reason }) => {
