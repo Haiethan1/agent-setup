@@ -2466,9 +2466,9 @@ async function main() {
     assert.match(ping, /2\. Add rate limit \(queue file party-games#11 2\)/);
     assert.match(done.text, /proposed issues/);
 
-    // Morning summary lists unfiled proposed issues.
+    // Morning summary lists unfiled proposed issues (local time so it is timezone-independent).
     const morning = [];
-    w.summarize({ now: () => Date.parse('2026-12-27T12:00:00Z'), dir }, m.deps.login(), readState(dir), () => {}, t => morning.push(t), []);
+    w.summarize({ now: () => new Date(2026, 11, 27, 9).getTime(), dir }, m.deps.login(), readState(dir), () => {}, t => morning.push(t), []);
     assert.match(morning[0], /proposed issues: party-games#11 \(2\)/);
 
     // Owner approves #1 -> files without labels / agent:ready; refuses duplicate and out-of-range.
@@ -2480,6 +2480,135 @@ async function main() {
     assert.ok(!created[0].some(a => /^(?:--label|-l|labels?(?:\[\d*\])?=)/i.test(a)), `must not set labels: ${created[0].join(' ')}`);
     assert.strictEqual(readState(dir).workers['party-games#11'].findings[0].issue, 99);
     assert.strictEqual((await w.file('party-games#11', '1', m.deps)).ok, false);
+  });
+
+  // Findings review fixes: parseFindings edge cases.
+  {
+    const parsed = w.parseFindings([
+      '```md',
+      '~~~',
+      '## Findings',
+      '- Fake after tilde inside backtick fence',
+      '~~~',
+      '```',
+      '',
+      '## Findings:',
+      '- None',
+      '- None found.',
+      '- Fix foo - bar ordering — details line 1',
+      '  continued context',
+      '  - sub-bullet detail',
+      '- Second item — plain details',
+    ].join('\n'));
+    assert.deepStrictEqual(parsed, [
+      { title: 'Fix foo - bar ordering', body: 'details line 1 continued context - sub-bullet detail' },
+      { title: 'Second item', body: 'plain details' },
+    ]);
+  }
+
+  // Findings review fixes: restart carries over findings and appends new ones so indexes stay stable.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(12), { listInRelease: 10 }));
+    const gh = fakeGh(world);
+    let commentBody = ['<!-- queue-done: ready -->', '## Findings', '- First finding'].join('\n');
+    let commentAt = '2099-01-01T00:00:00Z';
+    const m = makeDeps(world, dir, {
+      busy: () => new Set(),
+      login: () => (...args) => {
+        if (/\/comments\?/.test(args[1])) return JSON.stringify([[{ user: { login: OWNER }, body: commentBody, created_at: commentAt, updated_at: commentAt }]]);
+        return gh(...args);
+      },
+    });
+    await w.start(undefined, m.deps);
+    await w.start(undefined, m.deps);
+    assert.deepStrictEqual(readState(dir).workers['party-games#12'].findings, [{ title: 'First finding', body: '' }]);
+
+    // Restart worker on the same issue; old findings must remain and new ones append at index 2.
+    commentBody = ['<!-- queue-done: ready -->', '## Findings', '- Second finding'].join('\n');
+    commentAt = '2099-01-02T00:00:00Z';
+    await w.start('party-games#12', m.deps);
+    assert.deepStrictEqual(readState(dir).workers['party-games#12'].findings, [{ title: 'First finding', body: '' }]);
+    const second = await w.start(undefined, m.deps);
+    assert.deepStrictEqual(readState(dir).workers['party-games#12'].findings, [
+      { title: 'First finding', body: '' },
+      { title: 'Second finding', body: '' },
+    ]);
+    assert.match(second.text, /2\. Second finding \(queue file party-games#12 2\)/);
+  });
+
+  // Findings review fixes: never truncate silently (whole lines, "N more, see the issue", full list in terminal, 20-item cap).
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(13), { listInRelease: 10 }));
+    const gh = fakeGh(world);
+    const items = Array.from({ length: 22 }, (_, i) => `- Item ${i + 1} ${'x'.repeat(100)}`);
+    const body = ['<!-- queue-done: ready -->', '## Findings', ...items].join('\n');
+    const m = makeDeps(world, dir, {
+      busy: () => new Set(),
+      login: () => (...args) => {
+        if (/\/comments\?/.test(args[1])) return JSON.stringify([[{ user: { login: OWNER }, body, created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' }]]);
+        return gh(...args);
+      },
+    });
+    await w.start(undefined, m.deps);
+    const done = await w.start(undefined, m.deps);
+    assert.strictEqual(readState(dir).workers['party-games#13'].findings.length, 20);
+    const ping = m.pings.find(p => p.startsWith('party-games#13: ready'));
+    assert.ok(ping.length <= 1900, `ping too long: ${ping.length}`);
+    assert.match(ping, /\n\d+ more, see the issue$/);
+    for (const line of ping.split('\n').slice(2, -1)) {
+      assert.match(line, /^\d+\. Item \d+ x+ \(queue file party-games#13 \d+\)$/, `truncated mid-line: ${line}`);
+    }
+    assert.match(done.text, /20\. Item 20 x+ \(queue file party-games#13 20\)/);
+    assert.match(done.text, /2 more, see the issue/);
+  });
+
+  // Findings review fixes: break @mentions in filed title/body and guard against duplicate POST on failure.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(14), { listInRelease: 10 }));
+    const gh = fakeGh(world);
+    let postCalls = 0;
+    let shouldFail = false;
+    const created = [];
+    const body = ['<!-- queue-done: ready -->', '## Findings', '- Ask @alice about @org/team — cc @bob and `code @carol`'].join('\n');
+    const m = makeDeps(world, dir, {
+      busy: () => new Set(),
+      login: () => (...args) => {
+        if (/\/comments\?/.test(args[1])) return JSON.stringify([[{ user: { login: OWNER }, body, created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' }]]);
+        if (args[1] === `repos/${OWNER}/party-games/issues` && args.includes('POST')) {
+          postCalls++;
+          if (shouldFail) throw new Error('network timeout');
+          created.push(args);
+          return JSON.stringify({ number: 100, html_url: `https://github.com/${OWNER}/party-games/issues/100` });
+        }
+        return gh(...args);
+      },
+    });
+    await w.start(undefined, m.deps);
+    await w.start(undefined, m.deps);
+
+    shouldFail = true;
+    const failed = await w.file('party-games#14', '1', m.deps);
+    assert.strictEqual(failed.ok, false);
+    assert.match(failed.text, /may already exist/i);
+    assert.strictEqual(readState(dir).workers['party-games#14'].findings[0].filing, true);
+    assert.strictEqual(postCalls, 1);
+
+    shouldFail = false;
+    const retry = await w.file('party-games#14', '1', m.deps);
+    assert.strictEqual(retry.ok, false);
+    assert.match(retry.text, /may already exist/i);
+    assert.strictEqual(postCalls, 1, 'must not retry POST after uncertain failure');
+
+    // Clear filing flag to test @mention breaking on successful POST.
+    const st = readState(dir);
+    delete st.workers['party-games#14'].findings[0].filing;
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(st));
+    const ok = await w.file('party-games#14', '1', m.deps);
+    assert.strictEqual(ok.ok, true, ok.text);
+    const titleArg = created[0].find(a => a.startsWith('title='));
+    const bodyArg = created[0].find(a => a.startsWith('body='));
+    assert.doesNotMatch(titleArg, /@[a-z0-9]/i, titleArg);
+    assert.doesNotMatch(bodyArg, /@[a-z0-9]/i, bodyArg);
   });
 
   console.log('ok');

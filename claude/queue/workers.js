@@ -427,29 +427,37 @@ const MARKERS = [READY, BLOCKED, FINISHED, HANDED_OFF];
 
 const cleanFinding = (text, max) => String(text ?? '').replace(/[\p{Cc}\p{Cf}]+/gu, '').replace(/\s+/g, ' ').trim().slice(0, max);
 
-// Untrusted worker text under "## Findings" in a queue-done comment: list items outside code fences, up to the next heading or footer.
+const breakMentions = text => text.replace(/(^|[^\w.-])@([a-z0-9])/gi, '$1$2');
+
+// Untrusted worker text under "## Findings" in a queue-done comment: top-level list items outside code fences, up to the next heading or footer.
 function parseFindings(body) {
-  const items = [];
+  const rawItems = [];
   let inSection = false, fence = null;
   for (const raw of String(body ?? '').split(/\r?\n/)) {
     const fm = raw.match(/^\s*(`{3,}|~{3,})/);
-    if (fm && (!fence || raw.trim().startsWith(fm[1][0].repeat(fence.len)))) {
-      fence = fence ? null : { ch: fm[1][0], len: fm[1].length };
-      continue;
+    if (fm) {
+      if (!fence) { fence = { ch: fm[1][0], len: fm[1].length }; continue; }
+      if (fm[1][0] === fence.ch && fm[1].length >= fence.len && /^\s*$/.test(raw.slice(fm[0].length))) {
+        fence = null;
+        continue;
+      }
     }
     if (fence) continue;
-    if (/^##\s+findings\s*$/i.test(raw.trim())) { inSection = true; continue; }
+    if (/^##\s+findings:?\s*$/i.test(raw.trim())) { inSection = true; continue; }
     if (!inSection) continue;
     if (/^#{1,2}\s+/.test(raw) || /^\s*🤖/u.test(raw)) break;
-    const m = raw.match(/^\s*(?:[-*]|\d+[.)])\s+(.+)$/);
-    if (!m) continue;
-    const text = cleanFinding(m[1], 1120);
-    if (!text || /^(?:none|n\/a)\.?$/i.test(text)) continue;
-    const sep = text.match(/ [—-] /);
+    const m = raw.match(/^(?:[-*]|\d+[.)])\s+(.+)$/);
+    if (m) rawItems.push(m[1]);
+    else if (rawItems.length && /^[ \t]+\S/.test(raw)) rawItems[rawItems.length - 1] += ` ${raw.trim()}`;
+  }
+  const items = [];
+  for (const entry of rawItems) {
+    const text = cleanFinding(entry, 1120);
+    if (!text || /^(?:none(?:\s+found)?|n\/a)\.?$/i.test(text)) continue;
+    const sep = text.match(/ — /) || text.match(/ - /);
     const title = cleanFinding(sep ? text.slice(0, sep.index) : text, 120);
     const details = sep ? cleanFinding(text.slice(sep.index + sep[0].length), 1000) : '';
     if (title) items.push({ title, body: details });
-    if (items.length >= 20) break;
   }
   return items;
 }
@@ -463,7 +471,7 @@ function closeFinished(run, state, running, { busy, claudes, boot, kill, log, no
     if (w.finished || w.handedOff || working(w)) continue;
     if ((w.stopped || w.failed) && !running.has(w.name)) continue; // nothing to close, and it may be the owner's by now
     const [repo, number] = key.split('#');
-    let how, reported, findings = [];
+    let how, reported, findings = [], capped = 0;
     try {
       const said = q.pages(run, `repos/${q.OWNER}/${repo}/issues/${number}/comments?since=${w.started}&per_page=100`).flat()
         // Others with write access can edit the owner's comment into a marker, so an edited one does not count.
@@ -473,7 +481,11 @@ function closeFinished(run, state, running, { busy, claudes, boot, kill, log, no
       const outcome = said.filter(c => c.marker !== HANDED_OFF).at(-1); // the latest word wins
       how = outcome ? 'finished' : 'handedOff'; // a finished issue is never restarted as a handoff
       reported = outcome?.marker === READY ? 'ready' : outcome?.marker === BLOCKED ? 'blocked' : 'ready or blocked';
-      if (how === 'finished') findings = parseFindings(outcome.body);
+      if (how === 'finished') {
+        const all = parseFindings(outcome.body);
+        findings = all.slice(0, 20);
+        capped = all.length - findings.length;
+      }
       if (running.has(w.name)) { kill(w.name); running.delete(w.name); }
       if (outcome?.marker === BLOCKED) w.reportedBlocked = true; // not "blocked": watch() uses that for a live question
       // Also for one already gone: "queue stats" counts these lines.
@@ -483,18 +495,31 @@ function closeFinished(run, state, running, { busy, claudes, boot, kill, log, no
     } catch (e) { unread.add(key); lines.push(`could not close ${w.name}: ${q.firstLine(e)}`); continue; }
     if (how === 'finished') fs.rmSync(note(key), { force: true }); // a later run must not follow it
     w[how] = true;
+    const offset = w.findings?.length || 0;
     if (how === 'finished') {
       state.streak = [];
-      if (findings.length) w.findings = findings;
+      if (findings.length) w.findings = [...(w.findings || []), ...findings];
     }
     if (how === 'handedOff' && w.overtime && !w.stopped) {
       w.failed = true;
       lines.push(`${key} is held: it ran over 2 hours. "queue retry ${key}" gives it 2 more.`);
       tell(`${key}: held after 2 hours`);
     } else if (findings.length) {
-      const pending = findings.map((f, i) => `${i + 1}. ${f.title} (queue file ${key} ${i + 1})`);
-      const summary = `${key}: ${reported}\nproposed issues (untrusted worker text):\n${pending.join('\n')}`.slice(0, 1900);
-      lines.push(...summary.split('\n').slice(1));
+      const pending = findings.map((f, i) => `${offset + i + 1}. ${f.title} (queue file ${key} ${offset + i + 1})`);
+      const header = `${key}: ${reported}\nproposed issues (untrusted worker text):`;
+      const shown = [];
+      let len = header.length;
+      for (let i = 0; i < pending.length; i++) {
+        const line = pending[i];
+        const leftAfter = pending.length - (i + 1) + capped;
+        const tail = leftAfter ? `\n${leftAfter} more, see the issue` : '';
+        if (len + 1 + line.length + tail.length > 1900) break;
+        shown.push(line);
+        len += 1 + line.length;
+      }
+      const more = pending.length - shown.length + capped;
+      const summary = [header, ...shown, ...(more ? [`${more} more, see the issue`] : [])].join('\n');
+      lines.push('proposed issues (untrusted worker text):', ...pending, ...(capped ? [`${capped} more, see the issue`] : []));
       tell(summary);
     } else tell(`${key}: ${how === 'finished' ? reported : 'handed off'}`);
     save();
@@ -1139,6 +1164,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     // Recorded before anything starts, so a crash from here on can never lead to a second worker on its own.
     state.workers[key] = { name, approved, started: new Date().toISOString(), tries: again.has(key) ? before.tries + (before.free ? 0 : 1) : 1,
       ...(!only && before?.worked && { worked: before.worked }),
+      ...(before?.findings?.length && { findings: before.findings }),
       ...(low.length && { solo: true }), ...(useCodex && { codex: true }), ...(aside && { aside: true }), ...(before?.fix && (!before.finished || before.reportedBlocked) && !startOver && { fix: true }), ...((aside || (again.has(key) && before.fresh)) && { fresh: true }) };
     state.lastRepo = repo;
     save();
@@ -1265,17 +1291,26 @@ const file = (spec, num, deps) => locked({ ...PATIENT, ...deps }, async ({ login
   const item = Number.isInteger(index) && index > 0 ? state.workers[key]?.findings?.[index - 1] : null;
   if (!item) q.refuse(`no proposed finding ${num} for ${key}`);
   if (item.issue) q.refuse(`${key} finding ${num} was already filed as ${repo}#${item.issue}`);
+  if (item.filing) q.refuse(`${key} finding ${num} may already exist on GitHub (a previous "queue file" attempt did not finish); check the repo before filing manually`);
   const run = login();
   const me = q.api(run, 'user').login;
   if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
-  const title = cleanFinding(item.title, 120);
+  const title = breakMentions(cleanFinding(item.title, 120));
   const body = [
     `Proposed from ${key}'s worker finish report (untrusted worker text, approved by the owner).`,
-    ...(item.body ? ['', cleanFinding(item.body, 1000)] : []),
+    ...(item.body ? ['', breakMentions(cleanFinding(item.body, 1000))] : []),
     '',
     'Filed by `queue file` without `agent:ready`.',
   ].join('\n');
-  const created = q.api(run, `repos/${q.OWNER}/${repo}/issues`, '-X', 'POST', '-f', `title=${title}`, '-f', `body=${body}`);
+  item.filing = true;
+  save();
+  let created;
+  try {
+    created = q.api(run, `repos/${q.OWNER}/${repo}/issues`, '-X', 'POST', '-f', `title=${title}`, '-f', `body=${body}`);
+  } catch (e) {
+    q.refuse(`could not confirm filing ${key} finding ${num} (${q.firstLine(e)}); the issue may already exist on GitHub — check before filing manually`);
+  }
+  delete item.filing;
   item.issue = created.number;
   save();
   return [`filed ${repo}#${created.number} from ${key} finding ${num}${created.html_url ? `: ${created.html_url}` : ''}`];
