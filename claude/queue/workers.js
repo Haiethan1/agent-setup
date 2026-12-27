@@ -427,7 +427,7 @@ const MARKERS = [READY, BLOCKED, FINISHED, HANDED_OFF];
 
 const cleanFinding = (text, max) => String(text ?? '').replace(/[\p{Cc}\p{Cf}]+/gu, '').replace(/\s+/g, ' ').trim().slice(0, max);
 
-const breakMentions = text => text.replace(/(^|[^\w.-])@([a-z0-9])/gi, '$1$2');
+const breakMentions = text => text.replace(/@@+(?=[a-z0-9])/gi, '').replace(/(^|[^a-z0-9-])@([a-z0-9])/gi, '$1$2');
 
 // Untrusted worker text under "## Findings" in a queue-done comment: top-level list items outside code fences, up to the next heading or footer.
 function parseFindings(body) {
@@ -1308,6 +1308,11 @@ const file = (spec, num, deps) => locked({ ...PATIENT, ...deps }, async ({ login
   try {
     created = q.api(run, `repos/${q.OWNER}/${repo}/issues`, '-X', 'POST', '-f', `title=${title}`, '-f', `body=${body}`);
   } catch (e) {
+    if (/\bHTTP 4(?!08)\d\d\b/i.test(`${e.message || ''} ${e.stderr || ''}`)) {
+      delete item.filing;
+      save();
+      q.refuse(`could not file ${key} finding ${num} (${q.firstLine(e)}); nothing was created, retry once fixed`);
+    }
     q.refuse(`could not confirm filing ${key} finding ${num} (${q.firstLine(e)}); the issue may already exist on GitHub — check before filing manually`);
   }
   delete item.filing;

@@ -2569,14 +2569,14 @@ async function main() {
     let postCalls = 0;
     let shouldFail = false;
     const created = [];
-    const body = ['<!-- queue-done: ready -->', '## Findings', '- Ask @alice about @org/team — cc @bob and `code @carol`'].join('\n');
+    const body = ['<!-- queue-done: ready -->', '## Findings', '- Ask @alice about @org/team — cc @bob, .@dot, _@under, @@double, foo@@bar and `code @carol`'].join('\n');
     const m = makeDeps(world, dir, {
       busy: () => new Set(),
       login: () => (...args) => {
         if (/\/comments\?/.test(args[1])) return JSON.stringify([[{ user: { login: OWNER }, body, created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' }]]);
         if (args[1] === `repos/${OWNER}/party-games/issues` && args.includes('POST')) {
           postCalls++;
-          if (shouldFail) throw new Error('network timeout');
+          if (shouldFail) throw shouldFail === true ? new Error('network timeout') : shouldFail;
           created.push(args);
           return JSON.stringify({ number: 100, html_url: `https://github.com/${OWNER}/party-games/issues/100` });
         }
@@ -2585,6 +2585,28 @@ async function main() {
     });
     await w.start(undefined, m.deps);
     await w.start(undefined, m.deps);
+
+    // Definitive HTTP 4xx rejection clears filing flag so it can be retried.
+    shouldFail = Object.assign(new Error('Command failed: gh api'), { stderr: 'gh: Unprocessable Entity (HTTP 422)\n' });
+    const rejected = await w.file('party-games#14', '1', m.deps);
+    assert.strictEqual(rejected.ok, false);
+    assert.match(rejected.text, /nothing was created/i);
+    assert.strictEqual(readState(dir).workers['party-games#14'].findings[0].filing, undefined);
+    assert.strictEqual(postCalls, 1);
+
+    // HTTP 408 timeout is ambiguous, so keep filing flag set.
+    shouldFail = Object.assign(new Error('Command failed: gh api'), { stderr: 'gh: Request Timeout (HTTP 408)\n' });
+    const timedOut = await w.file('party-games#14', '1', m.deps);
+    assert.strictEqual(timedOut.ok, false);
+    assert.match(timedOut.text, /may already exist/i);
+    assert.strictEqual(readState(dir).workers['party-games#14'].findings[0].filing, true);
+    assert.strictEqual(postCalls, 2);
+
+    // Clear flag and verify generic lost/unknown reply keeps filing flag set and blocks retry.
+    const st0 = readState(dir);
+    delete st0.workers['party-games#14'].findings[0].filing;
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(st0));
+    postCalls = 0;
 
     shouldFail = true;
     const failed = await w.file('party-games#14', '1', m.deps);
