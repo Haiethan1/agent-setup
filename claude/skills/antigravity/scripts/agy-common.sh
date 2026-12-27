@@ -15,6 +15,10 @@ agy_check_model() {
       echo "AGY_MODEL_REFUSED: '$a' is a third-party model; only Google/Gemini models may be used via agy." >&2
       return 5
     fi
+    if [[ "${AGY_ALLOW_OTHER_GEMINI:-}" != 1 && "$a" != gemini-helium-* ]]; then
+      echo "AGY_MODEL_REFUSED: '$a' is not a Helium model; set AGY_ALLOW_OTHER_GEMINI=1 if Helium is unavailable." >&2
+      return 5
+    fi
   done
 }
 

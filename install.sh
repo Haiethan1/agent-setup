@@ -48,9 +48,10 @@ agy="$HOME/.gemini/config/AGENTS.md"
 [ -e "$agy" ] || printf '# This machine\n\n- %s\n' "$machine" > "$agy"
 grep -qsF "$repo_md/agy/AGENTS.md" "$agy" || printf '\n@[Worker rules](%s/agy/AGENTS.md)\n' "$repo_md" >> "$agy"
 
-# The queue's timer, every 5 minutes. It starts nothing until you run "queue start"; it does watch running workers.
+# The queue's timer (every 5 minutes) and web page (port 47620). The timer starts nothing until you run "queue start"; it does watch running workers.
 if [ "$(uname -s)" = Darwin ]; then
   plist="$HOME/Library/LaunchAgents/com.agent-setup.queue.plist"
+  ui_plist="$HOME/Library/LaunchAgents/com.agent-setup.queue-ui.plist"
   node="$(command -v node || true)"
   xml() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
   if [ -n "$node" ]; then
@@ -69,6 +70,21 @@ if [ "$(uname -s)" = Darwin ]; then
 </dict></plist>
 EOF
     echo "Queue timer: it loads at your next login, or now with: launchctl bootstrap gui/$(id -u) \"$plist\""
+    cat > "$ui_plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.agent-setup.queue-ui</string>
+  <key>ProgramArguments</key><array><string>$(xml "$node")</string><string>$(xml "$repo/claude/queue/ui.js")</string><string>--lan</string></array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>$(xml "$PATH")</string><key>LANG</key><string>en_US.UTF-8</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>/dev/null</string>
+  <key>StandardErrorPath</key><string>$(xml "$HOME/.claude/queue/ui.err")</string>
+</dict></plist>
+EOF
+    echo "Queue web page: it loads at your next login, or now with: launchctl bootstrap gui/$(id -u) \"$ui_plist\""
   fi
 fi
 

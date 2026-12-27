@@ -1,7 +1,7 @@
 require('./test-home');
 // node claude/queue/ui.test.js. Never runs the real queue CLI or touches ~/.claude/queue.
 const assert = require('assert');
-const { spawn } = require('child_process');
+const { execFileSync, spawn, spawnSync } = require('child_process');
 const fs = require('fs'), http = require('http'), os = require('os'), path = require('path');
 const ui = require('./ui');
 const w = require('./workers');
@@ -24,7 +24,15 @@ async function main() {
   assert.strictEqual(ui.token(file), secret, 'kept across restarts');
 
   const ran = [];
-  const app = ui.server({ secret, dir, run: async args => { ran.push(args); return { ok: true, text: 'fake' }; }, rows: () => [{ key: 'party-games#1' }] });
+  let limitReads = 0;
+  const readings = [
+    { name: 'Claude', window: '5-hour', used: 12, resetsAt: 2000000000000, old: true },
+    { name: 'Claude', window: 'weekly', used: 99, resetsAt: 2000000000000, old: true },
+    { name: 'Codex', error: 'unavailable' },
+    { name: 'Gemini', window: 'weekly', used: 34, resetsAt: 2000000000000, old: false },
+  ];
+  const limits = async () => { limitReads++; return readings; };
+  const app = ui.server({ secret, dir, board: () => [], run: async args => { ran.push(args); return { ok: true, text: 'fake' }; }, rows: () => [{ key: 'party-games#1' }], limits, liveCount: () => 0 });
   const port = await listen(app, '127.0.0.1');
   const call = async (url, { auth, args, body } = {}) => {
     const res = await fetch(`http://127.0.0.1:${port}${url}`, { method: args || body ? 'POST' : 'GET', headers: auth ? { authorization: auth } : {}, body: body ?? (args && JSON.stringify({ args })) });
@@ -39,6 +47,7 @@ async function main() {
   }
   assert.strictEqual((await call(`/api/state?token=${secret}`)).code, 401);
   assert.deepStrictEqual(ran, []);
+  assert.strictEqual(limitReads, 0);
 
   const page = await call('/');
   assert.strictEqual(page.code, 200);
@@ -48,6 +57,10 @@ async function main() {
   const state = JSON.parse((await call('/api/state', { auth: good })).text);
   assert.deepStrictEqual([state.local, state.on, state.paused, state.status.text, state.workers[0].key], [true, false, false, 'fake', 'party-games#1']);
   assert.ok(state.settings.max_workers);
+  assert.deepStrictEqual(state.limits, readings);
+  assert.match(state.limitGate, /Claude weekly usage is 99%/);
+  await call('/api/state?fresh', { auth: good });
+  assert.strictEqual(limitReads, 2);
   assert.deepStrictEqual(ran, [['status']]);
 
   // Only the page's own commands.
@@ -64,8 +77,79 @@ async function main() {
   app.closeAllConnections();
   app.close();
 
+  // The 5-hour window is named too. Only the queue's own terminals count, by the rule the queue uses.
+  assert.deepStrictEqual(w.slotNames(new Set(['q-a-1', 'notes'])), ['q-a-1']);
+  const busy = ui.server({ secret, dir, board: () => [], run: async () => ({ ok: true, text: '' }), rows: () => [],
+    limits: () => [{ name: 'Claude', window: '5-hour', used: 73, resetsAt: 2000000000000 }], liveCount: () => 2 });
+  const busyPort = await listen(busy, '127.0.0.1');
+  const waiting = await (await fetch(`http://127.0.0.1:${busyPort}/api/state`, { headers: { authorization: good } })).json();
+  assert.match(waiting.limitGate, /New issues wait: Claude 5-hour usage is 73% and 2 worker/);
+  busy.closeAllConnections();
+  busy.close();
+
+  // A slow limits read cannot hold up the stop command.
+  let finishLimits, startedLimits;
+  const started = new Promise(resolve => { startedLimits = resolve; });
+  let finishBoard, boardReads = 0;
+  const slow = ui.server({ secret, dir, board: () => { boardReads++; return new Promise(resolve => { finishBoard = resolve; }); }, run: async () => ({ ok: true, text: 'stopped' }), rows: () => [],
+    limits: () => new Promise(resolve => { finishLimits = resolve; startedLimits(); }), liveCount: () => 0 });
+  const slowPort = await listen(slow, '127.0.0.1');
+  const slowState = fetch(`http://127.0.0.1:${slowPort}/api/state`, { headers: { authorization: good }, signal: AbortSignal.timeout(1000) });
+  await started;
+  const firstSlow = await (await slowState).json();
+  assert.strictEqual(firstSlow.limits, null);
+  assert.deepStrictEqual([firstSlow.board, firstSlow.reading], [null, true]);
+  await fetch(`http://127.0.0.1:${slowPort}/api/state?fresh`, { headers: { authorization: good } });
+  assert.strictEqual((await (await fetch(`http://127.0.0.1:${slowPort}/api/state`, { headers: { authorization: good } })).json()).limits, null);
+  const stopped = await fetch(`http://127.0.0.1:${slowPort}/api/command`, { method: 'POST',
+    headers: { authorization: good }, body: JSON.stringify({ args: ['stop'] }), signal: AbortSignal.timeout(1000) });
+  assert.strictEqual((await stopped.json()).text, 'stopped');
+  finishBoard([]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.strictEqual(boardReads, 2);
+  finishBoard([]);
+  finishLimits([]);
+  slow.closeAllConnections();
+  slow.close();
+
+  let attempts = 0;
+  const retry = ui.server({ secret, dir, board: () => { throw new Error('board offline'); }, run: async () => ({ text: '' }), rows: () => [], liveCount: () => 0,
+    limits: () => { if (++attempts === 1) throw new Error('offline'); return [{ name: 'Claude', window: 'weekly', used: 85, resetsAt: 2000000000000 }]; } });
+  const retryPort = await listen(retry, '127.0.0.1');
+  const getRetry = async suffix => (await fetch(`http://127.0.0.1:${retryPort}/api/state${suffix}`, { headers: { authorization: good } })).json();
+  assert.match((await getRetry('')).limits[0].error, /offline/);
+  await getRetry('');
+  assert.match(JSON.stringify((await getRetry('')).board), /board offline/);
+  assert.strictEqual(attempts, 1); // a failed reading is kept for a while too
+  assert.match((await getRetry('?fresh')).limitGate, /only gemini-best and urgent issues start/);
+  assert.strictEqual(attempts, 2);
+  retry.closeAllConnections();
+  retry.close();
+
+  // A reset that has passed holds nothing back, a reading that is not a list is an error, and workers are counted once in 10 seconds.
+  let counts = 0, reading = [{ name: 'Claude', window: '5-hour', used: 95, resetsAt: Date.now() - 1000 }];
+  const past = ui.server({ secret, dir, board: () => [], run: async () => ({ text: '' }), rows: () => [], liveCount: () => { counts++; return 0; }, limits: () => reading });
+  const pastPort = await listen(past, '127.0.0.1');
+  const getPast = async suffix => (await fetch(`http://127.0.0.1:${pastPort}/api/state${suffix}`, { headers: { authorization: good } })).json();
+  assert.strictEqual((await getPast('')).limitGate, null);
+  reading = null;
+  await getPast('?fresh');
+  const broken = await getPast('');
+  assert.ok(broken.limits[0].error && !broken.reading);
+  assert.strictEqual(counts, 1);
+  past.closeAllConnections();
+  past.close();
+
+  const unknown = ui.server({ secret, dir, board: () => [], run: async () => ({ text: '' }), rows: () => [], liveCount: () => { throw new Error('offline'); },
+    limits: () => [{ name: 'Claude', window: '5-hour', used: 73, resetsAt: 2000000000000 }] });
+  const unknownPort = await listen(unknown, '127.0.0.1');
+  const unknownState = await (await fetch(`http://127.0.0.1:${unknownPort}/api/state`, { headers: { authorization: good } })).json();
+  assert.match(unknownState.limitGate, /unknown.*running workers/i);
+  unknown.closeAllConnections();
+  unknown.close();
+
   // Without fake rows they are read in a thread; with no workers that asks GitHub nothing.
-  const real = ui.server({ secret, dir, run: async () => ({ ok: true, text: '' }) });
+  const real = ui.server({ secret, dir, board: () => [], run: async () => ({ ok: true, text: '' }), limits });
   const at2 = await listen(real, '127.0.0.1');
   const answer = await (await fetch(`http://127.0.0.1:${at2}/api/state`, { headers: { authorization: good } })).json();
   assert.deepStrictEqual(answer.workers, []);
@@ -169,6 +253,33 @@ async function main() {
   const rows = ui.workerRows({ workers: { 'party-games#1': { name: 'q-party-games-1' }, 'party-games#2': { name: 'gone', finished: true } } },
     { live: () => new Map([['q-party-games-1', 'working']]), login: () => { throw new Error('no login'); }, branch: () => '1-x' });
   assert.deepStrictEqual(rows.map(r => [r.key, r.stage, r.error]), [['party-games#1', 'developing', 'no login']]);
+
+  // LaunchAgent plists generated by install.sh (run in a temp HOME; never calls launchctl). plutil is macOS only.
+  if (process.platform === 'darwin') {
+    const installer = fs.readFileSync(path.join(__dirname, '..', '..', 'install.sh'), 'utf8');
+    const start = installer.indexOf("# The queue's timer");
+    const end = installer.indexOf("# Codex's permission profiles");
+    assert.ok(start > 0 && end > start, 'launchd block in install.sh');
+    const fakeRepo = path.join(home, 'agent&setup');
+    const ranInstall = spawnSync('/bin/bash', ['-c', `set -eu\nrepo="$1"\n${installer.slice(start, end)}`, 'bash', fakeRepo],
+      { env: { ...process.env, HOME: home }, encoding: 'utf8' });
+    assert.strictEqual(ranInstall.status, 0, ranInstall.stderr);
+    const timerPlist = path.join(home, 'Library', 'LaunchAgents', 'com.agent-setup.queue.plist');
+    const uiPlist = path.join(home, 'Library', 'LaunchAgents', 'com.agent-setup.queue-ui.plist');
+    assert.ok(ranInstall.stdout.includes(`launchctl bootstrap gui/`));
+    assert.ok(ranInstall.stdout.includes(uiPlist));
+    execFileSync('/usr/bin/plutil', ['-lint', timerPlist, uiPlist]);
+    const readPlist = p => JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', p], { encoding: 'utf8' }));
+    const timer = readPlist(timerPlist), uiAgent = readPlist(uiPlist);
+    assert.strictEqual(uiAgent.Label, 'com.agent-setup.queue-ui');
+    assert.deepStrictEqual(uiAgent.ProgramArguments, [timer.ProgramArguments[0], path.join(fakeRepo, 'claude', 'queue', 'ui.js'), '--lan']);
+    assert.deepStrictEqual(uiAgent.EnvironmentVariables, timer.EnvironmentVariables);
+    assert.strictEqual(uiAgent.RunAtLoad, true);
+    assert.strictEqual(uiAgent.KeepAlive, true);
+    assert.ok(Number.isInteger(uiAgent.ThrottleInterval) && uiAgent.ThrottleInterval >= 10);
+    assert.strictEqual(uiAgent.StandardOutPath, '/dev/null');
+    assert.strictEqual(uiAgent.StandardErrorPath, path.join(path.dirname(timer.StandardErrorPath), 'ui.err'));
+  }
 
   fs.rmSync(home, { recursive: true, force: true });
   console.log('ok');
