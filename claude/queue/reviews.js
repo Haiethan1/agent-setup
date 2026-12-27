@@ -2,7 +2,7 @@
 // is never read as a verdict: a worker posts as you.
 const { execFileSync, spawn } = require('child_process');
 const crypto = require('crypto'), fs = require('fs'), os = require('os'), path = require('path');
-const { buildPrompt, runReviewer, requestsChanges, verdictEvent, asksOwner, strippedLines, VERDICT_RULE } = require('../skills/review-pr/review');
+const { buildPrompt, runReviewer, requestsChanges, verdictEvent, asksOwner, strippedLines, identifies, VERDICT_RULE } = require('../skills/review-pr/review');
 const { quota } = require('../skills/codex/scripts/codex-run');
 
 // By full path, never PATH: a session's PATH can hold folders the worker sandbox did not know of.
@@ -229,6 +229,33 @@ function readRecord(file) {
   catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
 }
 
+// The owner reads the reviews on the PR, so each recorded one is posted there once (another PR can have the same commit). Only for people: a comment is
+// never read as a verdict.
+function postReviews({ run, repo, number, head, file }) {
+  const record = readRecord(file), failed = [];
+  for (const who of ['Claude', ...SECOND]) {
+    const r = record[who];
+    if (!r || [].concat(r.posted || []).includes(number)) continue;
+    const text = ownText(who, r.text).replaceAll(os.homedir(), '~').replace(/(?<![\w.])(\/Users|\/home|[A-Za-z]:\\+Users)[\\/]+[^\\/\s`'"):]+/g, '~')
+      .replace(/^[^\w\n]*🤖 Written by .*$/gim, '').replace(/^(\s*)\//gm, '$1\u200b/') // the footer is ours to write, and no line may run a bot command
+      .replace(/<!--/g, '&lt;!--').replace(/@(?=\w)/g, '@\u200b').trim();
+    const cut = text.length > 60000 ? `${text.slice(0, 45000)}\n\n(The middle is cut.)\n\n…${text.slice(-15000)}` : text; // GitHub's limit is 65536
+    if (identifies(cut)) { failed.push(`the ${who} review holds an email address, user name, host name or home path: read it in ${file}`); continue; }
+    try {
+      run('api', `repos/${repo}/issues/${number}/comments`, '-f',
+        `body=## Automated review (${who})\n\nCommit ${head}, reviewed by the queue before merging.\n\n${cut}\n\n🤖 Written by ${who}, automated review, not read by a human`);
+    } catch (e) { failed.push(`${who}: ${String(e.stderr || e.message).trim().split('\n')[0]}`); continue; }
+    r.posted = [].concat(r.posted || [], number);
+    save(file, record);
+  }
+  if (failed.length) throw new Error(failed.join('; '));
+}
+
+function save(file, record) {
+  fs.writeFileSync(`${file}.new`, JSON.stringify(record, null, 2), { mode: 0o600 });
+  fs.renameSync(`${file}.new`, file);
+}
+
 // The newest recorded second review of any commit of this PR.
 function lastSecond(dir, repo, number) {
   const name = path.basename(recordFile(dir, repo, ''), '.json');
@@ -264,8 +291,7 @@ async function reviewHead({ run, repo, pr, head, develop, listed, issues, owner,
       if (typeof reply !== 'string' || !reply.trim()) throw new Error('no reply');
     } catch (e) { failed[who] = e.message.split('\n')[0]; return false; }
     record[who] = { pr: pr.number, ok: approves(reply), text: reply, at: new Date().toISOString() };
-    fs.writeFileSync(`${file}.new`, JSON.stringify(record, null, 2), { mode: 0o600 });
-    fs.renameSync(`${file}.new`, file);
+    save(file, record);
     return true;
   };
   // Let both sides finish before surfacing a recording error and releasing the merge lock.
@@ -276,5 +302,5 @@ async function reviewHead({ run, repo, pr, head, develop, listed, issues, owner,
   return { failed };
 }
 
-module.exports = { ownText, reviewHead, readRecord, recordFile, lastSecond, runGemini, runCodex, asksOwner, agySync, bin,
+module.exports = { ownText, reviewHead, postReviews, readRecord, recordFile, lastSecond, runGemini, runCodex, asksOwner, agySync, bin,
   REVIEWERS, SECOND, codexQuota, secondReviewers, availableReviewers };
