@@ -235,7 +235,7 @@ function identifies(text) {
   const shown = text.replace(/\p{Cf}|\\/gu, '');
   const seen = shown + '\n' + shown.replace(/<[^>]*>/g, '');
   // "&#64;" and "%40" are ways to write "@" that this cannot read.
-  return /[\p{L}\p{N}_.+-]+@[\p{L}\p{N}_-]+\.\p{L}{2,}|&#x?\d|&commat;|%40/iu.test(seen) || own.some(s => s && word(s).test(seen));
+  return /[\p{L}\p{M}\p{N}_.+-]@(?:[\p{L}\p{M}\p{N}_-]+\.)+\p{L}{2,}|&#x?\d|&commat;|%40/iu.test(seen) || own.some(s => s && word(s).test(seen));
 }
 
 // Posts exactly the approved text, and only while the PR is still at the reviewed commit.
