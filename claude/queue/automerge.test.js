@@ -136,6 +136,17 @@ async function main() {
     assert.strictEqual(events.filter(e => e === 'check').length, 1);
     release(); await first;
   } finally { release(); q.lock = originalLock; }
+
+  // Check output stays in the merge result; notifications contain only a short first line.
+  issues[1].prs[0].headRefOid = 'failure';
+  const reason = `check failed: ${'x'.repeat(400)}\n${'check output '.repeat(300)}`;
+  result = () => ({ result: 'refused', reason });
+  let lines;
+  await automerge({ dir, login, log: () => {}, send: async texts => { sent.push(...texts); return []; },
+    merge: async () => result() }).then(out => { lines = out; });
+  assert.strictEqual(lines[0], `party-games#101: refused: ${reason}`);
+  assert.strictEqual(sent.at(-1), `queue: ${lines[0].split('\n')[0].slice(0, 300)}`);
+  assert.ok(!sent.at(-1).includes('check output'));
   fs.rmSync(dir, { recursive: true, force: true });
   console.log('automerge: ok');
 }

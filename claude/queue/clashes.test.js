@@ -66,7 +66,7 @@ async function main() {
   code = 1; text = 'not included: #9\nconflict: #123 with #45 in file\nthe check passes with #12 merged';
   included = [{ number: 12, head: 'h12' }, { number: 123, head: 'h123' }, { number: 45, head: 'h45' }, { number: 9, head: 'h9' }];
   develop = 'dev6'; await checkAll(deps);
-  const prs = included.map(p => ({ number: p.number, title: 'test', body: '', user: { login: q.OWNER }, labels: [], head: { ref: `b${p.number}`, sha: p.head, repo: { full_name: `${q.OWNER}/${repo}` } }, base: { ref: 'develop' } }));
+  const prs = included.map(p => ({ number: p.number, title: 'test', body: '', mergeable: true, user: { login: q.OWNER }, labels: [], head: { ref: `b${p.number}`, sha: p.head, repo: { full_name: `${q.OWNER}/${repo}` } }, base: { ref: 'develop' } }));
   const login = () => (...args) => {
     const url = args[1];
     if (url === 'user') return JSON.stringify({ login: q.OWNER });
