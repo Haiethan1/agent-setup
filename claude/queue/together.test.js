@@ -154,6 +154,11 @@ async function main() {
   out = await run([pr(1, 'one')], { base: heads.broken });
   assert.match(out.text, /develop itself fails/);
 
+  // A check that fails only once blames nobody.
+  const once = path.join(tmp, 'once');
+  out = await run([pr(1, 'one')], { script: `const fs = require('fs'); if (!fs.existsSync(${JSON.stringify(once)})) { fs.writeFileSync(${JSON.stringify(once)}, ''); process.exit(1); }` });
+  assert(fs.existsSync(once)); assert.strictEqual(out.code, 0, out.text);
+
   // What is not yours to run is left out.
   out = await run([pr(1, 'broken', 'develop', { draft: true }), pr(2, 'broken', 'develop', { user: { login: 'x' } }),
     pr(3, 'broken', 'elsewhere'), pr(4, 'broken', 'develop', { head: { ref: 'broken', sha: heads.broken, repo: { full_name: 'x/ValorantApp' } } }),

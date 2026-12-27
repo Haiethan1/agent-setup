@@ -2,7 +2,7 @@ const fs = require('fs'), path = require('path');
 const q = require('./queue');
 const together = require('./together');
 
-const keyOf = (develop, included) => [develop, ...included.map(p => `${p.number}:${p.head}`)].join(' ');
+const keyOf = (develop, included) => [develop, ...included.map(p => `${p.number}:${p.head}${p.on ? ` ${p.number}>${p.on}` : ''}`)].join(' '); // a stacked PR's base too
 const problem = line => /^(develop itself fails|conflict: #\d+ with |#\d+ (left out|fails on its own|passes alone but fails merged after)\b)/.test(line);
 // Only the lines that name a problem: the rest changes with every develop commit.
 const problems = text => String(text || '').split(/\r?\n/).filter(problem);
@@ -25,7 +25,7 @@ async function checkAll(deps = {}) {
     const pending = saved[repo]?.outbox || [];
     if (!pending.length) return;
     try {
-      const remaining = d.send ? (await d.send(pending, d.dir)) || [] : (pending.forEach(d.tell), []);
+      const remaining = d.send ? (await d.send(pending, d.dir, d.log)) || [] : (pending.forEach(d.tell), []);
       saved[repo].outbox = remaining;
       save();
     } catch { /* retry on the next run */ }

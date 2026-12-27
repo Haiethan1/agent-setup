@@ -135,6 +135,14 @@ async function main() {
   code = 0; develop = 'stable';
   time += 3600000; fail = true; await checkAll({ ...deps, log: entry => logs2.push(entry) });
   assert.strictEqual(logs2.filter(entry => entry.reason.includes('broken')).length, 2); fail = false;
+  // A changed base is a new set, and the sender gets the log for what Discord refuses.
+  code = 1; develop = 'base'; text = '#123 left out: it is stacked on #12'; included[1].on = 12;
+  let senderLog; const log = () => {};
+  await checkAll({ ...deps, log, send: async (messages, d, l) => { senderLog = l; return []; } });
+  assert.strictEqual(senderLog, log);
+  const based = calls.length; await checkAll(deps); assert.strictEqual(calls.length, based);
+  out = await waiting({ dir, login }); assert.match(block(out, 123), /#123 left out/);
+  delete included[1].on; await checkAll(deps); assert.strictEqual(calls.length, based + 1);
   // A stalled delivery keeps only the newest fifty messages.
   code = 1; develop = 'outbox'; text = Array.from({ length: 60 }, (_, i) => `conflict: #${i + 200} with #12 in file`).join('\n');
   await checkAll({ ...deps, send: async () => { throw Error('offline'); } });

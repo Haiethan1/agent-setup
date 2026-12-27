@@ -144,7 +144,8 @@ async function together(name, deps = {}) {
       lines.push('no open queue PRs: nothing to check');
     } else {
       const { merged, conflicts } = mergeable(target, included);
-      const failed = merged.length ? check(target, merged) : '';
+      // Once more before blaming a PR: a network error or a flaky test would stay on record until the next push.
+      const failed = merged.length && check(target, merged) && check(target, merged);
       lines.push(...conflicts);
       if (failed) lines.push(blame(target, merged, failed));
       else if (merged.length) lines.push(`the check passes with ${names(merged)} merged`);
