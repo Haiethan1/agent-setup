@@ -443,6 +443,25 @@ async function main() {
     assert.ok(lines.some(l => l.includes('ignored files: local.db')), lines.join('\n'));
   });
 
+  // 15. Screenshots the browser tests leave behind don't keep the folder.
+  await withDir(async dir => {
+    const repos = path.join(dir, 'repos');
+    const setup = setupRepo(repos);
+    const { wt, headOid, branch, pr } = makeMergedWorktree({ repos, ...setup }, 30, { mergeIntoDevelop: true });
+    fs.appendFileSync(path.join(setup.checkout, '.git', 'info', 'exclude'), 'apps/web/e2e/screenshots\n');
+    fs.mkdirSync(path.join(wt, 'apps/web/e2e/screenshots'), { recursive: true });
+    fs.writeFileSync(path.join(wt, 'apps/web/e2e/screenshots/hub.png'), 'x');
+
+    const key = `${REPO}#30`;
+    const state = { taken: [], workers: { [key]: { name: 'q-party-games-30', started: T1, finished: true } } };
+    const gh = fakeGh({
+      [key]: makeIssueData({ labels: ['agent:developing'], prs: [{ number: pr, state: 'MERGED', headRefName: branch, headRefOid: headOid }] }),
+    });
+    const lines = w.tidy(gh.run, state, new Set(), { repos, env: () => process.env, log: () => {} }, () => {}, () => {});
+    assert.strictEqual(fs.existsSync(wt), false, lines.join('\n'));
+    assert.strictEqual(state.workers[key].cleaned, true);
+  });
+
   console.log('ok');
 }
 
