@@ -378,7 +378,7 @@ function weekGate(week, settings) {
 }
 
 function weekPriorityGate(week, settings) {
-  return week.used >= WEEKLY_GEMINI_BEST && raisedStop(week, settings) === WEEKLY_STOP
+  return week.used >= WEEKLY_GEMINI_BEST && raisedStop(week, settings) <= WEEKLY_STOP
     ? `Claude weekly usage is ${week.used}%, so only gemini-best and urgent issues start` : null;
 }
 
@@ -1086,7 +1086,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     // A continued issue keeps its writer: one writer per PR.
     const useCodex = before && !startOver && !before.aside ? Boolean(before.codex) : Boolean(codexReady && CODEX.write && CODEX.repos.includes(repo) && !geminiBest);
     // High priority runs regardless, and so does everything while the owner is using up the week.
-    if (low.length && !only && !high && raised === WEEKLY_STOP && (geminiBest || (!useCodex && soon))) {
+    if (low.length && !only && !high && raised <= WEEKLY_STOP && (geminiBest || (!useCodex && soon))) {
       lines.push(`${key} waits: Gemini has ${Math.min(...low.map(x => x.left))}% left, and ${geminiBest ? 'it is labelled gemini-best' : 'is back within an hour'}`);
       continue;
     }
@@ -1120,10 +1120,10 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     lines.push(`started ${key} in ${name}`);
   }
   if (auto && slots.length < max && five.used + PER_WORKER * slots.length < settings.five_hour_stop
-      && (week.used < WEEKLY_GEMINI_BEST || raised !== WEEKLY_STOP) && !tick?.reason) {
+      && (week.used < WEEKLY_GEMINI_BEST || raised > WEEKLY_STOP) && !tick?.reason) {
     for (const { name } of repos) {
       const busy = slots.filter(n => ofRepo(name).test(n)).length;
-      if (broken.has(name) || next.some(i => i.repo === name && !spent(i.key)) || state.idleRepos?.[name]
+      if (state.pausedRepos.includes(name) || broken.has(name) || next.some(i => i.repo === name && !spent(i.key)) || state.idleRepos?.[name]
           || busy >= (q.REPOS[name].cap ?? max)) continue;
       let count = '';
       try {

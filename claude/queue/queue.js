@@ -438,7 +438,8 @@ function readJson(file, defaults) {
 // Keys are like "party-games#143". held: why. handoff: the approval time the issue was taken with. fixed: PRs that had their fix round.
 const readState = dir => {
   const state = readJson(path.join(dir, 'state.json'), { fixed: [], held: {}, taken: [], handoff: {}, lastRepo: '', workers: {}, paused: false, pausedRepos: [], streak: [], outbox: [] });
-  if (state.pausedRepos.some(name => typeof name !== 'string' || !Object.hasOwn(REPOS, name))) refuse('state.json is damaged: pausedRepos');
+  if (state.pausedRepos.some(name => typeof name !== 'string')) refuse('state.json is damaged: pausedRepos');
+  state.pausedRepos = state.pausedRepos.filter(name => Object.hasOwn(REPOS, name));
   return state;
 };
 const readSettings = dir => {
@@ -740,8 +741,8 @@ if (require.main === module) {
       process.exitCode = ok ? 0 : 1;
     });
   } else if (command !== 'merge' || !spec || extra.length) {
-    console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue together <repo>', 'queue waiting', 'queue start|stop|handoff [<repo>#<number>]', 'queue tick (the background job: what "queue start" does, plus watching the workers)', 'queue pause|resume', 'queue logs [<repo>[#<n>]]', 'queue stats [days]', 'queue undo <repo>#<pr>', 'queue add <path>', 'queue retry <repo>#<n> [--fresh]',
-      'queue take <repo>#<number>', 'queue automerge (queue merge for finished workers; the timer runs it)', 'queue set max_workers 1|2|3', 'queue set <repo> automerge on|off', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
+    console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue together <repo>', 'queue waiting', 'queue start|stop|handoff [<repo>#<number>]', 'queue tick (the background job: what "queue start" does, plus watching the workers)', 'queue pause|resume [<repo>]', 'queue logs [<repo>[#<n>]]', 'queue stats [days]', 'queue undo <repo>#<pr>', 'queue add <path>', 'queue retry <repo>#<n> [--fresh]',
+      'queue take <repo>#<number>', 'queue automerge (queue merge for finished workers; the timer runs it)', 'queue set max_workers 1|2|3', 'queue set focus <repo>|none', 'queue set five_hour_stop 1..80', 'queue set weekly_stop 1..90', 'queue set <repo> automerge on|off', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
     process.exit(1);
   } else {
     merge(spec).then(({ result, reason }) => {

@@ -544,6 +544,38 @@ switch (args[0]) {
 
 async function main() {
   await withDir(async dir => {
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ pausedRepos: ['retired-repo', 'party-games'] }));
+    assert.deepStrictEqual(q.readState(dir).pausedRepos, ['party-games']);
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ pausedRepos: [42] }));
+    assert.throws(() => q.readState(dir), /pausedRepos/);
+  });
+  const help = spawnSync(process.execPath, [path.join(__dirname, 'queue.js')], { encoding: 'utf8' }).stderr;
+  for (const pattern of [/pause\|resume \[<repo>\]/, /set focus/, /set five_hour_stop 1\.\.80/, /set weekly_stop 1\.\.90/]) assert.match(help, pattern);
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ weekly_limit: 85 }));
+    const m = makeDeps(world, dir, { usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used: 82, resets_at: 1 }, fresh: true }) });
+    assert.ok((await w.start(undefined, m.deps)).ok);
+    assert.strictEqual(m.launched.length, 0);
+  });
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11, { labels: ['agent:ready', 'gemini-best'] }), { listInRelease: 10 }));
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ weekly_limit: 85 }));
+    const m = makeDeps(world, dir, { gemini: () => [{ left: 20, resets: Date.now() + 7200000 }] });
+    assert.ok((await w.start(undefined, m.deps)).ok);
+    assert.strictEqual(m.launched.length, 0);
+  });
+  for (const [state, used, lowered, suppressed] of [
+    [{ on: true }, 82, true, null], [{ on: true, pausedRepos: ['party-games'] }, 0, false, 'party-games'],
+  ]) await withDir(async dir => {
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+    if (lowered) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ weekly_limit: 85 }));
+    const m = makeDeps(makeWorld(), dir, { auto: true, usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used, resets_at: 1 }, fresh: true }) });
+    assert.ok((await w.start(undefined, m.deps)).ok);
+    assert.ok(!m.pings.some(p => p.includes('free worker slots') && (!suppressed || p.startsWith(`${suppressed}:`))), m.pings.join('\n'));
+    if (suppressed) assert.ok(m.pings.some(p => p.startsWith('ValorantApp: free worker slots')));
+  });
+  await withDir(async dir => {
     const world = makeWorld(x => {
       addIssue(x, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
       addIssue(x, 'ValorantApp', makeIssue(102), { listInRelease: 100 });
