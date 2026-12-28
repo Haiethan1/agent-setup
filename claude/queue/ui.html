@@ -2,42 +2,52 @@
 <html lang="en">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Queue</title>
 <style nonce="NONCE">
-  :root { color-scheme:light dark;--bg:#faf9f5;--side:#f0eee6;--card:#fffefa;--text:#3d3929;--muted:#70695e;--line:#ddd9ce;--accent:#a84225;--soft:#f8e9e1;--blue:#386f9f;--gold:#947019;--green:#397449 }
+  :root { color-scheme:light dark;--bg:#faf9f5;--side:#f0eee6;--card:#fffefa;--text:#3d3929;--muted:#70695e;--line:#ddd9ce;--accent:#a84225;--soft:#f8e9e1;--blue:#386f9f;--gold:#8f6b18;--green:#397449;--field:#827b6e }
   @media(prefers-color-scheme:dark) {
-    :root { --bg:#262624;--side:#30302e;--card:#30302e;--text:#faf9f5;--muted:#c4bdb1;--line:#55534d;--accent:#f0a184;--soft:#43322b;--blue:#8fbdea;--gold:#e6b85c;--green:#95cd9b }
+    :root { --bg:#262624;--side:#30302e;--card:#30302e;--text:#faf9f5;--muted:#c4bdb1;--line:#55534d;--accent:#f0a184;--soft:#43322b;--blue:#8fbdea;--gold:#e6b85c;--green:#95cd9b;--field:#99958b }
   }
   * { box-sizing:border-box }
   body { margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums }
   h1,h2,h3,p { margin:0 }
   h1 { font:2rem/1.15 Georgia,serif }
   h2,h3 { font-size:1rem }
-  button,input,select { font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);min-height:44px;padding:8px 14px;border-radius:22px }
-  button { cursor:pointer;font-weight:650;white-space:nowrap }
+  button,input,select { font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);min-height:44px;padding:8px 16px;border-radius:22px }
+  input,select { border-color:var(--field) }
+  button { cursor:pointer;font-weight:600;white-space:nowrap }
   button:hover { border-color:var(--accent) }
   a { color:inherit }
   button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible { outline:3px solid var(--accent);outline-offset:2px }
   .primary { background:#a84225;color:white;border-color:#a84225 }
   .shell { display:grid;grid-template-columns:220px minmax(0,1fr);min-height:100vh }
-  aside { background:var(--side);padding:24px 16px;display:flex;flex-direction:column;gap:20px }
+  aside { background:var(--side);padding:24px 16px;display:flex;flex-direction:column;gap:24px }
   aside h2 { font:1.5rem Georgia,serif }
   aside h3 { margin-bottom:8px }
   nav,.filters { display:flex;flex-direction:column;gap:4px }
   nav button,.filters button { text-align:left;background:transparent;border-color:transparent }
-  button.selected { background:var(--card);border-color:var(--line) }
+  button.selected { background:var(--card);border-color:var(--line);font-weight:700 }
   main { padding:32px;min-width:0 }
+  .shell.signed-out { grid-template-columns:minmax(0,1fr) }
+  .skip { position:absolute;top:-100px;left:16px;z-index:10;background:var(--card);padding:8px }
+  .skip:focus { top:8px }
+  .error { color:var(--accent);font-weight:600;margin-bottom:8px }
+  .error:empty { margin:0 }
+  .sr-only { position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0 }
+  .token-path { white-space:nowrap;font-size:0.875rem }
+  body.has-result { padding-bottom:calc(30vh + 120px) }
+  html.has-result { scroll-padding-bottom:calc(30vh + 120px) }
   .top { display:flex;justify-content:space-between;gap:16px;align-items:start }
   .actions { display:flex;flex-wrap:wrap;gap:8px }
   .muted,.meta { color:var(--muted) }
-  .meta { font-size:.85rem }
-  .banner { margin-top:16px;background:var(--soft);border:1px solid var(--accent);border-radius:12px;padding:14px }
+  .meta { font-size:0.875rem }
+  .banner { margin-top:16px;background:var(--soft);border:1px solid var(--accent);border-radius:12px;padding:12px }
   .banner button { margin-top:8px }
-  .lanes { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-top:28px }
+  .lanes { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-top:24px }
   .lane { min-width:0 }
   .lane-head { display:flex;justify-content:space-between;border-bottom:2px solid var(--blue);padding-bottom:8px;color:var(--blue) }
   .needs .lane-head { color:var(--accent);border-color:var(--accent) }
   .review .lane-head { color:var(--gold);border-color:var(--gold) }
   .ready .lane-head { color:var(--green);border-color:var(--green) }
-  .card { background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-top:10px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0 }
+  .card { background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:8px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0 }
   .card strong,.reason,.banner,.panel li { overflow-wrap:anywhere }
   .card-top,.card-bottom { white-space:nowrap }
   .card-top { flex-wrap:wrap }
@@ -51,38 +61,39 @@
   .needs .reason { color:var(--accent) }
   .review .reason { color:var(--gold) }
   .ready .reason { color:var(--green) }
-  .card a.action { display:inline-flex;align-items:center;justify-content:center;text-align:center;min-height:44px;border-radius:22px;padding:0 14px;background:#a84225;color:white;text-decoration:none }
-  .lower { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:24px }
-  .lower details,.note,.panel { background:var(--side);border-radius:12px;padding:14px }
-  .note { margin-top:10px;border:1px dashed var(--accent) }
-  summary { cursor:pointer;min-height:44px;font-weight:650;display:flex;align-items:center;white-space:nowrap }
+  .card-top a,.card-bottom a,#workers a { display:inline-block;min-height:24px;padding:4px 0;margin:-4px 0 }
+  .card a.action { font-weight:600; display:inline-flex;align-items:center;justify-content:center;text-align:center;min-height:44px;border-radius:22px;padding:0 12px;background:#a84225;color:white;text-decoration:none }
+  .lower { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-top:24px }
+  .lower details,.note,.panel { background:var(--side);border-radius:12px;padding:12px }
+  .note { margin-top:8px;border:1px dashed var(--accent) }
+  summary { cursor:pointer;min-height:44px;font-weight:600;display:flex;align-items:center;white-space:nowrap }
   summary::before { content:"▸";margin-right:8px }
   details[open]>summary::before { content:"▾" }
-  .lower details,.note { padding:0 14px }
-  .lower details[open],.note[open] { padding-bottom:14px }
-  .lane-empty { color:var(--muted);margin:14px 0;font-size:.9rem }
+  .lower details,.note { padding:0 12px }
+  .lower details[open],.note[open] { padding-bottom:12px }
+  .lane-empty { color:var(--muted);margin:12px 0;font-size:0.875rem }
   progress { width:100%;height:6px;accent-color:var(--muted) }
   .usage-row { margin:8px 0;min-width:0 }
-  .usage-button { display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;padding:6px 0;text-align:left;background:transparent;border:0;border-radius:4px;font-size:.88rem;font-weight:500 }
+  .usage-button { display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;padding:8px 0;text-align:left;background:transparent;border:0;border-radius:4px;font-size:0.875rem;font-weight:400 }
   .usage-button span:first-child { min-width:0;overflow-wrap:anywhere;white-space:normal }
-  .usage-value { white-space:nowrap;font-weight:650 }
+  .usage-value { white-space:nowrap;font-weight:600 }
   .usage-row progress { display:block;margin-top:-4px }
-  .usage-reset { display:none;color:var(--muted);font-size:.8rem;white-space:nowrap }
+  .usage-reset { display:none;color:var(--muted);font-size:0.875rem;white-space:nowrap }
   .usage-row:not(.dismissed):hover .usage-reset,.usage-row:not(.dismissed):focus-within .usage-reset,.usage-row.open .usage-reset { display:block }
   @media (hover:hover) {
     .usage-row { position:relative }
-    .usage-reset { position:absolute;top:100%;left:0;z-index:2;width:max-content;max-width:calc(100vw - 32px);white-space:normal;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:4px 8px }
+    .usage-reset { position:absolute;top:100%;left:0;z-index:2;width:max-content;max-width:calc(100vw - 32px);white-space:normal;background:var(--card);border:1px solid var(--line);border-radius:4px;padding:4px 8px }
   }
-  .usage-note { color:var(--muted);font-size:.8rem;overflow-wrap:anywhere }
-  .settings-panel { max-width:850px;display:grid;grid-template-columns:minmax(0,1fr);gap:18px }
+  .usage-note { color:var(--muted);font-size:0.875rem;overflow-wrap:anywhere }
+  .settings-panel { max-width:850px;display:grid;grid-template-columns:minmax(0,1fr);gap:16px }
   .setting { display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid var(--line);padding:12px 0 }
   .setting-controls { display:flex;flex-wrap:wrap;gap:8px }
-  pre { white-space:pre-wrap;overflow-wrap:anywhere;font: .85rem/1.5 ui-monospace,SFMono-Regular,Consolas,monospace }
-  .panel h2:not(:first-child) { margin-top:20px }
-  .panel ul { padding-left:20px }
-  .panel li { margin:6px 0 }
+  pre { white-space:pre-wrap;overflow-wrap:anywhere;font: 0.875rem/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace }
+  .panel h2:not(:first-child) { margin-top:24px }
+  .panel ul { padding-left:24px }
+  .panel li { margin:8px 0 }
   .nowrap { white-space:nowrap }
-  .panel label,.login label { display:block;margin:10px 0 6px }
+  .panel label,.login label { display:block;margin:8px 0 4px }
   .setting label { margin:0 }
   .setting-controls { align-items:center;min-width:0 }
   input,select { max-width:100%;min-width:0 }
@@ -93,17 +104,21 @@
   .mobile-filters { display:none }
   [hidden] { display:none!important }
   @media(min-width:901px) and (max-width:1250px) { .lanes,.lower { grid-template-columns:repeat(2,minmax(0,1fr)) } }
+  @media(min-width:901px) and (max-width:1100px) { .top .actions { display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) } }
   @media(max-width:900px) {
     .shell { display:block }
   aside { padding:12px 16px }
   aside h2 { display:none }
   nav { flex-direction:row }
   aside .repo-filters,aside .usage { display:none }
-  main { padding:20px 16px }
+  main { padding:24px 16px }
   .mobile-filters { display:flex;flex-wrap:wrap;gap:8px;margin-top:16px }
   .mobile-filters button { flex:none }
+  .mobile-filters button.selected { border-color:var(--accent) }
   .lanes { display:flex;flex-direction:column }
-  .needs { order:-1 }
+  input,select { font-size:16px }
+  .result.active { flex-direction:column }
+  .result.active button { align-self:flex-end }
   .lower { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .top { flex-direction:column }
   .actions { width:100% }
@@ -116,11 +131,12 @@
     #issue { flex:0 0 100%;width:100% }
   }
 </style>
-<div class="shell">
-  <aside>
+<a class="skip" href="#content">Skip to content</a>
+<div class="shell" id="shell">
+  <aside id="sidebar">
     <h2>Queue</h2>
     <nav aria-label="Navigation">
-      <button id="nav-board" class="selected">Board</button>
+      <button id="nav-board" class="selected" aria-current="page">Board</button>
       <button id="nav-settings">Settings</button>
     </nav>
     <div class="repo-filters">
@@ -132,12 +148,15 @@
       <div id="limits"></div>
     </div>
   </aside>
-  <main>
-    <p id="message" role="status" class="muted"></p>
+  <main id="content" tabindex="-1">
+    <p id="message" class="muted"></p>
+    <p id="announcement" role="status" class="sr-only"></p>
     <form id="login" class="login" hidden>
-      <label for="token">Token (on the Mac, in ~/.claude/queue/ui-token)</label>
+      <h1>Sign in</h1>
+      <label for="token">Token (on the Mac, in <code class="token-path">~/.claude/queue/ui-token</code>)</label>
+      <p id="token-error" class="error" role="alert"></p>
       <div class="actions">
-        <input id="token" type="password" autocomplete="current-password" required>
+        <input id="token" type="password" autocomplete="current-password" aria-describedby="token-error" required>
         <button class="primary">Open</button>
       </div>
     </form>
@@ -145,7 +164,7 @@
       <div id="board-view">
         <header class="top">
           <div>
-            <h1 id="headline">Reading</h1>
+            <h1 id="headline">Reading the queue…</h1>
             <p id="running" class="muted"></p>
           </div>
           <div class="actions">
@@ -179,13 +198,14 @@
           <h2>One issue</h2>
           <label for="issue">Issue key (repo#number)</label>
           <div class="actions">
-            <input id="issue" autocapitalize="off" autocorrect="off">
+            <input id="issue" aria-describedby="issue-error" autocapitalize="off" autocorrect="off">
             <button data-issue="start">Start it</button>
             <button data-issue="stop">Stop it</button>
           </div>
+          <p id="issue-error" class="error" role="alert"></p>
         </section>
         <section class="panel">
-          <h2>Settings</h2>
+          <h2>Controls</h2>
           <pre id="settings"></pre>
           <div class="setting">
             <label for="max">Workers at once</label>
@@ -195,7 +215,7 @@
                 <option>2</option>
                 <option>3</option>
               </select>
-              <button id="set-max">Set</button>
+              <button id="set-max" aria-label="Set workers at once">Set</button>
             </div>
           </div>
           <div class="setting">
@@ -206,14 +226,14 @@
                 <option>auto</option>
                 <option>skip</option>
               </select>
-              <button id="set-mode">Set</button>
+              <button id="set-mode" aria-label="Set permissions">Set</button>
             </div>
           </div>
           <div class="setting">
             <label for="stop">Weekly stop % until reset</label>
             <div class="setting-controls">
               <input id="stop" type="number" min="90" max="100" value="90">
-              <button id="set-stop">Set</button>
+              <button id="set-stop" aria-label="Set weekly stop percentage">Set</button>
             </div>
           </div>
           <button id="forget">Forget the token on this device</button>
@@ -235,7 +255,10 @@ const KEY='queue-token';
 let token=localStorage.getItem(KEY), readingTimer, current, filter='All repos';
 function show(signedIn) {
   $('login').hidden=signedIn;
-  $('main').hidden=!signedIn
+  $('main').hidden=!signedIn;
+  $('sidebar').hidden=!signedIn;
+  $('shell').classList.toggle('signed-out',!signedIn);
+  if(!signedIn) { dismissResult(false); $('message').textContent=''; $('announcement').textContent='' }
 }
 function link(url,text) {
   if(typeof url!=='string'||!url.startsWith('https://github.com/'))return el('span',text);
@@ -251,13 +274,14 @@ function age(value) {
   return m<60?m+'m':m<1440?Math.floor(m/60)+'h':Math.floor(m/1440)+'d'
 }
 async function api(path,args) {
-  const res=await fetch(path, {
+  let res;
+  try { res=await fetch(path, {
     method:args?'POST':'GET',headers: {
       authorization:'Bearer '+token
     },body:args&&JSON.stringify( {
       args
     })
-  });
+  }); } catch(e) { e.unreachable=true; throw e }
   if(res.status===401) {
     token=null;
     localStorage.removeItem(KEY);
@@ -276,6 +300,7 @@ function usage(target,limits) {
   const focused=previous.findIndex(row=>row.children[0]===active);
   const open=previous.map(row=>row.className.includes('open'));
   const dismissed=previous.map(row=>row.className.includes('dismissed'));
+  if(limits&&limits.length===0) { target.replaceChildren(Object.assign(el('p','No limits to show'),{ className:'muted' })); return }
   target.replaceChildren(...(limits||[{ name:'Reading limits…' }]).map((r,index)=> {
     const div=el('div');
     div.className='usage-row'+(open[index]?' open':'')+(dismissed[index]?' dismissed':'');
@@ -330,6 +355,7 @@ function usage(target,limits) {
 }
 document.onkeydown=e=> {
   if(e.key!=='Escape')return;
+  if($('result').classList.contains('active'))dismissResult();
   for(const row of document.querySelectorAll('.usage-row:hover')) {
     row.classList.remove('open');
     row.classList.add('dismissed');
@@ -339,9 +365,11 @@ document.onkeydown=e=> {
 function card(i) {
   const c=el('article');
   c.className='card';
+  c.dataset.focusKey=i.key;
   const top=el('div');
   top.className='card-top meta';
-  top.append(link(i.issueUrl,i.key));
+  const issueLink=link(i.issueUrl,i.key); issueLink.dataset.focusControl='issue';
+  top.append(issueLink);
   if(i.agent)top.append(el('span',i.agent));
   const title=el('strong',i.title);
   const why=el('div',i.reason||( {
@@ -352,63 +380,78 @@ function card(i) {
   why.className='reason';
   const bottom=el('div');
   bottom.className='card-bottom meta';
-  if(i.pr)bottom.append(link(i.pr.url,'PR #'+i.pr.number));
+  if(i.pr) { const pr=link(i.pr.url,'PR #'+i.pr.number); pr.dataset.focusControl='pr'; bottom.append(pr) }
   if(age(i.since))bottom.append(Object.assign(el('span',age(i.since)),{ className:'card-age' }));
   c.append(top,title,why);
   if(bottom.children.length)c.append(bottom);
   if(i.action==='start') {
     const b=el('button','Start again');
+    b.dataset.focusControl='action';
     b.onclick=()=>run(['start',i.key]);
     c.append(b)
   }
   else if(i.action==='answer'&&i.issueUrl) {
     const a=link(i.issueUrl,'Answer on GitHub');
     if(a.tagName==='A')a.className='action';
+    a.dataset.focusControl='action';
     c.append(a)
   }
   else if(i.action==='pr'&&i.pr) {
     const a=link(i.pr.url,'Open PR');
     if(a.tagName==='A')a.className='action';
+    a.dataset.focusControl='action';
     c.append(a)
   }
   else if(i.column==='waiting on the owner'&&i.issueUrl) {
     const a=link(i.issueUrl,'Open issue');
     if(a.tagName==='A')a.className='action';
+    a.dataset.focusControl='action';
     c.append(a)
   }
   return c
 }
 function render(s) {
+  const active=document.activeElement;
+  const scope=active?.closest?.('[data-focus-scope]');
+  const keyed=active?.closest?.('[data-focus-key]');
+  const saved=scope&&keyed?{ scope:scope.dataset.focusScope,key:keyed.dataset.focusKey,control:active.dataset.focusControl }:null;
   current=s;
   // Keep folds open or closed across refreshes.
   const folds=new Map([...document.querySelectorAll('#board details,#lower details')].map(d=>[d.dataset.key,d.open]));
-  for(const target of [$('filters'),$('mobile-filters')])target.replaceChildren(...['All repos',...s.repos].map(name=> {
+  for(const target of [$('filters'),$('mobile-filters')]) { target.dataset.focusScope=target=== $('filters')?'filters':'mobile-filters'; target.replaceChildren(...['All repos',...s.repos].map(name=> {
     const b=el('button',name);
     b.className=name===filter?'selected':'';
+    b.dataset.focusKey=name; b.dataset.focusControl='filter';
+    b.setAttribute('aria-pressed',String(name===filter));
     b.onclick=()=> {
       filter=name;
       render(current)
     };
     return b
-  }));
+  })); }
   const repos=(s.board||[]).filter(r=>filter==='All repos'||r.name===filter), errors=(s.board||[]).filter(r=>r.error), items=repos.flatMap(r=>r.items||[]);
   $('errors').replaceChildren(...errors.map(r=> {
     const d=el('div');
     d.className='banner';
+    d.dataset.focusKey=r.name;
     d.append(el('strong',"Couldn't read "+r.name+' from GitHub'),el('p','Its cards are missing, not empty. '+(r.lastGood?'Last read '+Math.max(0,Math.floor((Date.now()-r.lastGood)/60000))+' minutes ago':'No successful read yet')+'. '+r.error));
     const b=el('button','Try again');
+    b.dataset.focusControl='retry';
     b.onclick=()=>load(true);
     d.append(b);
     return d
   }));
+  $('errors').dataset.focusScope='errors';
+  $('board').dataset.focusScope='cards'; $('lower').dataset.focusScope='cards';
   const needs=items.filter(i=>i.column==='waiting on the owner'&&!i.notStarted);
-  $('headline').textContent=!s.board?'Reading':needs.length?needs.length+(needs.length===1?' thing needs you':' things need you'):errors.length?'Some repos could not be read':'Nothing needs you';
+  $('headline').textContent=!s.board?'Reading the queue…':needs.length?needs.length+(needs.length===1?' thing needs you':' things need you'):errors.length?'Some repos could not be read':'Nothing needs you';
   $('running').textContent='Queue is '+(s.on?'on':'off')+(s.paused?', paused':'')+'.'+(s.workers.some(w=>w.error)?'':' '+s.workers.filter(w=>w.liveStatus).length+' workers running.');
   $('pause').textContent=s.paused?'Resume':'Pause';
   $('pause').onclick=()=>run([s.paused?'resume':'pause']);
   $('limit-gate').hidden=!s.limitGate;
   $('limit-gate').textContent=s.limitGate?'No new work: '+s.limitGate:'';
   const lanes=[['working','Working','work'],['waiting on the owner','Needs you','needs'],['in review','In review','review'],['ready to merge','Ready to merge','ready']];
+  if(typeof matchMedia==='function'&&matchMedia('(max-width:900px)').matches)lanes.unshift(lanes.splice(1,1)[0]);
   $('board').replaceChildren(...lanes.map(([key,label,cls])=> {
     const section=el('section');
     section.className='lane '+cls;
@@ -422,10 +465,11 @@ function render(s) {
       const pending=all.filter(i=>i.notStarted);
       if(pending.length) {
         const d=el('details');
-        d.dataset.key='not-started';
+        d.dataset.key='not-started'; d.dataset.focusKey='fold:not-started';
         d.className='note';
         d.open=folds.get(d.dataset.key)||false;
-        d.append(el('summary',pending.length+' not started yet'),el('p','Labelled needs-owner.'),...pending.map(card));
+        const summary=el('summary',pending.length+' not started yet'); summary.dataset.focusControl='summary';
+        d.append(summary,el('p','Labelled needs-owner.'),...pending.map(card));
         section.append(d)
       }
     }
@@ -433,10 +477,11 @@ function render(s) {
   }));
   $('lower').replaceChildren(...[['queued','Up next'],['not approved','Not approved'],['merged','Merged'],['released','Released']].map(([key,label])=> {
     const d=el('details');
-    d.dataset.key=key;
+    d.dataset.key=key; d.dataset.focusKey='fold:'+key;
     d.open=folds.get(key)||false;
     const found=items.filter(i=>i.column===key);
-    d.append(el('summary',label+' · '+(s.board?found.length:'…')),...found.map(card));
+    const summary=el('summary',label+' · '+(s.board?found.length:'…')); summary.dataset.focusControl='summary';
+    d.append(summary,...found.map(card));
     return d
   }));
   usage($('limits'),s.limits);
@@ -456,6 +501,16 @@ function render(s) {
     $('repo').replaceChildren(...s.repos.map(r=>el('option',r)));
     $('max').value=s.settings.max_workers
   }
+  if(saved) {
+    const containers=saved.scope==='cards'?[$('board'),$('lower')]:[$(saved.scope)];
+    for(const container of containers) {
+      const nodes=container.querySelectorAll?.('[data-focus-key]')||[];
+      for(const node of nodes)if(node.dataset.focusKey===saved.key) {
+        const control=node.dataset.focusControl===saved.control?node:[...(node.querySelectorAll?.('[data-focus-control]')||[])].find(c=>c.dataset.focusControl===saved.control);
+        if(control) { control.focus({ preventScroll:true }); return }
+      }
+    }
+  }
 }
 async function load(fresh) {
   if(!token)return show(false);
@@ -468,24 +523,46 @@ async function load(fresh) {
     render(s);
     $('releases').replaceChildren(...(s.board||[]).map(r=>el('li',r.name+': '+(r.error?'Could not read: '+r.error:(r.release?'Active release #'+r.release.number+': '+r.release.title:'No active release')+' · develop ahead of main: '+(r.ahead==null?'unknown':r.ahead)+' · last release: '+(r.lastRelease?new Date(r.lastRelease).toLocaleDateString():'never released')))));
     $('message').textContent='Read at '+new Date().toLocaleTimeString();
+    $('message').className='muted';
+    if($('announcement').textContent)$('announcement').textContent='';
+    $('token-error').textContent=''; $('token').removeAttribute('aria-invalid');
     clearTimeout(readingTimer);
     if(s.reading)readingTimer=setTimeout(()=>load(),2000)
   }
   catch(e) {
-    $('message').textContent=e.message;
+    if(!token) {
+      $('token-error').textContent='Could not sign in: '+e.message; $('token').setAttribute('aria-invalid','true'); $('token').focus();
+    } else {
+      const message=(e.unreachable?"The queue page's server can't be reached. ":'Could not read the queue. ')+(current?'Showing the last reading. ':'There is no reading yet. ')+ 'Retrying. '+e.message;
+      $('message').textContent=message; $('message').className='error';
+      if($('announcement').textContent!==message)$('announcement').textContent=message;
+    }
     if(token) {
       clearTimeout(readingTimer);
       readingTimer=setTimeout(()=>load(),2000)
     }
   }
 }
-async function run(args,question) {
-  if(question&&!confirm(question))return;
-  const report=text=> {
+const inFlight=new Set();
+let resultOrigin;
+function dismissResult(restore=true) {
+  const focused=restore&&$('result').contains(document.activeElement);
+  $('output').textContent=''; $('result').classList.remove('active');
+  $('dismiss-output').hidden=true; document.body?.classList.remove('has-result'); document.documentElement?.classList.remove('has-result');
+  if(focused)(resultOrigin?.isConnected?resultOrigin:$('content')).focus({ preventScroll:true });
+}
+function report(text) {
     $('result').classList.add('active');
+    document.body?.classList.add('has-result'); document.documentElement?.classList.add('has-result');
     $('dismiss-output').hidden=false;
     $('output').textContent=text
-  };
+}
+async function run(args,question) {
+  const key=JSON.stringify(args);
+  if(inFlight.has(key)) { report('This command is already running.'); return }
+  if(question&&!confirm(question))return;
+  inFlight.add(key);
+  resultOrigin=document.activeElement;
   report('running: queue '+args.join(' '));
   try {
     report((await api('/api/command',args)).text)
@@ -493,25 +570,24 @@ async function run(args,question) {
   catch(e) {
     report(e.message)
   }
+  inFlight.delete(key);
   load(true)
 }
 $('nav-board').onclick=()=> {
   $('board-view').hidden=false;
   $('settings-view').hidden=true;
   $('nav-board').classList.add('selected');
-  $('nav-settings').classList.remove('selected')
+  $('nav-settings').classList.remove('selected');
+  $('nav-board').setAttribute('aria-current','page'); $('nav-settings').removeAttribute('aria-current')
 };
 $('nav-settings').onclick=()=> {
   $('board-view').hidden=true;
   $('settings-view').hidden=false;
   $('nav-settings').classList.add('selected');
-  $('nav-board').classList.remove('selected')
+  $('nav-board').classList.remove('selected');
+  $('nav-settings').setAttribute('aria-current','page'); $('nav-board').removeAttribute('aria-current')
 };
-$('dismiss-output').onclick=()=> {
-  $('output').textContent='';
-  $('result').classList.remove('active');
-  $('dismiss-output').hidden=true
-};
+$('dismiss-output').onclick=()=>dismissResult();
 $('login').onsubmit=e=> {
   e.preventDefault();
   token=$('token').value.trim();
@@ -527,11 +603,17 @@ $('refresh').onclick=()=>load(true);
 for(const b of document.querySelectorAll('[data-run]'))b.onclick=()=>run([b.dataset.run],b.dataset.run==='stop'&&'Stop all workers?');
 for(const b of document.querySelectorAll('[data-issue]'))b.onclick=()=> {
   const key=$('issue').value.trim();
-  if(key)run([b.dataset.issue,key])
+  if(!key) { $('issue-error').textContent='Enter an issue key.'; $('issue').setAttribute('aria-invalid','true'); $('issue').focus(); return }
+  $('issue-error').textContent=''; $('issue').removeAttribute('aria-invalid');
+  run([b.dataset.issue,key],b.dataset.issue==='stop'&&'Stop work on '+key+'?')
 };
 $('set-max').onclick=()=>run(['set','max_workers',$('max').value]);
 $('set-mode').onclick=()=>run(['set',$('repo').value,'permissions',$('mode').value],$('mode').value==='skip'&&'Let new workers in '+$('repo').value+' skip all permission checks?');
 $('set-stop').onclick=()=>run(['set','weekly_stop',$('stop').value,'--until-reset']);
+if(typeof matchMedia==='function') {
+  const phone=matchMedia('(max-width:900px)');
+  phone.addEventListener?.('change',()=> { if(current)render(current) });
+}
 setInterval(()=> {
   if(!document.hidden&&!$('main').hidden)load()
 },60000);
