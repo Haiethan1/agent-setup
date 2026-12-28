@@ -152,6 +152,14 @@ After each timer run, `queue tick` starts `queue automerge` as its own process. 
 - **Restart after pulling new code:** `launchctl kickstart -k gui/$(id -u)/com.agent-setup.queue-ui`. (After re-running `install.sh` to update the plist, run `bootout` below and then `bootstrap` again.)
 - **Remove it:** `launchctl bootout gui/$(id -u)/com.agent-setup.queue-ui` and delete `~/Library/LaunchAgents/com.agent-setup.queue-ui.plist`.
 
+### Page design rules
+
+Keep the existing light and dark theme. Use `--bg`, `--side` and `--card` for surfaces; `--text` and `--muted` for copy; `--accent` for actions and errors; `--blue`, `--gold` and `--green` for lane states. Use `--field` for input and select borders and `--line` for separators. Keep meaningful text and field borders legible against their surfaces.
+
+Use a 32px serif h1, 24px sidebar title, 16px headings, 15px body and 14px small text, with weights 400, 600 and 700. Space elements on the 4, 8, 12, 16, 24 and 32px scale. Use 12px panel corners and 22px pill corners. Controls have 44px targets; links have at least 24px targets. Phone inputs use 16px text.
+
+Selected controls need a visible border or weight as well as colour; keyboard focus must remain visible. Show clear loading and empty states and explain errors and retry behavior. New pages should reuse these rules, keep focus across refresh, and announce only changes.
+
 ## Background run
 
 `install.sh` writes `~/Library/LaunchAgents/com.agent-setup.queue.plist`, which runs `queue tick` every 5 minutes. It also writes `~/Library/LaunchAgents/com.agent-setup.queue-ui.plist` for the [Web page](#web-page). It loads at your next login, or now with the `launchctl bootstrap` line `install.sh` prints. Re-run `install.sh` after moving `node`, `gh`, `hc`, `claude` or `agy`, because the job keeps the `PATH` it saw.

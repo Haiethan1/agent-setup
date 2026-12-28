@@ -37,7 +37,7 @@ test('a failed limits poll schedules another poll', async () => {
   const html = fs.readFileSync(path.join(__dirname, 'ui.html'), 'utf8');
   const script = html.match(/<script nonce="NONCE">([\s\S]*?)<\/script>/)[1];
   const elements = new Map();
-  const element = id => { if (!elements.has(id)) elements.set(id, { hidden: false, options: [], replaceChildren() {}, append() {} }); return elements.get(id); };
+  const element = id => { if (!elements.has(id)) elements.set(id, { hidden: false, options: [], dataset: {}, classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } }, setAttribute() {}, removeAttribute() {}, replaceChildren() {}, append() {} }); return elements.get(id); };
   const timers = [];
   let calls = 0;
   const state = { local: true, settings: {}, status: { text: '' }, limits: null, board: null, reading: true, repos: [], workers: [] };
@@ -49,7 +49,7 @@ test('a failed limits poll schedules another poll', async () => {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(timers.length, 1);
   await timers[0].fn();
-  assert.equal(element('message').textContent, 'offline');
+  assert.equal(element('message').textContent, "The queue page's server can't be reached. Showing the last reading. Retrying. offline");
   assert.equal(timers.length, 2);
   assert.equal(timers[1].ms, 2000);
   await timers[1].fn();
@@ -60,10 +60,11 @@ test('board rendering shows unreadable repos and blocked worker actions safely',
   const html = fs.readFileSync(path.join(__dirname, 'ui.html'), 'utf8');
   const script = html.match(/<script nonce="NONCE">([\s\S]*?)<\/script>/)[1];
   class Element {
-    constructor(tag = 'div') { this.tagName = tag.toUpperCase(); this.children = []; this.options = []; this.dataset = {}; this.classList = { add() {}, remove() {} }; }
+    constructor(tag = 'div') { this.tagName = tag.toUpperCase(); this.children = []; this.options = []; this.dataset = {}; this.classList = { add() {}, remove() {}, toggle() {}, contains() { return false; } }; }
     append(...children) { this.children.push(...children); }
     replaceChildren(...children) { this.children = children; if (this.tagName === 'SELECT') this.options = children; }
     setAttribute() {}
+    removeAttribute() {}
   }
   const nodes = new Map();
   const element = id => { if (!nodes.has(id)) nodes.set(id, new Element(id === 'repo' ? 'select' : 'div')); return nodes.get(id); };
@@ -177,4 +178,72 @@ test('usage reset controls survive refresh and support click and Escape', () => 
   context.usage(target, [{ name: 'Codex', error: 'no reading since the last reset' }, { name: 'Gemini' }]);
   assert.match(target.children[0].children[1].textContent, /no reading since the last reset/);
   assert.equal(target.children[1].children[0].children[1].textContent, 'unknown');
+});
+
+test('refresh, filters, sign-out, command concurrency and error announcements', async () => {
+  const html = fs.readFileSync(path.join(__dirname, 'ui.html'), 'utf8');
+  const script = html.match(/<script nonce="NONCE">([\s\S]*?)<\/script>/)[1];
+  const document = { activeElement: null, querySelectorAll: () => [] };
+  class Element {
+    constructor(tag = 'div') { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attributes = {}; this.options = []; this.hidden = false; this.className = ''; this.isConnected = true; }
+    append(...children) { for (const child of children) { child.parent = this; this.children.push(child); } }
+    replaceChildren(...children) { this.children = []; this.append(...children); if (this.tagName === 'SELECT') this.options = children; }
+    setAttribute(k, v) { this.attributes[k] = v; }
+    removeAttribute(k) { delete this.attributes[k]; }
+    focus(options) { document.activeElement = this; this.focusOptions = options; }
+    contains(node) { for (let n = node; n; n = n.parent) if (n === this) return true; return false; }
+    closest(selector) { const key = selector.includes('scope') ? 'focusScope' : 'focusKey'; for (let n = this; n; n = n.parent) if (n.dataset[key] !== undefined) return n; return null; }
+    querySelectorAll(selector) { const key = selector.includes('focus-key') ? 'focusKey' : 'focusControl'; return this.children.flatMap(c => [...(c.dataset[key] !== undefined ? [c] : []), ...c.querySelectorAll(selector)]); }
+    get classList() { return { add: n => { this.className += ' ' + n; }, remove: n => { this.className = this.className.split(' ').filter(c => c !== n).join(' '); }, toggle: () => {}, contains: n => this.className.split(' ').includes(n) }; }
+  }
+  const nodes = new Map();
+  document.getElementById = id => { if (!nodes.has(id)) nodes.set(id, new Element(id === 'repo' ? 'select' : 'div')); return nodes.get(id); };
+  document.createElement = tag => new Element(tag);
+  document.body = new Element();
+  const state = { local: true, settings: {}, status: { text: '' }, limits: [], repos: ['repo'], workers: [], board: [{ name: 'repo', items: [{ key: 'repo#1', title: 'Issue', column: 'working', issueUrl: 'https://github.com/a/b/issues/1' }] }] };
+  let fail = false, commandCalls = 0;
+  const pending = [];
+  const context = { document, localStorage: { getItem: () => 'test', setItem() {}, removeItem() {} }, setTimeout() {}, clearTimeout() {}, setInterval() {}, console,
+    fetch: async (url) => { if (url === '/api/command') { commandCalls++; return new Promise(resolve => pending.push(() => resolve({ ok: true, json: async () => ({ text: 'done' }) }))); } if (fail) throw Error('offline'); return { ok: true, json: async () => state }; } };
+  vm.runInNewContext(script, context);
+  await new Promise(resolve => setImmediate(resolve));
+  const filters = document.getElementById('filters');
+  assert.equal(filters.children[0].attributes['aria-pressed'], 'true');
+  assert.equal(filters.children[1].attributes['aria-pressed'], 'false');
+  filters.children[1].focus(); filters.children[1].onclick();
+  assert.equal(document.activeElement, filters.children[1]);
+  assert.equal(filters.children[1].attributes['aria-pressed'], 'true');
+  assert.match(filters.children[1].className, /selected/);
+  const board = document.getElementById('board');
+  const oldLink = board.children[0].children[1].children[0].children[0];
+  oldLink.focus(); state.board[0].items[0].column = 'in review'; context.render(state);
+  assert.equal(document.activeElement, board.children[2].children[1].children[0].children[0]);
+  assert.equal(document.activeElement.focusOptions.preventScroll, true);
+  const result = document.getElementById('result'), dismiss = document.getElementById('dismiss-output');
+  result.append(dismiss);
+  const origin = document.getElementById('pause'); origin.focus();
+  const a = context.run(['start']);
+  dismiss.focus(); document.onkeydown({ key: 'Escape' });
+  assert.equal(document.activeElement, origin);
+  const b = context.run(['start']);
+  assert.equal(result.classList.contains('active'), true);
+  assert.equal(dismiss.hidden, false);
+  assert.equal(document.getElementById('output').textContent, 'This command is already running.');
+  const elsewhere = document.getElementById('issue'); elsewhere.focus();
+  document.onkeydown({ key: 'Escape' });
+  assert.equal(document.activeElement, elsewhere);
+  assert.equal(result.classList.contains('active'), false);
+  const c = context.run(['stop']);
+  assert.equal(commandCalls, 2); assert.match(document.getElementById('output').textContent, /running/);
+  pending.forEach(done => done()); await Promise.all([a, b, c]);
+  fail = true; await context.load();
+  const announcement = document.getElementById('announcement');
+  let writes = 0, value = announcement.textContent;
+  Object.defineProperty(announcement, 'textContent', { get: () => value, set: v => { writes++; value = v; } });
+  await context.load(); assert.equal(writes, 0);
+  document.getElementById('forget').onclick();
+  assert.equal(document.getElementById('message').textContent, '');
+  assert.equal(announcement.textContent, '');
+  assert.equal(document.getElementById('sidebar').hidden, true);
+  assert.equal(document.getElementById('main').hidden, true);
 });
