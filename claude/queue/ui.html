@@ -144,7 +144,7 @@
     #issue { flex:0 0 100%;width:100% }
   }
 </style>
-<a class="skip" href="#content">Skip to content</a>
+<a id="skip" class="skip" href="#content">Skip to content</a>
 <div class="shell" id="shell">
   <aside id="sidebar">
     <h2>Queue</h2>
@@ -379,6 +379,8 @@ function routeIssue() {
   refreshIssue(); refreshLog();
 }
 if(typeof window!=='undefined')window.addEventListener('hashchange',routeIssue);
+// The hash names the open issue, so the skip link must not change it.
+$('skip').onclick=e=> { e.preventDefault(); $('content').focus() };
 $('issue-back').onclick=()=>$('nav-board').onclick();
 for(const tab of ['log','reviews'])$('issue-'+tab+'-tab').onclick=()=> { issueTab=tab; $('issue-log').hidden=tab!=='log'; $('issue-reviews').hidden=tab!=='reviews'; $('issue-log-tab').classList.toggle('selected',tab==='log'); $('issue-reviews-tab').classList.toggle('selected',tab==='reviews'); for(const t of ['log','reviews'])$('issue-'+t+'-tab').setAttribute('aria-pressed',String(t===tab)); if(tab==='log')refreshLog() };
 setInterval(refreshLog,5000);

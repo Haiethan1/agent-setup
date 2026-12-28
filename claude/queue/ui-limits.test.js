@@ -276,6 +276,10 @@ test('issue card routes in the same page and displays hostile issue text as text
   assert.equal(element('issue-title').children.length, 0);
   assert.ok(headers.every(h => h === 'Bearer the-token'));
   assert.equal(element('board-view').hidden, true);
+  let kept = false, focused = false;
+  element('content').focus = () => { focused = true; };
+  element('skip').onclick({ preventDefault() { kept = true; } });
+  assert.ok(kept && focused, 'the skip link moves focus and leaves the hash, so the issue stays open');
   location.hash = ''; listeners.hashchange();
   assert.equal(element('board-view').hidden, false);
   // From Settings: Back returns to Settings, "← Board" to the board; never a blank page.
