@@ -167,6 +167,7 @@ const depsFor = (state, extra = {}) => ({
   check: () => {},
   wait: async () => {},
   log: () => {},
+  ping: () => {},
   quotas: { Gemini: () => null, Codex: () => null },
   codexLogDir: path.join(state.reviewDir, 'codex'),
   reviewDir: state.reviewDir,
@@ -954,6 +955,34 @@ async function main() {
   assert.strictEqual(gs[1].test('dir/sub/a.md'), false);
   assert.strictEqual(gs[2].test('AGENTS.md'), true);
   assert.strictEqual(gs[2].test('sub/AGENTS.md'), true);
+
+  // PRIVATE-FINDING is never posted and ping has no review text; ALREADY-THERE is not posted or sent to fix rounds.
+  {
+    const pings = [];
+    const s = makeState('ValorantApp', x => {
+      x.says.Claude = 'Public issue\nPRIVATE-FINDING\nSUPER_SECRET_LEAK\nVERDICT: changes needed';
+      x.says.Gemini = 'MERGE: claude\nOK\nVERDICT: ok';
+    });
+    const out = await merge('ValorantApp#12', depsFor(s, { ping: t => pings.push(t) }));
+    assert.strictEqual(out.result, 'refused');
+    assert.strictEqual(pings.length, 1);
+    assert.match(pings[0], /private finding/i);
+    assert.strictEqual(pings[0].includes('SUPER_SECRET_LEAK'), false);
+    assert.strictEqual((s.posted || []).some(p => p.includes('SUPER_SECRET_LEAK')), false);
+    assert.strictEqual((s.posted || []).some(p => p.includes('Automated review (Claude)')), false);
+  }
+  {
+    const s = makeState('ValorantApp', x => {
+      x.says.Claude = 'MERGE: claude\nFix this\nALREADY-THERE\nOLD_BUG_HIDDEN\nVERDICT: changes needed';
+      x.says.Gemini = 'MERGE: claude\nOK\nVERDICT: ok';
+    });
+    const out = await merge('ValorantApp#12', depsFor(s));
+    assert.strictEqual(out.result, 'refused');
+    assert.strictEqual(out.fix, true);
+    assert.strictEqual(out.findings.includes('OLD_BUG_HIDDEN'), false);
+    assert.strictEqual(out.findings.includes('Fix this'), true);
+    assert.strictEqual((s.posted || []).some(p => p.includes('OLD_BUG_HIDDEN')), false);
+  }
 
   console.log('ok');
 }

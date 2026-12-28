@@ -16,8 +16,14 @@ Check in this order:
 The owner must personally review changes to sandbox, worker and merge rules,
 tokens, review rules, hooks, and the installer.
 Report only real problems. Give each finding a file:line and a concrete failure.
-Report pre-existing security or data loss problems privately to the owner, never
-in a public issue.
+
+| Origin | Kind | Action |
+| --- | --- | --- |
+| Caused by this PR | Major, security, data loss, or regression | Fixed before merge |
+| Caused by this PR | Other minor issue | Recorded, not blocking |
+| Already there | Ordinary bug | Recorded locally, never posted on the PR |
+| Already there | Security or data loss | Raised privately to the owner, never posted anywhere on GitHub |
+
 End the review with exactly one of these lines:
 VERDICT: ok
 VERDICT: changes needed
