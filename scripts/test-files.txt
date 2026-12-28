@@ -2,6 +2,7 @@ claude/hooks/agy-nudge.test.js
 claude/hooks/check-registered.test.js
 claude/hooks/merge-gate.test.js
 claude/queue/agents-view.test.js
+claude/queue/app-token.test.js
 claude/queue/automerge.test.js
 claude/queue/board.test.js
 claude/queue/clashes.test.js

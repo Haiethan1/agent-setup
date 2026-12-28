@@ -150,7 +150,7 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
             const check = result.data?.repository?.[`p${pr.number}`];
             if (!check?.latestOpinionatedReviews?.pageInfo || check.latestOpinionatedReviews.pageInfo.hasNextPage || !Array.isArray(check.latestOpinionatedReviews.nodes)) throw Error('reviews could not be read');
             readiness = waiting.prReadiness({ run, repo: `${q.OWNER}/${name}`, config, pr, full, check, validName: /^[A-Za-z0-9_.-]+$/.test(name), validNumber: n => Number.isSafeInteger(n) && n > 0, readRecord, reviewDir });
-            if (full.user?.login !== q.OWNER) readiness.status.push(`opened by ${full.user?.login || 'unknown'}`);
+            if (full.user?.login !== q.OWNER && !require('../skills/review-pr/review').isBot(full.user)) readiness.status.push(`opened by ${full.user?.login || 'unknown'}`);
             if (full.head?.repo?.full_name !== `${q.OWNER}/${name}`) readiness.status.push('from a fork');
             if (full.base?.ref !== 'develop') readiness.status.push(`base ${full.base?.ref || 'unknown'}, not develop`);
             if (full.draft) readiness.status.push('Draft PR');

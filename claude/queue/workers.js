@@ -7,6 +7,8 @@ const fs = require('fs'), os = require('os'), path = require('path');
 const q = require('./queue');
 const notify = require('./notify');
 const report = require('./report');
+const { isBot } = require('../skills/review-pr/review');
+const appToken = path.join(__dirname, 'app-token.js');
 const { CODEX, identity, socketPath } = require('./codex-helper');
 const codexRun = path.join(__dirname, '../skills/codex/scripts/codex-run.js');
 const { quota: codexQuota } = require(codexRun);
@@ -56,6 +58,24 @@ function workerEnv(env = process.env, login = q.limitedLogin) {
   ];
   return Object.assign({ ...terminal, ...login(env) }, { GIT_SSH_COMMAND: 'false', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: String(git.length) },
     ...git.map(([key, value], i) => ({ [`GIT_CONFIG_KEY_${i}`]: key, [`GIT_CONFIG_VALUE_${i}`]: value })));
+}
+
+// With the GitHub App (#114) a worker is the bot: its login lasts an hour, so gh rereads it from a folder that the
+// queue keeps fresh, and no GH_TOKEN pins it.
+const loginDir = (dir, name) => path.join(dir, 'logins', name);
+const BOT_USER = 'sw-factory-worker[bot]', BOT_EMAIL = `374752588+${BOT_USER}@users.noreply.github.com`;
+const botLogin = folder => env => ({ ...q.ghEnv(env, folder), QUEUE_BOT: '1',
+  GIT_AUTHOR_NAME: BOT_USER, GIT_AUTHOR_EMAIL: BOT_EMAIL, GIT_COMMITTER_NAME: BOT_USER, GIT_COMMITTER_EMAIL: BOT_EMAIL });
+
+// The first login, or why there is none. Never falls back to another one.
+const mintLogin = (repo, folder) => out(process.execPath, [appToken, 'once', repo, folder]);
+
+// Outside the sandbox, like the Codex helper: renews the login until this process closes its input or ends.
+function startRenewer(repo, folder) {
+  const child = spawn(process.execPath, [appToken, 'renew', repo, folder], { stdio: ['pipe', 'ignore', 'ignore'], detached: true });
+  child.on('error', err => console.error(`login renewal: ${err.message}`));
+  child.stdin.on('error', () => {});
+  return { close: () => child.stdin.end() };
 }
 
 // Programs that would leave the sandbox or hand out the owner's login.
@@ -123,7 +143,7 @@ function linkTargets(home, more = []) {
 const codexDaemon = () => `/private/tmp/codex-daemon-${process.getuid?.()}`;
 
 // What a worker may not touch. The sandbox (shell) and the permission rules (Claude's file tools) share this list.
-function guarded({ home = os.homedir(), root = ROOT, repos = reposDir(), env = process.env } = {}) {
+function guarded({ home = os.homedir(), root = ROOT, repos = reposDir(), env = process.env, app = false } = {}) {
   const at = (...names) => names.map(n => path.join(home, n));
   // A folder that holds your home or the repos cannot be closed: everything would be.
   const holds = d => [home, repos].some(k => `${real(k)}${path.sep}`.startsWith(path.join(real(d), path.sep)));
@@ -132,7 +152,9 @@ function guarded({ home = os.homedir(), root = ROOT, repos = reposDir(), env = p
   const links = linkTargets(home, onPath);
   links.folders = links.folders.filter(d => !holds(d));
   const paths = {
-    secret: [...at('.ssh', '.config/gh'), ...unrelated(repos, root)],
+    // The bot's logins are closed to everyone: profile() reopens a bot worker's own. Such a worker must not reach the
+    // old token either, which still posts as the owner.
+    secret: [...at('.ssh', '.config/gh', '.claude/queue/logins', ...(app ? ['.config/gh-worker'] : [])), ...unrelated(repos, root)],
     secretFiles: [notify.webhookFile(home), ...at('.claude/.credentials.json', '.claude/history.jsonl', '.zsh_history', '.codex/auth.json', '.claude/daemon/control.key')],
     folders: [...links.folders, ...at('.agents/skills', '.local/share/claude', '.local/share/herdr-core'), ...at('.config/gh-worker', '.config/git', '.claude/queue', '.claude/hooks', '.claude/shell-snapshots', '.claude/session-env', '.claude/skills', '.claude/agents', '.claude/commands', '.claude/plugins',
       // Claude puts a folder of its own first on a session's PATH, and you run queue merge from sessions.
@@ -178,11 +200,12 @@ function planted(repos) {
 
 // The sandbox for a worker's shell commands. Later rules win, so everything else is allowed first.
 // "locked: false" is for the queue's own git, which has to create and move worktrees.
-function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root = ROOT, repos = reposDir(), programs = hidden(), locked = true, uiPort = UI_PORT, unread = [], env = process.env, stateDir = path.join(home, '.claude', 'queue'), codexSocket } = {}) {
+function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root = ROOT, repos = reposDir(), programs = hidden(), locked = true, uiPort = UI_PORT, unread = [], env = process.env, stateDir = path.join(home, '.claude', 'queue'), codexSocket, login } = {}) {
   const both = list => [...new Set(list.flatMap(p => [p, real(p)]))];
   const rule = (op, kind, list, action = 'deny') => `(${action} ${op} ${both(list).map(p => `(${kind} ${JSON.stringify(p)})`).join(' ')})`;
   const herdr = ['.local/state/herdr-core', '.config/herdr-core', '.config/herdr-app'].map(n => path.join(home, n));
-  const { secret, secretFiles, folders, files } = guarded({ home, root, repos, env });
+  const { secret, secretFiles, folders, files } = guarded({ home, root, repos, env, app: Boolean(login) });
+  secret.push(path.join(stateDir, 'logins')); // the same folder, unless stateDir is not the default
   folders.push(stateDir);
   const sockets = path.join(stateDir, 'workers');
   // Renaming a folder above a protected path would take the protection off it.
@@ -194,6 +217,7 @@ function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root =
   return [
     '(version 1)', '(allow default)',
     rule('file-read* file-write*', 'subpath', secret),
+    ...(login ? [rule('file-read*', 'subpath', [login], 'allow')] : []),
     rule('file-write*', 'subpath', folders),
     rule('file-read* file-write*', 'literal', secretFiles),
     rule('file-write*', 'literal', [...files, ...above]),
@@ -315,25 +339,30 @@ function startCodexHelper({ repo, number, key, dir, name, paths, socket, repos }
 
 // What runs inside the worker's terminal. The token goes in the environment only, never in argv or a file.
 function worker(spec, deps = {}) {
-  const { dir = q.STATE_DIR, spawn = spawnSync, env = workerEnv, sandbox = profile, login = q.DEPS.login, log = q.DEPS.log, startHelper = startCodexHelper } = deps;
+  const { dir = q.STATE_DIR, spawn = spawnSync, env = workerEnv, sandbox = profile, login = q.DEPS.login, log = q.DEPS.log, startHelper = startCodexHelper,
+    mint = mintLogin, renew = startRenewer } = deps;
   const { repo, number, key } = issueOf(spec);
   const record = q.readState(dir).workers[key];
   if (!record) q.refuse(`${key} was not started by queue start`);
   const files = path.join(dir, 'workers');
   fs.mkdirSync(files, { recursive: true, mode: 0o700 });
   const settings = path.join(files, `${record.name}.json`), sb = path.join(files, `${record.name}.sb`);
-  const skip = q.readSettings(dir).permissions[repo] === 'skip';
+  const settingsNow = q.readSettings(dir);
+  const skip = settingsNow.permissions[repo] === 'skip';
+  // The App is installed on the built-in repos only; one joined with "queue add" keeps the old login.
+  const bot = settingsNow.app === true && q.REPOS[repo].merge !== false ? loginDir(dir, record.name) : undefined;
   const title = `${repo} #${number}`;
-  const childEnv = { ...env(), QUEUE_WORKER: key, QUEUE_SB: sb };
+  const childEnv = { ...(bot ? env(process.env, botLogin(bot)) : env()), QUEUE_WORKER: key, QUEUE_SB: sb };
   const brief = briefPath(dir, record.name);
   delete childEnv.QUEUE_CODEX;
-  let helper, repos;
+  let helper, repos, renewer;
   try {
     repos = reposDir(dir);
-    const paths = guarded({ repos });
+    const paths = guarded({ repos, app: Boolean(bot) });
     fs.writeFileSync(settings, JSON.stringify(workerSettings(paths, repos)));
     const socket = CODEX.repos.includes(repo) ? socketPath(dir, record.name) : undefined;
-    fs.writeFileSync(sb, sandbox({ stateDir: dir, codexSocket: socket, repos }));
+    fs.writeFileSync(sb, sandbox({ stateDir: dir, codexSocket: socket, repos, ...(bot && { login: bot }) }));
+    if (bot) mint(repo, bot);
     // The script's own run, since a model can skip or misread the one in its prompt.
     const check = spawn(path.join(__dirname, 'worker-shell'), [`bash ${JSON.stringify(path.join(__dirname, 'preflight.sh'))}`], { env: childEnv, encoding: 'utf8', timeout: 60000 });
     const said = `${check.stdout || ''}${check.stderr || ''}`.trim();
@@ -343,6 +372,7 @@ function worker(spec, deps = {}) {
       helper = startHelper({ repo, number, key, dir, name: record.name, paths, socket, repos });
       childEnv.QUEUE_CODEX = helper.socket;
     }
+    if (bot) renewer = renew(repo, bot);
   } catch (e) {
     const reason = `${key} did not start: ${e instanceof q.Refused ? e.message : q.firstLine(e)}`;
     log({ command: 'workers', result: 'refused', reason }); // the terminal closes with the process
@@ -357,6 +387,7 @@ function worker(spec, deps = {}) {
     ], { stdio: 'inherit', env: childEnv }).status ?? 1;
   } finally {
     helper?.close();
+    renewer?.close();
   }
 }
 
@@ -456,7 +487,8 @@ function signedIn() {
   } catch { return false; }
 }
 
-// A worker's last step is an issue comment that starts with one of these. The repos are public, so only the owner's counts.
+// A worker's last step is an issue comment that starts with one of these. The repos are public, so only the owner's or
+// the bot's counts.
 const READY = '<!-- queue-done: ready -->', BLOCKED = '<!-- queue-done: blocked -->';
 const FINISHED = '<!-- queue-done -->', HANDED_OFF = '<!-- queue-handoff -->';
 const MARKERS = [READY, BLOCKED, FINISHED, HANDED_OFF];
@@ -594,7 +626,7 @@ function closeFinished(run, state, running, d, save, { tell, unread }) {
     try {
       const said = q.pages(run, `repos/${q.OWNER}/${repo}/issues/${number}/comments?since=${w.started}&per_page=100`).flat()
         // Others with write access can edit the owner's comment into a marker, so an edited one does not count.
-        .filter(c => q.ownUnedited(c) && Date.parse(c.created_at) >= Date.parse(w.started))
+        .filter(c => (q.ownUnedited(c) || (isBot(c.user) && c.updated_at === c.created_at)) && Date.parse(c.created_at) >= Date.parse(w.started))
         .map(c => ({ marker: MARKERS.find(m => c.body?.startsWith(m)) })).filter(c => c.marker);
       if (!said.length || working(w)) continue; // it may have woken during the read
       const outcome = said.filter(c => c.marker !== HANDED_OFF).at(-1); // the latest word wins

@@ -1,11 +1,14 @@
 const { execFileSync } = require('child_process');
 
+const { BOT } = require('./review');
+
 const causes = ['unclear done-when', 'weak first draft', 'design', 'moved requirements', 'reviewer noise'];
 
 function roundCount(comments) {
   const commits = new Set();
   for (const comment of comments || []) {
-    if (comment.viewerDidAuthor === true && comment.body?.startsWith('## Automated review (')) {
+    // "gh --json" names the workers' bot without saying it is one; this only counts rounds.
+    if ((comment.viewerDidAuthor === true || comment.author?.login === BOT) && comment.body?.startsWith('## Automated review (')) {
       const sha = comment.body.match(/\b[0-9a-f]{40}\b/i);
       if (sha) commits.add(sha[0].toLowerCase());
     }

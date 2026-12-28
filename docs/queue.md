@@ -13,7 +13,25 @@ A Node.js CLI (`claude/queue/queue.js`, linked into `~/.local/bin` by `install.s
 3. Keep `hc`, `claude`, and each repo's quick-check tools on `PATH` (`python3` for `ValorantApp`, `pnpm` for `party-games`).
 4. Use any normal Claude session once so its status line writes usage data under `~/.ai-dashboard` (or `$AI_DASH_DATA`). Without it, `queue start` refuses.
 
-The queue script runs `claude/queue/preflight.sh` under the worker's sandbox before starting Claude, and starts nothing if it fails; the worker runs it again first. It checks that `~/.ssh` is unreadable, the owner's default `gh` login is unreachable, `/usr/bin/security` and `hc` cannot run, and `gh` uses a `github_pat_` token without printing it.
+The queue script runs `claude/queue/preflight.sh` under the worker's sandbox before starting Claude, and starts nothing if it fails; the worker runs it again first. It checks that `~/.ssh` is unreadable, the owner's default `gh` login is unreachable, `/usr/bin/security` and `hc` cannot run, and `gh` uses a `github_pat_` token without printing it. For a worker using the GitHub App it checks instead for the bot's `ghs_` token and that the old login is unreadable.
+
+## Workers as the bot (GitHub App)
+
+With `"app": true` in `~/.claude/queue/settings.json`, workers in the built-in repos push, open PRs and comment as `sw-factory-worker[bot]` (App ID `6434079`) and no longer as you. Off (the default), and in repos joined with `queue add`, workers use the token above.
+
+- **Key:** `~/.ssh/agent-app.pem`, mode 600. Workers cannot read `~/.ssh`. Never print, commit or share it. If it leaks, make a new one in the App's settings, then delete the old one there.
+- **Login:** before a worker starts, the queue makes an installation token for that one repo and writes it to `~/.claude/queue/logins/<worker>`, which that worker may read and not write. A helper outside the sandbox replaces it while the worker runs, with 30 minutes to spare. `gh` and `git` read the file on every call, so no `GH_TOKEN` is set. A token stops working an hour after it was made. A renewal that fails is logged and tried again each minute.
+- **No fallback:** with the App on, a missing key or a refused request stops the worker from starting, and such a worker cannot read `~/.config/gh-worker`.
+- **What the queue trusts:** a PR opened and pushed by the bot or by you; "finished" comments from either. Approvals, labels, the roadmap and the comments in a worker's brief count only from you.
+- **What keeps your login:** the queue's own commands (`merge`, `status`, the timer, the page) and Gemini runs you start yourself use the token in `~/.config/gh-worker`, so do not delete it yet.
+- **CI:** the App can only read Actions, so a worker cannot rerun a failed job.
+
+To set it up:
+
+1. Install the App on `ValorantApp` and `party-games` only, with the permissions in issue #114 and neither Administration nor Workflows.
+2. Add rulesets on both repos so the bot cannot change `main` or `master`, and check that it has no bypass on any ruleset.
+3. With no worker running, add `"app": true` to `settings.json`. To go back, remove it.
+4. Start one issue. Check that its PR and "finished" comment come from the bot, and that it can still push after more than an hour.
 
 ## Codex workers
 
@@ -36,7 +54,7 @@ When Codex has at least 30% left in each window, new workers in these repos are 
 
 A worker is given only the approved title and body and the owner's own unedited comments, in `~/.claude/queue/workers/q-<repo>-<number>.issue.md`, written as it starts. Everything else is untrusted data to it, so to add an instruction, post a new comment (an edited one is left out).
 
-A worker posts with your login, so comments posted while one of the issue's workers ran or in the minute after, and comments starting with the queue's own marker (`<!-- queue-done`, `<!-- queue-handoff` or `<!-- queue-status`), are left out of later briefs too. That includes your own comments from that time. When the next worker starts, the queue sends you links to the ones without a marker. If one is yours, run `queue stop <repo>#<number>`, wait a minute, post it again, then `queue start <repo>#<number>`.
+A worker without the GitHub App posts with your login, so comments posted while one of the issue's workers ran or in the minute after, and comments starting with the queue's own marker (`<!-- queue-done`, `<!-- queue-handoff` or `<!-- queue-status`), are left out of later briefs too. That includes your own comments from that time. When the next worker starts, the queue sends you links to the ones without a marker. If one is yours, run `queue stop <repo>#<number>`, wait a minute, post it again, then `queue start <repo>#<number>`.
 
 If an issue's title or body changes after `agent:ready` was added, it is held until `agent:ready` is removed and added again, after the owner approves the new text.
 
@@ -58,9 +76,9 @@ Every listed job must succeed in the newest `pull_request` run on the PR head:
 - `ValorantApp`: `build-and-test`, `linked-issue`, `docker`, `digest-tools`, `test-guard`, `replay`. Its logs for `test-guard` and `replay` are also parsed (`--base "origin/develop"`, zero guard findings, one `IDENTICAL:` or `DIFFERENT:` replay verdict; `SKIPPED` refuses). A `DIFFERENT` replay can merge only if the PR has a `## Check before release` section: the reviews judge the change, and the owner checks it before releasing.
 - `party-games`: `build-and-test`, `branch-and-commit-names`, `linked-issue`, `e2e`, `images`, `test-guard` (its log must show no findings).
 
-`queue merge` also checks that the PR is open, non-draft, not from a fork, opened by `Haiethan1`, targets `develop`, has only owner pushes, has no `CHANGES_REQUESTED` review, and has green CI. It then reviews the head itself (see below); both reviews must end `VERDICT: ok`, and for `ValorantApp` both must say `MERGE: claude`. It then merges the PR into `develop` in a temp clone and runs the repo's quick check before merging that exact commit. The check runs the PR's code, so it runs in the worker sandbox, without `GH_TOKEN` and also unable to read `~/.config/gh-worker`.
+`queue merge` also checks that the PR is open, non-draft, not from a fork, opened by `Haiethan1` or the workers' bot, targets `develop`, has pushes from only those two, has no `CHANGES_REQUESTED` review, and has green CI. It then reviews the head itself (see below); both reviews must end `VERDICT: ok`, and for `ValorantApp` both must say `MERGE: claude`. It then merges the PR into `develop` in a temp clone and runs the repo's quick check before merging that exact commit. The check runs the PR's code, so it runs in the worker sandbox, without `GH_TOKEN` and also unable to read `~/.config/gh-worker`.
 
-**The reviews `queue merge` trusts are its own.** A worker posts as you, so written reviews in PR comments carry no weight. The queue runs Claude plus one second reviewer, Gemini or Codex, and records their verdicts by commit in `~/.claude/queue/reviews/<repo>-<commit>.json`, which workers cannot write. Codex reviews in an empty Git repository with tools disabled. A recorded objection stays with that commit. If the second reviewer fails to return a verdict, the queue tries the other eligible reviewer with quota. Push a fix after "changes needed", or delete the record to review the same commit again. The owner merges diffs with binary files or over 120000 characters. When a merge is refused, the recorded reviews of that commit are also posted on the PR, once, for you to read.
+**The reviews `queue merge` trusts are its own.** A worker can write anything in a comment, so written reviews in PR comments carry no weight. The queue runs Claude plus one second reviewer, Gemini or Codex, and records their verdicts by commit in `~/.claude/queue/reviews/<repo>-<commit>.json`, which workers cannot write. Codex reviews in an empty Git repository with tools disabled. A recorded objection stays with that commit. If the second reviewer fails to return a verdict, the queue tries the other eligible reviewer with quota. Push a fix after "changes needed", or delete the record to review the same commit again. The owner merges diffs with binary files or over 120000 characters. When a merge is refused, the recorded reviews of that commit are also posted on the PR, once, for you to read.
 
 In `CODEX.repos`, the PR's `Written by:` line identifies the writer. A PR without that line is treated as written by Gemini. A logged Codex write job for a linked issue also makes Codex ineligible, as does an unreadable or malformed write log. If Gemini and Codex both wrote, the owner merges. Among eligible reviewers, the queue picks the one with more quota left in its lower window, giving ties to Gemini. Repos outside `CODEX.repos` keep the Claude and Gemini rule. Set `CODEX.repos` to an empty list to use that rule everywhere.
 

@@ -5,7 +5,7 @@
 const { spawnSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
 const q = require('./queue');
-const { onlyOwnerPushed } = require('../skills/review-pr/review');
+const { onlyOwnerPushed, isBot } = require('../skills/review-pr/review');
 
 // Open PRs the queue may run: yours, from this repo, onto develop or stacked on one of those. By number, a
 // stacked PR after its base.
@@ -16,7 +16,7 @@ function openPrs(run, repo) {
   const included = [], skipped = [], bases = new Map([['develop', null]]);
   const skip = (pr, why) => skipped.push(`#${pr.number} (${why})`);
   const waiting = open.filter(pr => {
-    const why = pr.draft ? 'draft' : pr.user.login !== q.OWNER ? 'not yours' : pr.head.repo?.full_name !== repo ? 'from a fork'
+    const why = pr.draft ? 'draft' : pr.user.login !== q.OWNER && !isBot(pr.user) ? 'not yours' : pr.head.repo?.full_name !== repo ? 'from a fork'
       : !onlyOwnerPushed(run, repo, pr.head.ref, pr.head.sha, me) ? 'someone else may have pushed to it' : '';
     if (why) skip(pr, why);
     return !why;

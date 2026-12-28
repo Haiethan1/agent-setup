@@ -27,6 +27,8 @@ agy_check_model() {
 agy_login() {
   # A queue worker already has all of this, inside its sandbox.
   if [[ -n "${QUEUE_WORKER:-}" && "${GH_TOKEN:-}" == github_pat_* ]]; then return 0; fi
+  # With the GitHub App the worker's login is in GH_CONFIG_DIR, and GH_TOKEN is not set.
+  if [[ -n "${QUEUE_WORKER:-}" && -n "${QUEUE_BOT:-}" && -z "${GH_TOKEN:-}" && "$(gh auth token 2>/dev/null)" == ghs_* ]]; then return 0; fi
   local dir="$HOME/.config/gh-worker" token=
   unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN SSH_AUTH_SOCK
   # gh falls back to the keychain login when the folder has no usable token, hence the prefix check.

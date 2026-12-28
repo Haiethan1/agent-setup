@@ -3,6 +3,7 @@
 const fs = require('fs'), path = require('path');
 const q = require('./queue');
 const notify = require('./notify');
+const { isBot } = require('../skills/review-pr/review');
 
 const PORT = 47613; // one automerge at a time
 const PREFIX = { ValorantApp: 'VAL', 'party-games': 'PG' }; // how workers name their branches
@@ -21,13 +22,13 @@ const DEPS = {
 function workerPr(run, repo, number) {
   const issue = q.api(run, 'graphql', '-f', `query=query { repository(owner: "${q.OWNER}", name: "${repo}") { issue(number: ${number}) {
     blockedBy(first: 50) { pageInfo { hasNextPage } nodes { state stateReason } }
-    closedByPullRequestsReferences(first: 20) { pageInfo { hasNextPage } nodes { number state isDraft isCrossRepository author { login } headRefName headRefOid
+    closedByPullRequestsReferences(first: 20) { pageInfo { hasNextPage } nodes { number state isDraft isCrossRepository author { login __typename } headRefName headRefOid
       baseRefName updatedAt repository { nameWithOwner } baseRef { target { oid } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } } } }`)
     .data.repository.issue;
   if (!issue || issue.blockedBy.pageInfo.hasNextPage || issue.closedByPullRequestsReferences.pageInfo.hasNextPage || issue.blockedBy.nodes.some(b => b.state !== 'CLOSED' || b.stateReason !== 'COMPLETED')) return null;
   const open = issue.closedByPullRequestsReferences.nodes.filter(p => p.state === 'OPEN' && p.repository.nameWithOwner === `${q.OWNER}/${repo}`);
   const [pr] = open;
-  return open.length === 1 && pr.author?.login === q.OWNER && !pr.isCrossRepository && !pr.isDraft && pr.baseRefName === 'develop'
+  return open.length === 1 && (pr.author?.login === q.OWNER || isBot(pr.author)) && !pr.isCrossRepository && !pr.isDraft && pr.baseRefName === 'develop'
     && new RegExp(`^${PREFIX[repo]}-${number}(-|$)`).test(pr.headRefName) ? pr : null;
 }
 

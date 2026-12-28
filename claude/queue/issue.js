@@ -2,6 +2,9 @@
 const q = require('./queue');
 const report = require('./report');
 const { redact } = require('./issue-log');
+const { isBot } = require('../skills/review-pr/review');
+// Posted by this login or by the workers' bot.
+const agents = c => c.viewerDidAuthor || isBot(c.author);
 
 function readIssue(state, { repo, number }, { dir = q.STATE_DIR, login = q.DEPS.login, run, known = [] } = {}) {
   const key = `${repo}#${number}`, worker = state.workers?.[key] || {};
@@ -23,13 +26,13 @@ function readIssue(state, { repo, number }, { dir = q.STATE_DIR, login = q.DEPS.
     run ||= login();
     const query = `query { repository(owner: "${q.OWNER}", name: "${repo}") { issue(number: ${Number(number)}) {
       title url state labels(first:100){nodes{name}} timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name updatedAt}}}}
-      comments(last:100){nodes{body createdAt viewerDidAuthor includesCreatedEdit}}
+      comments(last:100){nodes{body createdAt viewerDidAuthor includesCreatedEdit author{login __typename}}}
       closedByPullRequestsReferences(first:100,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number url state createdAt mergedAt repository{nameWithOwner}}} } } }`;
     const issue = q.api(run, 'graphql', '-f', `query=${query}`).data.repository.issue;
     if (!issue) throw new Error('Issue not found');
     Object.assign(result, { title: issue.title, url: issue.url, state: issue.state });
     if (!worker.approved) add(q.ownerLabelled(issue, 'agent:ready'), 'approval', 'Approved');
-    for (const c of issue.comments?.nodes || []) if (c.viewerDidAuthor && !c.includesCreatedEdit && /^<!-- queue-(handoff|done:)/.test(c.body))
+    for (const c of issue.comments?.nodes || []) if (agents(c) && !c.includesCreatedEdit && /^<!-- queue-(handoff|done:)/.test(c.body))
       add(c.createdAt, 'handoff', c.body.startsWith('<!-- queue-handoff') ? 'Handed off' : 'Work finished', c.body);
     if (issue.closedByPullRequestsReferences?.pageInfo?.hasNextPage) result.errors.push('GitHub: more than 100 pull requests; history is incomplete');
     // A PR of another repo can close this issue; its number would read the wrong PR here.
@@ -39,7 +42,7 @@ function readIssue(state, { repo, number }, { dir = q.STATE_DIR, login = q.DEPS.
       add(pr.createdAt, 'pr', `PR #${pr.number} opened`);
       try {
         const prQuery = `query { repository(owner: "${q.OWNER}", name: "${repo}") { pullRequest(number: ${Number(pr.number)}) {
-          comments(last:100){pageInfo{hasPreviousPage} nodes{body createdAt viewerDidAuthor includesCreatedEdit}}
+          comments(last:100){pageInfo{hasPreviousPage} nodes{body createdAt viewerDidAuthor includesCreatedEdit author{login __typename}}}
           commits(first:100){pageInfo{hasNextPage} nodes{commit{oid committedDate statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename ... on CheckRun{name conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}}
         } } }`;
         const extra = q.api(run, 'graphql', '-f', `query=${prQuery}`).data.repository.pullRequest;
@@ -49,7 +52,7 @@ function readIssue(state, { repo, number }, { dir = q.STATE_DIR, login = q.DEPS.
       } catch (e) { result.errors.push(`GitHub PR #${pr.number}: ${q.firstLine(e)}`); }
       const reviews = [];
       for (const c of pr.comments?.nodes || []) {
-        if (!c.viewerDidAuthor || c.includesCreatedEdit) continue;
+        if (!agents(c) || c.includesCreatedEdit) continue;
         const who = /^## Automated review \((Claude|Gemini|Codex)\b/.exec(c.body)?.[1];
         if (!who) continue;
         const verdict = (c.body.match(/^VERDICT:.*$/gm) || []).join('; ');

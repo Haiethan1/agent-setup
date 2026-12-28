@@ -36,21 +36,27 @@ function parsePr(spec, currentRepo) {
   return { repo: m[1] || m[2] || currentRepo(), number: Number(m[3]) };
 }
 
-// True only if every push to the branch was the owner's and the history covers its whole life.
+// The owner's GitHub App, which queue workers act as (#114). REST calls it "<name>[bot]", which no person can be
+// called. GraphQL calls it "<name>", so there it also has to say it is a Bot.
+const BOT = 'sw-factory-worker';
+const isBot = u => u?.login === `${BOT}[bot]` || (u?.login === BOT && u?.__typename === 'Bot');
+
+// True only if every push to the branch was the owner's or their bot's and the history covers its whole life.
 // Commit authors are not used: anyone who can push can forge them. queue merge (#5) shares this.
 function onlyOwnerPushed(run, repo, branch, head, me) {
   const log = pages(run, `repos/${repo}/activity?ref=${encodeURIComponent('refs/heads/' + branch)}&per_page=100`);
   return log.some(e => e.activity_type === 'branch_creation')
     && log.some(e => e.after === head)
-    && log.every(e => e.actor?.login === me);
+    && log.every(e => e.actor?.login === me || isBot(e.actor));
 }
 
 function classify(run, repo, number, wanted) {
-  const me = api(run, 'user').login;
+  // The bot's login cannot ask who it is. A worker with that login works in the owner's repos only.
+  const me = process.env.QUEUE_BOT ? repo.split('/')[0] : api(run, 'user').login;
   const pr = api(run, `repos/${repo}/pulls/${number}`);
   const head = wanted ?? pr.head.sha;
   if (!/^[0-9a-f]{40}$/.test(head)) throw new Error('--head needs the full 40-character commit sha');
-  const is = u => u?.login === me;
+  const is = u => u?.login === me || isBot(u);
   const opened = is(pr.user);
   const involved = opened || pr.assignees.some(is) || pr.requested_reviewers.some(is)
     // GitHub drops you from requested_reviewers once you review; the timeline keeps the request.
@@ -73,7 +79,7 @@ function trustsDevelop(run, repo, pr, me) {
   if (pr.head.ref === 'develop' && pr.head.repo?.full_name === pr.base.repo.full_name) return false;
   try {
     return pages(run, `repos/${repo}/activity?ref=refs%2Fheads%2Fdevelop&per_page=100`)
-      .every(e => e.activity_type !== 'branch_creation' || e.actor?.login === me);
+      .every(e => e.activity_type !== 'branch_creation' || e.actor?.login === me || isBot(e.actor));
   } catch { return false; }
 }
 
@@ -330,7 +336,7 @@ async function start(spec, wanted, run = gh, autoPost = false) {
   return { ...out, draft, hash: approve, verdict, ...(notPosted && { notPosted }) };
 }
 
-module.exports = { verdictEvent, requestsChanges, asksOwner, strippedLines, identifies, parsePr, onlyOwnerPushed, classify, rules, buildPrompt, publicPart, compose, unsafe, runReviewer, post, hash, start, REVIEWER_ARGS, MAX_DIFF, VERDICT_RULE };
+module.exports = { BOT, isBot, verdictEvent, requestsChanges, asksOwner, strippedLines, identifies, parsePr, onlyOwnerPushed, classify, rules, buildPrompt, publicPart, compose, unsafe, runReviewer, post, hash, start, REVIEWER_ARGS, MAX_DIFF, VERDICT_RULE };
 
 if (require.main === module) {
   const [command, ...args] = process.argv.slice(2);

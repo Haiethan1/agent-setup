@@ -3,7 +3,7 @@ const q = require('./queue');
 const fs = require('fs'), path = require('path'), os = require('os');
 const { problem } = require('./clashes');
 const reviews = require('./reviews');
-const { requestsChanges, verdictEvent, onlyOwnerPushed } = require('../skills/review-pr/review');
+const { requestsChanges, verdictEvent, onlyOwnerPushed, isBot } = require('../skills/review-pr/review');
 
 const CAP = 12;
 const splitLines = text => String(text ?? '').split(/\r\n|[\r\n\u2028\u2029]/);
@@ -121,7 +121,7 @@ function whyFacts(run, repo, config, pr, full, failed = () => {}) {
   if (pr.draft) facts.push('draft');
   if (config.merge === false) facts.push('queue merge refuses this repo');
   const author = pr.user?.login;
-  if (author !== q.OWNER) facts.push(`opened by ${clean(author || 'unknown')}`);
+  if (author !== q.OWNER && !isBot(pr.user)) facts.push(`opened by ${clean(author || 'unknown')}`);
   if (pr.head?.repo?.full_name !== repo) facts.push('from a fork');
   if (config.merge !== false) {
     try {
@@ -141,7 +141,7 @@ function formatPr(run, name, config, { pr, after }, facts, status, clash) {
   const tags = [];
   if (after) tags.push(`after #${after}, then change its base to develop`);
   else if (base !== 'develop') tags.push(`base ${clean(base)}, not develop or an open PR`);
-  if (pr.user?.login !== q.OWNER) tags.push(`by ${clean(pr.user?.login || 'unknown')}`);
+  if (pr.user?.login !== q.OWNER && !isBot(pr.user)) tags.push(`by ${clean(pr.user?.login || 'unknown')}`);
   const header = `${name}#${pr.number}  ${clean(pr.title)}${tags.length ? `  (${tags.join('; ')})` : ''}`;
 
   const sections = extractSections(pr.body || '');
@@ -279,7 +279,7 @@ async function waiting(deps = {}) {
       const lines = ordered.map((item, i) => {
         const { pr } = item, full = fulls[i];
         const { status, facts, sha, asked, missingReview } = prReadiness({ run, repo, config, pr, full, check: checks[`p${pr.number}`], validName, validNumber, readRecord, reviewDir, missed });
-        if (full && !status.length && config.merge !== false && full.user?.login === q.OWNER && full.head?.repo?.full_name === repo && !full.draft && full.base?.ref === 'develop' && full.mergeable === true && pr.user?.login === q.OWNER && pr.head?.repo?.full_name === repo && !pr.draft && pr.base?.ref === 'develop')
+        if (full && !status.length && config.merge !== false && (full.user?.login === q.OWNER || isBot(full.user)) && full.head?.repo?.full_name === repo && !full.draft && full.base?.ref === 'develop' && full.mergeable === true && (pr.user?.login === q.OWNER || isBot(pr.user)) && pr.head?.repo?.full_name === repo && !pr.draft && pr.base?.ref === 'develop')
           ready.push({ name, pr, sha, admin: config.admin, facts, asked, missingReview, needs: extractSections(full.body || pr.body || '').needs.some(l => l.trim()) ? 'read its "Needs the owner" above first' : '' });
         return formatPr(run, name, config, { ...item, pr: { ...pr, body: full?.body ?? pr.body } }, facts, status, clashes[name]);
       });

@@ -10,6 +10,10 @@ const { Worker, isMainThread, parentPort, workerData } = require('worker_threads
 const q = require('./queue');
 const w = require('./workers');
 const issueLog = require('./issue-log');
+const { tokens } = require('./app-token');
+const { BOT } = require('../skills/review-pr/review');
+// Posted by this login or the workers' bot. "gh --json" does not say which logins are bots: this is for display only.
+const agents = c => c.viewerDidAuthor || c.author?.login === BOT;
 const rootName = path.basename(path.resolve(__dirname, '../..'));
 const VERSION = /^[0-9a-f]{40}$/.test(rootName) ? rootName : null;
 
@@ -76,12 +80,12 @@ function branchOf(key, trees) {
 }
 
 // The reviewer's last review comment, if any.
-const latestReview = (comments, who) => comments.filter(c => c.viewerDidAuthor && c.body.startsWith(`## Automated review (${who}`)).pop();
+const latestReview = (comments, who) => comments.filter(c => agents(c) && c.body.startsWith(`## Automated review (${who}`)).pop();
 
 // Why the posted reviews of this head are not all ok, or null. For the stage shown only: queue merge does not read comments.
 function problem(comments, head, required = ['Claude', 'Gemini']) {
   // Others with write access can edit the owner's comments, even a review's heading away, so any edit counts.
-  if (comments.some(c => c.viewerDidAuthor && c.includesCreatedEdit)) return 'a comment of yours on this PR was edited: read it, delete it, and review again';
+  if (comments.some(c => agents(c) && c.includesCreatedEdit)) return 'a comment of yours on this PR was edited: read it, delete it, and review again';
   const bad = required.filter(who => {
     const last = latestReview(comments, who);
     const verdicts = last ? last.body.match(/^VERDICT: .*$/gm) : null;
@@ -230,7 +234,7 @@ function server({ secret, dir = q.STATE_DIR, home = os.homedir(), run = cli, row
         const fresh = new URLSearchParams(query).has('fresh');
         let cachedIssue = issueCache.get(issue.key);
         if (!cachedIssue || Date.now() - cachedIssue.at > (fresh ? 10000 : 60000)) {
-          const value = inThread({ issue, state: q.readState(dir), dir, known: [secret] });
+          const value = inThread({ issue, state: q.readState(dir), dir, known: [secret, ...tokens(dir)] });
           cachedIssue = { at: Date.now(), value };
           issueCache.delete(issue.key); issueCache.set(issue.key, cachedIssue);
           if (issueCache.size > 100) issueCache.delete(issueCache.keys().next().value);
@@ -245,7 +249,7 @@ function server({ secret, dir = q.STATE_DIR, home = os.homedir(), run = cli, row
         // In a thread like the rest, so a huge log never delays "Stop all". Polls share a read that is still running.
         let read = logReads.get(issue.key);
         if (!read) {
-          read = logThread({ ...issue, repos: w.reposDir(dir), home, known: [secret] }).finally(() => logReads.delete(issue.key));
+          read = logThread({ ...issue, repos: w.reposDir(dir), home, known: [secret, ...tokens(dir)] }).finally(() => logReads.delete(issue.key));
           logReads.set(issue.key, read);
         }
         return send(res, 200, await read);

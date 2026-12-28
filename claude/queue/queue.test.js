@@ -437,6 +437,13 @@ async function main() {
     assert.strictEqual(state.merges.length, 0, `${label}: must not merge`);
   }
 
+  // The workers' bot (#114) may open and push; any other bot is a contributor.
+  const asBot = login => makeState('ValorantApp', s => { s.pr.user.login = login; s.activity.forEach(e => { e.actor = { login }; }); });
+  const botState = asBot('sw-factory-worker[bot]');
+  const botOut = await merge('ValorantApp#12', depsFor(botState));
+  assert.strictEqual(botOut.result, 'merged', botOut.reason);
+  assert.match((await merge('ValorantApp#12', depsFor(asBot('dependabot[bot]')))).reason, /contributors/);
+
   // Only a complete, eligible review that actually requests changes can send a PR back for a fix.
   for (const [label, mutate, fix, name = 'ValorantApp'] of [
     ['changes needed', s => { s.says.Claude = reply('changes needed'); }, true],
