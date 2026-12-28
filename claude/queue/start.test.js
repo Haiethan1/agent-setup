@@ -721,6 +721,7 @@ async function main() {
       assert.strictEqual(killed.length, closes ? 1 : 0, out.text);
       const record = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).workers['party-games#11'];
       assert.strictEqual(Boolean(record.reportedBlocked), marker.includes('blocked'), marker);
+      assert.ok(Date.parse(record.ended) >= Date.parse(record.started), marker);
       assert.ok(pings.includes(expected), `${marker}: expected ping ${JSON.stringify(expected)}, got ${JSON.stringify(pings)}`);
       assert.ok(out.text.includes(`it reported ${expected.split(': ')[1]} on the issue`), `${marker}: ${out.text}`);
     });
@@ -772,6 +773,53 @@ async function main() {
     const again = await w.start(undefined, deps);
     assert.strictEqual(launched.length, 2, again.text);
     assert.strictEqual(q.readState(dir).workers['party-games#11'].codex, true);
+  });
+  // #74: a finished issue approved again runs once more, and status says the same as the timer at every step.
+  await withDir(async dir => {
+    const q = require('./queue'), key = 'party-games#11';
+    const ready = at => ({ __typename: 'LabeledEvent', createdAt: at, actor: { login: OWNER }, label: { name: 'agent:ready', updatedAt: T0 } });
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    const issue = world.repos['party-games'].issues[11];
+    const { deps, launched, running } = makeDeps(world, dir);
+    const record = () => q.readState(dir).workers[key];
+    const put = over => {
+      const state = q.readState(dir);
+      Object.assign(state.workers[key], over);
+      fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+      running.clear();
+    };
+    const step = async (count, status, why) => {
+      const run = fakeGh(world);
+      const judged = q.plan([q.readRepo(run, 'party-games', q.readState(dir))], q.readState(dir)).judged.find(i => i.key === key);
+      assert.strictEqual(judged.status, status, why);
+      const out = await w.start(undefined, deps);
+      assert.strictEqual(launched.length, count, `${why}: ${out.text}`);
+      return judged.why;
+    };
+    await w.start(undefined, deps);
+    issue.labels.nodes = [{ name: 'agent:ready' }];
+    put({ finished: true, worked: 7e6 });
+    assert.match(await step(1, 'Held', 'an old record without an end'), /"queue start party-games#11"/);
+    put({ ended: '2026-12-03T10:00:00Z' });
+    assert.match(await step(1, 'Held', 'approved before the end'), /remove and add/);
+    issue.timelineItems.nodes.push(ready('2026-12-04T10:00:00Z'));
+    issue.labels.nodes.push({ name: 'agent:developing' });
+    put({ stopped: true });
+    await step(1, 'Developing', 'stopped stays stopped');
+    put({ stopped: undefined, reportedBlocked: true });
+    issue.closedByPullRequestsReferences.nodes = [{ number: 5, state: 'OPEN' }];
+    assert.match(await step(1, 'Waiting for you', 'blocked with an open PR'), /reported blocked/);
+    issue.closedByPullRequestsReferences.nodes = [];
+    await step(2, 'Ready', 'approved after the end');
+    assert.strictEqual(record().approved, '2026-12-04T10:00:00Z');
+    assert.ok(!record().finished && !record().ended && !record().worked && !record().reportedBlocked);
+    await w.start(undefined, deps);
+    assert.strictEqual(launched.length, 2, 'running');
+    put({ finished: true, ended: '2026-12-05T10:00:00Z' });
+    await step(2, 'Developing', 'one approval, one run');
+    put({ ended: '2026-12-04T09:59:58Z' });
+    await step(2, 'Developing', 'one approval, one run, also when this clock is behind GitHub');
+    put({ ended: '2026-12-05T10:00:00Z' });
   });
   // A fix round: the finished issue starts once more with its reviews, though its PR is open, under the usual gates.
   await withDir(async dir => {

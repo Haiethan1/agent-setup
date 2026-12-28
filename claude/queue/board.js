@@ -19,7 +19,7 @@ function releaseState(prs, compare) {
 // The timer never starts these again by itself.
 function halted(worker, status) {
   if (!worker || !['Developing', 'Ready', 'Reviewing', 'Blocked'].includes(status)) return false;
-  return Boolean(worker.stopped || (worker.finished && status !== 'Reviewing') || (!worker.finished && worker.handedOff && worker.parked));
+  return Boolean(worker.stopped || (worker.finished && status === 'Developing') || (!worker.finished && worker.handedOff && worker.parked));
 }
 
 function readBoard(state, { q = require('./queue'), waiting = require('./waiting'), login = q.DEPS.login } = {}) {
