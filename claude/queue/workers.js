@@ -429,7 +429,7 @@ function issueOf(spec) {
 }
 
 // Claude and its Codex helper carry the settings path. Each tool shell carries the sandbox path.
-const MARK = /(?:--settings |worker-shell --run )\S*\/workers\/(q-[a-z0-9-]+)\.(?:json|sb)/;
+const MARK = /(?:--settings |worker-shell --run )(?:(?! -|\.(?:json|sb)(?:\s|$)).)*?\/workers\/(q-[a-z0-9-]+)\.(?:json|sb)(?:\s|$)/;
 const processes = () => out('ps', ['-axww', '-o', 'pgid=,command='], { maxBuffer: 32 << 20 });
 const marked = ps => ps.split('\n').map(line => ({ group: Number(line.trim().split(' ')[0]), name: line.match(MARK)?.[1] })).filter(p => p.name);
 
@@ -1024,7 +1024,7 @@ const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = repo
   if (!/^[a-z0-9-]{1,23}$/i.test(name)) q.refuse(`${name}: a queue repo's name is at most 23 letters, digits or "-"`);
   // A link or a linked worktree would leave the real hooks and settings outside what the sandbox protects.
   const isDir = p => { try { return fs.lstatSync(p).isDirectory(); } catch { return false; } };
-  if (path.dirname(at) !== repos || !isDir(at) || !isDir(path.join(at, '.git'))) q.refuse(`${at} is not a checkout directly under ${repos}`);
+  if (real(path.dirname(at)) !== real(repos) || !isDir(at) || !isDir(path.join(at, '.git'))) q.refuse(`${at} is not a checkout directly under ${repos}`);
   // A running worker's sandbox was written without this repo, so it could still write its hooks.
   if ([...live()].some(n => n.startsWith('q-'))) q.refuse('workers are running: run this when none are');
   // A planted commondir or a linked config or hooks folder moves them out from under the sandbox.

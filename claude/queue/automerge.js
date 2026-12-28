@@ -7,8 +7,8 @@ const notify = require('./notify');
 const PORT = 47613; // one automerge at a time
 const PREFIX = { ValorantApp: 'VAL', 'party-games': 'PG' }; // how workers name their branches
 const RETRY_MS = 60 * 60 * 1000; // after a passing failure
-// Nothing about the PR has to change for these to pass: GitHub could not be read, or a reviewer gave no verdict.
-const PASSING = /^(could not check:|no \w+ review of head )/;
+// Nothing about the PR has to change for these to pass: GitHub could not be read, a reviewer gave no verdict, or develop was broken.
+const PASSING = /^(could not check:|no \w+ review of head |develop is broken:)/;
 
 const DEPS = {
   dir: q.STATE_DIR, login: q.DEPS.login, merge: q.merge, log: q.writeLog, now: Date.now,

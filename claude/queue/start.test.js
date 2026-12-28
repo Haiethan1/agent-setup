@@ -1563,8 +1563,13 @@ async function main() {
   {
     const hcLs = JSON.stringify({ terminals: [{ name: 'q-a-1', state: 'live' }, { name: 'q-a-2', state: 'exited' }] });
     const ps = ' 10 claude --permission-mode auto --settings /h/.claude/queue/workers/q-a-3.json --strict-mcp-config\n 11 node x.js q-a-4.json\n'
-      + ' 12 /bin/bash /x/worker-shell --run /h/.claude/queue/workers/q-a-5.sb sleep 1\n';
-    assert.deepStrictEqual([...w.liveNames(hcLs, ps)].sort(), ['q-a-1', 'q-a-3', 'q-a-5']);
+      + ' 12 /bin/bash /x/worker-shell --run /h/.claude/queue/workers/q-a-5.sb sleep 1\n'
+      + ' 13 claude --permission-mode auto --settings /Users/Jane Doe/.claude/queue/workers/q-a-6.json --strict-mcp-config\n'
+      + ' 14 /bin/bash /x/worker-shell --run /Users/Jane Doe/.claude/queue/workers/q-a-7.sb sleep 1\n'
+      + ' 15 claude --settings /tmp/other.json -p "see /h/.claude/queue/workers/q-a-8.json"\n'
+      + ' 16 /bin/bash /x/worker-shell --run /tmp/other.sb echo /h/.claude/queue/workers/q-a-9.sb\n'
+      + ' 17 claude --settings /tmp/other -p see /h/.claude/queue/workers/q-a-10.json\n';
+    assert.deepStrictEqual([...w.liveNames(hcLs, ps)].sort(), ['q-a-1', 'q-a-3', 'q-a-5', 'q-a-6', 'q-a-7']);
     assert.throws(() => w.liveNames('not json', ps));
   }
 
@@ -2443,6 +2448,12 @@ async function main() {
     queue.readRepo = () => ({});
     cp.execFileSync('git', ['-C', at, 'config', 'core.fsmonitor', 'planted']);
     try {
+      const reposLink = path.join(dir, 'code-link');
+      fs.symlinkSync(repos, reposLink);
+      const viaLink = await w.add(path.join(reposLink, 'toy'), { ...m.deps, repos: fs.realpathSync(repos) });
+      assert.ok(viaLink.ok, viaLink.text);
+      assert.ok(/not a checkout/.test((await w.add(path.join(reposLink, 'link'), { ...m.deps, repos: fs.realpathSync(repos) })).text));
+      fs.rmSync(path.join(dir, 'repos.json'));
       const added = await w.add(at, m.deps);
       assert.ok(added.ok && /core\.fsmonitor/.test(added.text) && /core\.sshcommand/i.test(added.text));
     }

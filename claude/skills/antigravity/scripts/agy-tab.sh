@@ -17,6 +17,6 @@ When done or stuck, report briefly with: hc send $HC_TERMINAL_ID \"<summary>\". 
   const e = process.env;
   process.stdout.write(JSON.stringify({ name: e.NAME, folder: e.FOLDER, focus: false,
     argv: [process.platform === "win32" ? "C:\\Program Files\\Git\\bin\\bash.exe" : "bash", "-c",
-      "f=$HOME/.config/agy-otel.env; [ -f $f ] && . $f; . \"$0\" && agy_login || { sleep 60; exit 6; }; exec agy \"$@\"",
+      "f=\"$HOME/.config/agy-otel.env\"; [ -f \"$f\" ] && . \"$f\"; . \"$0\" && agy_login || { sleep 60; exit 6; }; exec agy \"$@\"",
       e.COMMON, "--model", e.MODEL, "-i", e.TASK] }));')
 MSYS_NO_PATHCONV=1 herdr-app do tab.new "$j"

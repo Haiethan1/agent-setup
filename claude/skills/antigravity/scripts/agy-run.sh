@@ -75,11 +75,11 @@ q="$(gemini_quota)"
 if [[ -n "$q" ]]; then
   low="$(awk -F'\t' '{gsub("%","",$3); if (min=="" || $3+0<min) {min=$3+0; w=$2; r=$4}} END{print min "\t" w "\t" r}' <<<"$q")"
   pct="${low%%$'\t'*}"
-  if (( pct < min_quota )); then
+  if awk -v p="$pct" -v m="$min_quota" 'BEGIN{exit !(p+0 < m+0)}'; then
     echo "AGY_QUOTA_LOW: Gemini quota at ${pct}% (below ${min_quota}%). Not starting." >&2
     echo "$q" >&2
     exit 4
-  elif (( pct < warn_quota )); then
+  elif awk -v p="$pct" -v m="$warn_quota" 'BEGIN{exit !(p+0 < m+0)}'; then
     echo "AGY_QUOTA_WARN: Gemini quota at ${pct}%:" >&2; echo "$q" >&2
   fi
 else

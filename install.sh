@@ -62,8 +62,8 @@ done
 
 md="$HOME/.claude/CLAUDE.md"
 if ! grep -qsF "@$repo_md/claude/CLAUDE.md" "$md"; then
-  if [ -e "$md" ]; then keep "$md" CLAUDE.md; fi
-  if [ -e "$HOME/.claude/RTK.md" ]; then keep "$HOME/.claude/RTK.md" RTK.md; fi
+  if [ -e "$md" ] || [ -L "$md" ]; then keep "$md" CLAUDE.md; fi
+  if [ -e "$HOME/.claude/RTK.md" ] || [ -L "$HOME/.claude/RTK.md" ]; then keep "$HOME/.claude/RTK.md" RTK.md; fi
   printf '@%s/claude/CLAUDE.md\n\n## This machine\n- %s\n' "$repo_md" "$machine" > "$md"
 fi
 

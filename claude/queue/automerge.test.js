@@ -100,6 +100,11 @@ async function main() {
   assert.deepStrictEqual(await later(1), ['party-games#101']);
   assert.deepStrictEqual(await later(0), []);
   assert.deepStrictEqual(await later(1), ['party-games#101']);
+  issues[1].prs[0].headRefOid = 'broken-dev';
+  result = () => ({ result: 'refused', reason: 'develop is broken: only the fix for an urgent bug merges until it is green' });
+  assert.deepStrictEqual(await later(1), ['party-games#101']);
+  assert.deepStrictEqual(await later(0), []);
+  assert.deepStrictEqual(await later(1), ['party-games#101']);
   result = () => ({ result: 'unknown', reason: 'no answer to the merge' });
   assert.deepStrictEqual(await later(1), ['party-games#101']);
   const down = () => () => { throw new Error('GitHub is down'); };
