@@ -8,6 +8,7 @@ claude/queue/clashes.test.js
 claude/queue/notify.test.js
 claude/queue/queue.test.js
 claude/queue/report.test.js
+claude/queue/relocated.test.js
 claude/queue/start.test.js
 claude/queue/status.test.js
 claude/queue/test-home.test.js

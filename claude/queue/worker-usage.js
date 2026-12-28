@@ -20,9 +20,10 @@ if (require.main === module) {
   if (key && !input.agent_id && !fs.existsSync(told)) { // a subagent cannot close the issue
     const why = due(w.claudeUsage(), fs.existsSync(w.handoffFlag(q.STATE_DIR, w.workerName(key))));
     if (why) {
+      const note = w.notePath(key);
       fs.writeFileSync(told, '');
       console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse',
-        additionalContext: `Hand off now (${why}). Follow "Handoff" in the ship-issue skill; the note goes in ${w.notePath(key)}.` } }));
+        additionalContext: `Hand off now (${why}). Follow "Handoff" in the ship-issue skill; the note goes in ${note}.` } }));
     }
   }
 }

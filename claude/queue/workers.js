@@ -31,8 +31,19 @@ const ofRepo = repo => new RegExp(`^q-${repo.toLowerCase().replace(/\./g, '\\.')
 const real = p => { try { return fs.realpathSync(p); } catch { return p; } };
 const out = (command, args, options) => execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000, ...options });
 
-// The folder that holds the repo checkouts: the parent of agent-setup's main checkout.
-const reposDir = () => path.dirname(path.dirname(out('git', ['-C', ROOT, 'rev-parse', '--path-format=absolute', '--git-common-dir']).trim()));
+// This also determines what the worker sandbox protects: never guess it.
+const reposDir = (dir = q.STATE_DIR) => {
+  const file = path.join(dir, 'settings.json'), value = q.readSettings(dir).repos_dir;
+  const bad = why => q.refuse(`${file}: repos_dir ${JSON.stringify(value) ?? 'unset'} ${why}`);
+  if (typeof value !== 'string' || !path.isAbsolute(value)) bad('must be an absolute directory');
+  try { if (!fs.statSync(value).isDirectory()) bad('is not a directory'); }
+  catch (e) { if (e instanceof q.Refused) throw e; bad('is not a directory'); }
+  const missing = Object.keys(q.REPOS).filter(name => {
+    try { return !fs.statSync(path.join(value, name, '.git')).isDirectory(); } catch { return true; }
+  });
+  if (missing.length) bad(`lacks .git directories for: ${missing.join(', ')}`);
+  return fs.realpathSync(value);
+};
 
 // The limited login plus what a terminal program needs. git can only reach GitHub over HTTPS with that login.
 function workerEnv(env = process.env, login = q.limitedLogin) {
@@ -205,7 +216,8 @@ function profile({ home = os.homedir(), sock = process.env.SSH_AUTH_SOCK, root =
 }
 
 // Passed with --settings, so only workers get it.
-function workerSettings(paths = guarded(), repos = reposDir()) {
+function workerSettings(paths, repos = reposDir()) {
+  paths ??= guarded({ repos });
   const { secret, secretFiles, folders, files } = paths;
   const checkouts = Object.keys(q.REPOS).flatMap(r => [path.join(repos, r), path.join(repos, `${r}-wt`, '*')]);
   const project = [...checkouts.flatMap(c => [`Edit(/${c}/.claude/**)`, `Edit(/${c}/.git)`]), ...Object.keys(q.REPOS).map(r => `Edit(/${path.join(repos, r, '.git')}/**)`),
@@ -260,8 +272,7 @@ const recordPrompt = (key, record, dir, more) => prompt(key, { ...more, solo: re
 // Written by "queue handoff"; the worker's hook reads it.
 const handoffFlag = (dir, name) => path.join(dir, 'workers', `${name}.handoff`);
 
-function startCodexHelper({ repo, number, key, dir, name, paths, socket }) {
-  const repos = reposDir();
+function startCodexHelper({ repo, number, key, dir, name, paths, socket, repos }) {
   const checkout = path.join(repos, repo);
   const folder = path.join(fs.realpathSync(`${checkout}-wt`), `queue-${number}`);
   const original = identity(folder);
@@ -290,24 +301,25 @@ function worker(spec, deps = {}) {
   const files = path.join(dir, 'workers');
   fs.mkdirSync(files, { recursive: true, mode: 0o700 });
   const settings = path.join(files, `${record.name}.json`), sb = path.join(files, `${record.name}.sb`);
-  const paths = guarded();
-  fs.writeFileSync(settings, JSON.stringify(workerSettings(paths)));
   const skip = q.readSettings(dir).permissions[repo] === 'skip';
   const title = `${repo} #${number}`;
   const childEnv = { ...env(), QUEUE_WORKER: key, QUEUE_SB: sb };
   const brief = briefPath(dir, record.name);
   delete childEnv.QUEUE_CODEX;
-  let helper;
+  let helper, repos;
   try {
+    repos = reposDir(dir);
+    const paths = guarded({ repos });
+    fs.writeFileSync(settings, JSON.stringify(workerSettings(paths, repos)));
     const socket = CODEX.repos.includes(repo) ? socketPath(dir, record.name) : undefined;
-    fs.writeFileSync(sb, sandbox({ stateDir: dir, codexSocket: socket }));
+    fs.writeFileSync(sb, sandbox({ stateDir: dir, codexSocket: socket, repos }));
     // The script's own run, since a model can skip or misread the one in its prompt.
     const check = spawn(path.join(__dirname, 'worker-shell'), [`bash ${JSON.stringify(path.join(__dirname, 'preflight.sh'))}`], { env: childEnv, encoding: 'utf8', timeout: 60000 });
     const said = `${check.stdout || ''}${check.stderr || ''}`.trim();
     if (check.status !== 0 || !said.split('\n').includes('PREFLIGHT OK')) q.refuse(said || check.error?.message || 'preflight printed nothing');
     fs.writeFileSync(brief, briefText(key, q.approvedIssue(login(), repo, number, record.approved, record.runs)), { mode: 0o600 });
     if (socket) {
-      helper = startHelper({ repo, number, key, dir, name: record.name, paths, socket });
+      helper = startHelper({ repo, number, key, dir, name: record.name, paths, socket, repos });
       childEnv.QUEUE_CODEX = helper.socket;
     }
   } catch (e) {
@@ -320,7 +332,7 @@ function worker(spec, deps = {}) {
     return spawn('claude', [
       ...(skip ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'auto']),
       '--settings', settings, '--strict-mcp-config', '--remote-control', title, '--name', title,
-      recordPrompt(key, record, dir, { brief, codex: Boolean(helper && record.codex) }),
+      recordPrompt(key, record, dir, { brief, note: notePath(key, repos), codex: Boolean(helper && record.codex) }),
     ], { stdio: 'inherit', env: childEnv }).status ?? 1;
   } finally {
     helper?.close();
@@ -962,6 +974,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
   if (state.paused && !auto) q.refuse('paused: run "queue resume" first');
   const only = spec && issueOf(spec).key;
   if (auto && !state.on && !Object.values(state.workers).some(w => !w.finished && !w.handedOff && !w.stopped && !w.failed)) return [];
+  reposDir(dir);
   const settings = q.readSettings(dir);
   const running = live();
   let run, me;
@@ -1261,4 +1274,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')}${b === 'automerge' ? '' : ' (for new workers)'}`];
 });
 
-module.exports = { recordPrompt, fixRound, findingsPath, CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree, UNKNOWN_USAGE, weekGate, weekStop, weekPriorityGate, fiveGate, slotNames };
+module.exports = { reposDir, recordPrompt, fixRound, findingsPath, CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree, UNKNOWN_USAGE, weekGate, weekStop, weekPriorityGate, fiveGate, slotNames };

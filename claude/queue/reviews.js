@@ -14,6 +14,7 @@ const TOKEN = path.join('.gemini', 'antigravity-cli', 'antigravity-oauth-token-u
 // planted there could order an "ok", or an MCP server there could write the record. Its tools need a permission
 // nobody can give here; the sandbox and the missing login are for if one ran anyway.
 function isolate(base, real = os.homedir()) {
+  const sandbox = require('./workers').profile({ home: real, unread: [path.join(real, '.config', 'gh-worker')] });
   fs.mkdirSync(base, { recursive: true, mode: 0o700 });
   const home = fs.realpathSync(fs.mkdtempSync(path.join(base, 'gemini-')));
   const cwd = path.join(home, 'work');
@@ -23,13 +24,12 @@ function isolate(base, real = os.homedir()) {
   fs.mkdirSync(path.join(home, path.dirname(TOKEN)), { recursive: true });
   fs.symlinkSync(path.join(real, TOKEN), path.join(home, TOKEN)); // the sandbox hides the keychain, so agy reads this
   fs.writeFileSync(path.join(home, '.gemini', 'antigravity-unified-session'), ''); // without it agy ignores the token
-  const sandbox = require('./workers').profile({ home: real, unread: [path.join(real, '.config', 'gh-worker')] })
-    + `(allow file-write* (subpath ${JSON.stringify(home)}))\n`; // later rules win: its own HOME, inside the closed queue folder
+  const confined = sandbox + `(allow file-write* (subpath ${JSON.stringify(home)}))\n`; // later rules win: its own HOME, inside the closed queue folder
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(PATH|USER|LOGNAME|LANG|LC_\w+)$/.test(k)));
   return {
     home,
     // --no-server: a shared agy server would run outside the sandbox.
-    argv: (command, args) => ['-p', sandbox, command, ...args, '--no-server'],
+    argv: (command, args) => ['-p', confined, command, ...args, '--no-server'],
     options: { cwd, env: { ...env, HOME: home, TMPDIR: home, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' } },
     remove: () => fs.rmSync(home, { recursive: true, force: true }),
   };

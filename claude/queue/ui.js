@@ -53,7 +53,7 @@ const readLimits = () => new Promise((resolve, reject) => execFile(process.execP
   }));
 
 // The branch in a worker's folder, read as plain files: git run there would obey what the worker planted.
-function branchOf(key, trees = path.dirname(w.notePath(key))) {
+function branchOf(key, trees) {
   const number = key.split('#')[1];
   // Checked on the open file, which cannot be swapped; NONBLOCK so a planted pipe does not hang the page.
   const small = file => {
@@ -65,6 +65,7 @@ function branchOf(key, trees = path.dirname(w.notePath(key))) {
     } finally { fs.closeSync(fd); }
   };
   try {
+    trees ??= path.dirname(w.notePath(key));
     const dir = path.join(trees, `queue-${number}`);
     const records = small(path.join(dir, '.git')).match(/^gitdir: (.+)$/m)[1];
     return small(path.resolve(dir, records, 'HEAD')).match(/^ref: refs\/heads\/([\w./-]{1,100})\s*$/)?.[1] ?? null;

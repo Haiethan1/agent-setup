@@ -184,6 +184,8 @@ Errors that stop the job itself go to `~/.claude/queue/tick.err`. To remove it: 
 
 State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/settings.json`. Only one `queue status --comment` or worker command runs at a time (port `47610`), and one `queue merge` per repo (`47611`, `47612`). Automerge uses `47613`, clash checks use `47614`, and the web page uses `47620`.
 
+Set `"repos_dir"` in `settings.json` to the absolute folder containing all queue repo checkouts (each with a `.git` directory). The queue refuses to start until this is valid.
+
 ## Current limitations
 
 - **macOS only:** sandboxing uses `/usr/bin/sandbox-exec` and hides macOS keychain tools; Windows is not set up or tested.

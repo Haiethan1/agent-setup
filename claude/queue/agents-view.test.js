@@ -2,7 +2,8 @@
 require('./test-home');
 const assert = require('assert');
 const fs = require('fs'), os = require('os'), path = require('path');
-const { agentsView, formatText } = require('./agents-view');
+const { agentsView, formatText, defaultRepos } = require('./agents-view');
+const q = require('./queue'), w = require('./workers');
 
 function write(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -16,6 +17,22 @@ function withTemp(fn) {
 }
 
 function main() {
+  withTemp(dir => {
+    const home = path.join(dir, 'home'), state = path.join(home, '.claude', 'queue');
+    const root = path.join(dir, 'copy'), repos = path.join(dir, 'repos');
+    const settings = path.join(state, 'settings.json');
+    for (const value of [undefined, 12, 'relative', path.join(dir, 'missing'), repos]) {
+      write(settings, JSON.stringify({ repos_dir: value }));
+      if (value === repos) fs.mkdirSync(repos);
+      assert.throws(() => w.reposDir(state), e => e instanceof q.Refused && e.message.includes(settings) && e.message.includes('repos_dir'));
+      assert.deepStrictEqual(defaultRepos(root, home), [root]);
+    }
+    for (const name of Object.keys(q.REPOS)) fs.mkdirSync(path.join(repos, name, '.git'), { recursive: true });
+    write(settings, JSON.stringify({ repos_dir: repos }));
+    assert.strictEqual(w.reposDir(state), fs.realpathSync(repos));
+    assert.ok(defaultRepos(root, home).includes(path.join(fs.realpathSync(repos), Object.keys(q.REPOS)[0])));
+    assert.ok(w.guarded({ home, root, repos, env: { PATH: '' } }).folders.includes(path.join(repos, 'agent-setup')));
+  });
   withTemp(dir => {
     const home = path.join(dir, 'home');
     const root = path.join(dir, 'root');
