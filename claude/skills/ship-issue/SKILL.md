@@ -52,18 +52,20 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
 4. **Verify.** Claude runs every check `AGENTS.md` asks for, plus end-to-end tests for UI or server changes.
    Confirm a new test fails without the fix. Read the diff against the done-when list and send fixes back to whichever wrote it.
    Stuck after 3 rounds: stop and report.
+   Before the first review round, give evidence for each done-when item (test name, command and result, or
+   `file:line`). An item without evidence isn't done.
 5. **PR.** Commit, push and open it against the integration branch, with the issue link, what was verified,
    the verdict, anything skipped, and screenshots for UI changes. Name the writer on its own line: `Written by: Codex`,
-   `Written by: Gemini` or `Written by: Claude` (only when neither of the others wrote any of it). Use the headings `## Needs the owner`, `## QA`, `## Deploy steps`, `## Known limits` (only those that apply), which `queue waiting` reads. Never put pre-existing security or data-loss problems in the PR body or `## Known limits`.
+   `Written by: Gemini` or `Written by: Claude` (only when neither of the others wrote any of it). Put the step 4 evidence under `## Done when`. Use the headings `## Needs the owner`, `## QA`, `## Deploy steps`, `## Known limits` (only those that apply), which `queue waiting` reads. Never put pre-existing security or data-loss problems in the PR body or `## Known limits`.
 6. **Review** with the `review-pr` skill, passing the pushed head commit: two fresh reviewers, both posted on the PR.
    If it says the PR isn't the owner's alone, it saves a draft instead: hand off, the run can't merge it.
 7. **Fix.** Fix or answer on the PR only what this PR caused: major problems, security or data-loss problems, and
-   regressions must be fixed before merge. Other minor issues this PR causes stay in the posted review. Unfixed ones, and anything already there, are recorded, not posted elsewhere:
+   regressions must be fixed before merge (only the referee under "Stuck PRs" may overrule one). Other minor issues this PR causes stay in the posted review. Unfixed ones, and anything already there, are recorded, not posted elsewhere:
    in queue runs write them to the leftovers file named in the run message; in attended runs tell the owner in the
    session. Agents never post or file security or data-loss problems that were already there (only the owner may, with `queue file` on a private repo): not anywhere on GitHub (not in the PR
    body, `## Known limits`, issue comments, Report or `Lesson:` lines). A verdict covers only the commit it read, so a
-   push needs a new review. A missing verdict counts as changes needed. A third round needs no approval.
-   No agreement after 3 rounds: stop and ask the owner.
+   push needs a new review. A missing verdict counts as changes needed. A round is one reviewed head commit, and a third
+   round needs no approval. When two rounds end without agreement, follow "Stuck PRs" below instead of asking.
    If the repo's rules ask the owner to check the change before release, put a `## Check before release` section in
    the PR body: what changed, how to check it, any deploy step. The release PR is built from those sections.
 8. **Merge or hand off.** Merge only if the repo's merge policy allows it and the run didn't say leave open, and only
@@ -77,6 +79,33 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
 
    The owner saying "merge it" does not replace a review: get the reviews first, or they merge it themselves. Never work
    around the hook or the queue, and never change rulesets or checks.
+
+## Stuck PRs
+
+When two review rounds end without agreement (the second still asks for changes, or you dispute a finding):
+
+1. **Referee.** A fresh Agent, `model: opus`, read-only. Never Fable: it needs paid usage credits, and the run stops
+   on a billing dialog. Give it the diff, the done-when list and the open findings. It marks each one **fix now**,
+   **follow-up** or **known limit**, with a reason, and gives no `VERDICT:` line. It may overrule a blocker, except a
+   security or data-loss problem this PR causes: there take the cautious option.
+2. **Design blocker:** get a second model's proposal (Codex or Gemini), take the most cautious reversible option, and
+   record it and why in the PR body.
+3. Post the rulings as one PR comment headed `## Referee ruling`, naming the commit, with the same checks as a
+   posted review (`review-pr`). List every overruled blocker and accepted limit under `## Known limits` too.
+   A follow-up goes to the leftovers file (queue runs) or to the owner in the session, never to a new issue.
+4. Fix the "fix now" findings and review the new head (`review-pr` says how accepted limits reach the reviewers).
+   When the only objections left are ones the referee ruled not to fix now, the review step is done.
+5. Still stuck: cut the disputed part, ship the rest, and record the remainder as a follow-up. If it can't be cut, or
+   what is left is a security or data-loss problem this PR causes, leave the PR open under `## Needs the owner`.
+
+None of this changes who merges: the repo's merge policy and `queue merge`'s own reviews still apply. The owner
+still decides anything that can't be undone, secrets, and loosening a security rule.
+
+**Learn from it.** A PR with more than two rounds gets this line, on its own, in its body:
+`Rounds cause: <unclear done-when | weak first draft | design | moved requirements | reviewer noise>`.
+Then fix the cause where it will stick: a test or hook if possible, else a skill or `REVIEW.md` rule, else
+`knowledge/`. A fix outside this PR's scope is a follow-up. Lessons need the owner's approval and are batched into one
+weekly PR to agent-setup. To count rounds and causes: `node ~/.claude/skills/review-pr/rounds.js <owner/repo>`.
 
 ## Release runs
 
