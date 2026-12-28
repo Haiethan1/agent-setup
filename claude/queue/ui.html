@@ -37,10 +37,13 @@
   .needs .lane-head { color:var(--accent);border-color:var(--accent) }
   .review .lane-head { color:var(--gold);border-color:var(--gold) }
   .ready .lane-head { color:var(--green);border-color:var(--green) }
-  .card { background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-top:10px;display:grid;gap:8px;min-width:0 }
+  .card { background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-top:10px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0 }
   .card strong,.reason,.banner,.panel li { overflow-wrap:anywhere }
   .card-top,.card-bottom { white-space:nowrap }
   .card-top { flex-wrap:wrap }
+  /* a repo name longer than its line is cut, never left to push the page sideways */
+  .filters button,.mobile-filters button,.card-top a,.panel .nowrap { max-width:100%;overflow:hidden;text-overflow:ellipsis }
+  .panel .nowrap { display:inline-block;vertical-align:bottom }
   .needs .card { background:var(--soft);border-color:var(--accent) }
   .card-top,.card-bottom { display:flex;justify-content:space-between;gap:8px;align-items:center }
   .card-bottom .card-age { margin-left:auto }
@@ -71,7 +74,7 @@
     .usage-reset { position:absolute;top:100%;left:0;z-index:2;width:max-content;max-width:calc(100vw - 32px);white-space:normal;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:4px 8px }
   }
   .usage-note { color:var(--muted);font-size:.8rem;overflow-wrap:anywhere }
-  .settings-panel { max-width:850px;display:grid;gap:18px }
+  .settings-panel { max-width:850px;display:grid;grid-template-columns:minmax(0,1fr);gap:18px }
   .setting { display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid var(--line);padding:12px 0 }
   .setting-controls { display:flex;flex-wrap:wrap;gap:8px }
   pre { white-space:pre-wrap;overflow-wrap:anywhere;font: .85rem/1.5 ui-monospace,SFMono-Regular,Consolas,monospace }
@@ -98,7 +101,7 @@
   aside .repo-filters,aside .usage { display:none }
   main { padding:20px 16px }
   .mobile-filters { display:flex;flex-wrap:wrap;gap:8px;margin-top:16px }
-  .mobile-filters button { flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis }
+  .mobile-filters button { flex:none }
   .lanes { display:flex;flex-direction:column }
   .needs { order:-1 }
   .lower { grid-template-columns:repeat(2,minmax(0,1fr)) }
@@ -297,7 +300,7 @@ function usage(target,limits) {
           row.setAttribute('aria-expanded','false')
         }
       };
-      row.onmouseleave=()=>div.classList.remove('dismissed');
+      div.onmouseleave=()=>div.classList.remove('dismissed');
       row.onblur=()=> {
         div.classList.remove('open','dismissed');
         row.setAttribute('aria-expanded','false')
@@ -349,8 +352,7 @@ function card(i) {
   why.className='reason';
   const bottom=el('div');
   bottom.className='card-bottom meta';
-  const pr=i.pr?link(i.pr.url,'PR #'+i.pr.number):el('span','');
-  if(i.pr)bottom.append(pr);
+  if(i.pr)bottom.append(link(i.pr.url,'PR #'+i.pr.number));
   if(age(i.since))bottom.append(Object.assign(el('span',age(i.since)),{ className:'card-age' }));
   c.append(top,title,why);
   if(bottom.children.length)c.append(bottom);

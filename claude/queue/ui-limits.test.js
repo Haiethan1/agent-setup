@@ -87,7 +87,7 @@ test('board rendering shows unreadable repos and blocked worker actions safely',
   const agedCard = context.card({ key: 'good#3', title: 'Aged', column: 'working', since: Date.now() - 3600000 });
   assert.equal(agedCard.children.at(-1).children[0].className, 'card-age');
   assert.match(html, /\.card-bottom\s+\.card-age\s*\{\s*margin-left:auto/);
-  assert.match(html, /\.mobile-filters button\s*\{[^}]*max-width:100%[^}]*overflow:hidden[^}]*text-overflow:ellipsis/);
+  assert.match(html, /\.filters button,\.mobile-filters button,\.card-top a,\.panel \.nowrap\s*\{[^}]*max-width:100%[^}]*overflow:hidden[^}]*text-overflow:ellipsis/);
   assert.doesNotMatch(html, /\binnerHTML\b|\sstyle=/);
 });
 
