@@ -40,7 +40,7 @@ Run from the directory the agent should work in:
   `AGY_ALLOW_OTHER_GEMINI=1` (when Helium is unavailable), `AGY_MIN_QUOTA` (default 3), `AGY_WARN_QUOTA` (default 25).
 - Exit codes: 0 ok, 1 agy error or empty/invalid response, 2 usage, 3 model id gone, 4 quota low/exhausted,
   5 model refused, 6 limited GitHub login missing.
-- **Tracking jobs:** run each `agy-hc.sh` or queue worker job as its own Bash call with `run_in_background: true`, redirecting JSON
+- **Tracking jobs:** run each `agy-hc.sh` or queue worker job as its own Bash call with `run_in_background: true` (or a generous `timeout`), redirecting JSON
   to a scratchpad file (`... > "$S/job.json"`). Never background with a trailing `&` inside a script (you lose the
   completion notification). An empty file means still running (`pgrep agy` or `git status`). Wait for the notification;
   don't poll or sleep, then read the JSON and `git diff --stat` and review. Give parallel write jobs their own git worktree (`git worktree add <scratchpad>/wt-x -b <branch>`).
