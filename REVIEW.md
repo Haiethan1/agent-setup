@@ -24,6 +24,12 @@ Report only real problems. Give each finding a file:line and a concrete failure.
 | Already there | Ordinary bug | Recorded locally, never posted on the PR |
 | Already there | Security or data loss | Raised privately to the owner; agents never post or file it. Only the owner may file it, with `queue file`, on a repo GitHub confirms is private |
 
+One exception to "Fixed before merge": after two review rounds without agreement, the
+referee in ship-issue's "Stuck PRs" may rule that a major problem or regression is not fixed
+now. It is listed under Known limits (queue runs record it locally). The referee never
+overrules security or data loss this PR causes. Reviewers still report and judge every
+finding by the table; the session applies the ruling, and `queue merge` does not.
+
 The last column records the owner's decisions of 2026-12-28 (PR #146); neither is a finding.
 
 End the review with exactly one of these lines:
