@@ -420,8 +420,9 @@ async function merge(spec, deps = {}) {
     outcome = { result: 'refused', reason: e instanceof Refused ? e.message : `could not check: ${firstLine(e)}` };
     if (e instanceof Refused && e.fix) Object.assign(outcome, { fix: true, findings: e.findings });
   } finally {
-    if (outcome?.result === 'refused') try { post?.(); } catch (e) { log({ ...at, result: 'error', reason: `could not post the reviews: ${firstLine(e)}` }); }
+    // First: posting can stall, and the owner is told at once.
     try { await raise?.(); } catch (e) { log({ ...at, result: 'error', reason: `could not raise a private finding: ${firstLine(e)}` }); }
+    if (outcome?.result === 'refused') try { post?.(); } catch (e) { log({ ...at, result: 'error', reason: `could not post the reviews: ${firstLine(e)}` }); }
     held?.close();
   }
   const { findings, ...logged } = outcome;

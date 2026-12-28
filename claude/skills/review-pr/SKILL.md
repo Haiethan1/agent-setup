@@ -59,7 +59,7 @@ and keep it out of any commit, because agy and Codex may not read the scratchpad
 If the second reviewer can't run or returns no review (quota, error, timeout), use the other one unless it wrote the change. If neither
 is allowed, post the Claude review alone and say why. (`queue merge` runs its own reviews and decides for itself whether one is enough.)
 
-Before posting a review by hand, cut everything from a line that is `ALREADY-THERE` or `PRIVATE-FINDING` to the end (keep the `VERDICT:` line) and give that part to the owner or record it locally (in queue runs, in the leftovers file). If there is a `PRIVATE-FINDING`, do not post that review at all: tell the owner at once.
+Before posting a review by hand, cut everything from a line that is `ALREADY-THERE` or `PRIVATE-FINDING` (in any spelling or case) to the end (keep the `VERDICT:` line) and give that part to the owner or record it locally (in queue runs, in the leftovers file). If there is a `PRIVATE-FINDING`, do not post that review at all: tell the owner at once.
 
 Post each remaining review as a comment via the `pr-reply` skill (automated footer naming the writer), headed
 `## Automated review (Claude <model>)`, `(Gemini)` or `(Codex)`, naming the commit, after checking it for secrets, host names

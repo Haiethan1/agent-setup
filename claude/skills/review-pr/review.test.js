@@ -652,11 +652,11 @@ if (mode === 'clean' || mode === 'sonnet') {
     }
 
     // Markers written slightly differently still hold the text back.
-    for (const marker of ['PRIVATE\u{2011}FINDING', 'PRIVATE\u{2013}FINDING', 'PRIVATE_FINDING', 'PRIVATE FINDING', '## Private-Finding:']) {
+    for (const marker of ['PRIVATE\u{2011}FINDING', 'PRIVATE\u{2013}FINDING', 'PRIVATE_FINDING', 'PRIVATE FINDING', '## Private-Finding:', '**PRIVATE**-**FINDING**', 'PRI**VATE**-FINDING', 'PRIVATE-\x1b[1mFINDING']) {
       const part = require('./review').publicPart(`ok\n${marker}\nHIDDEN\nVERDICT: ok`);
       assert.ok(part.secret && !part.text.includes('HIDDEN'), marker);
     }
-    assert.ok(!require('./review').publicPart('ok\n## ALREADY-THERE (ordinary)\nOLD\nVERDICT: ok').text.includes('OLD'));
+    assert.ok(!require('./review').publicPart('ok\n## Already-there (ordinary)\nOLD\nVERDICT: ok').text.includes('OLD'));
 
     // (i) start: mine:true with autoPost (claude must never be spawned, nothing posted)
     fs.rmSync(marker, { force: true });

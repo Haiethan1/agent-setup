@@ -147,8 +147,9 @@ function publicPart(review) {
   const lines = review.split(lineBreak);
   const bare = line => withoutControls(line.normalize('NFKC')).replace(/[*_`~\\]/g, '');
   // Near misses count (other dashes, "_", a space): when in doubt it is not posted.
-  const flags = line => /private[^\p{L}\p{N}]{0,3}finding/iu.test(line.normalize('NFKC')) || /PRIVATEFINDING/.test(bare(line));
-  const old = line => /^\W*ALREADY[\W_]*THERE\b/.test(bare(line)) || /^\W*already[\W_]*there\W*$/i.test(bare(line));
+  const loose = /private[^\p{L}\p{N}]{0,3}finding/iu; // as typed, and without its decoration
+  const flags = line => loose.test(line.normalize('NFKC')) || loose.test(bare(line));
+  const old = line => /^\W*already[\W_]*there\b/i.test(bare(line));
   const at = lines.findIndex(line => flags(line) || old(line));
   const secret = lines.some(flags);
   if (at < 0) return { secret, text: review };

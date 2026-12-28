@@ -472,12 +472,14 @@ function parseFindings(text) {
     const cleaned = cleanFinding(entry, 1200);
     if (!cleaned || /^(?:none(?:\s+found)?|n\/a)\.?$/i.test(cleaned)) continue;
     const tagMatch = cleaned.match(/^\[([^\]]+)\]\s*(.*)$/);
-    const isPrivate = !(tagMatch && tagMatch[1].trim().toLowerCase() === 'bug') || PRIVATE_TAG.test(cleaned);
+    const isPrivate = !(tagMatch && tagMatch[1].trim().toLowerCase() === 'bug') || PRIVATE_TAG.test(entry); // the whole item, before any cut
     const rest = cleanFinding(tagMatch ? tagMatch[2] : cleaned, 1120);
     if (!rest || /^(?:none(?:\s+found)?|n\/a)\.?$/i.test(rest)) continue;
     const sep = rest.match(/ — /) || rest.match(/ - /);
     const title = cleanFinding(sep ? rest.slice(0, sep.index) : rest, 120);
-    const body = sep ? cleanFinding(rest.slice(sep.index + sep[0].length), 1000) : '';
+    // A title that had to be cut keeps the whole text in the body.
+    const long = (sep ? sep.index : rest.length) > 120;
+    const body = long ? cleanFinding(rest, 1000) : sep ? cleanFinding(rest.slice(sep.index + sep[0].length), 1000) : '';
     if (title) items.push({ title, body, private: isPrivate });
   }
   return items;
@@ -1431,12 +1433,13 @@ const file = (spec, num, deps) => locked({ ...PATIENT, ...deps }, async (d, stat
     created = q.api(run, `repos/${q.OWNER}/${repo}/issues`, '-X', 'POST', '-f', `title=${title}`, '-f', `body=${body}`, '-f', 'labels[]=found-by-agent');
   } catch (e) {
     // stderr only: the error message repeats our POST arguments, which are worker text.
+    const why = String(e.stderr || '').trim().split('\n')[0] || 'gh failed';
     if (/^gh: .*\(HTTP 4(?!08)\d\d\)\s*$/m.test(e.stderr || '')) {
       delete item.filing;
       save();
-      q.refuse(`could not file ${key} finding ${num} (${q.firstLine(e)}); nothing was created, retry once fixed`);
+      q.refuse(`could not file ${key} finding ${num} (${why}); nothing was created, retry once fixed`);
     }
-    q.refuse(`could not confirm filing ${key} finding ${num} (${q.firstLine(e)}); the issue may already exist on GitHub — check before filing manually`);
+    q.refuse(`could not confirm filing ${key} finding ${num} (${why}); the issue may already exist on GitHub — check before filing manually`);
   }
   delete item.filing;
   item.issue = created.number;
