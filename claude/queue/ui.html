@@ -1,192 +1,442 @@
 <!doctype html>
 <html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Queue</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Queue</title>
 <style nonce="NONCE">
-  :root { color-scheme: light dark; --bg:#faf9f5; --surround:#f0eee6; --card:#fffefa; --text:#3d3929; --muted:#70695e; --line:#ddd9ce; --accent:#d97757; --button:#a84225; --focus:#a84225; --accent-soft:#f8e9e1; }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg:#262624; --surround:#30302e; --card:#30302e; --text:#faf9f5; --muted:#c4bdb1; --line:#55534d; --accent:#d97757; --button:#a84225; --focus:#d97757; --accent-soft:#49342d; }
+  :root { color-scheme:light dark;--bg:#faf9f5;--side:#f0eee6;--card:#fffefa;--text:#3d3929;--muted:#70695e;--line:#ddd9ce;--accent:#a84225;--soft:#f8e9e1;--blue:#386f9f;--gold:#947019;--green:#397449 }
+  @media(prefers-color-scheme:dark) {
+    :root { --bg:#262624;--side:#30302e;--card:#30302e;--text:#faf9f5;--muted:#c4bdb1;--line:#55534d;--accent:#f0a184;--soft:#43322b;--blue:#8fbdea;--gold:#e6b85c;--green:#95cd9b }
   }
-  * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 system-ui,-apple-system,BlinkMacSystemFont,sans-serif; }
-  .shell { max-width:1180px; margin:auto; padding:24px 16px 48px; }
-  h1,h2,h3,p { margin:0; }
-  h1,h2 { font-family:Georgia,serif; letter-spacing:-.025em; }
-  h1 { font-size:2.6rem; line-height:1.1; }
-  h2 { font-size:1.45rem; line-height:1.2; }
-  h3 { font-size:1rem; }
-  .top { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:20px; }
-  .eyebrow { color:var(--muted); font-size:.7rem; font-weight:750; letter-spacing:.1em; margin-bottom:6px; text-transform:uppercase; }
-  #message { color:var(--muted); font-size:.875rem; margin-top:8px; overflow-wrap:anywhere; }
-  .layout { display:grid; gap:12px; }
-  .panel { min-width:0; padding:20px; border:1px solid var(--line); border-radius:16px; background:var(--card); }
-  .command { background:var(--surround); }
-  .section-head { display:flex; justify-content:space-between; align-items:center; gap:12px; }
-  .state { border-radius:999px; background:var(--accent-soft); padding:7px 12px; font-size:.85rem; }
-  .actions,.input-row { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
-  button,input,select { min-height:44px; max-width:100%; border:1px solid var(--line); background:var(--card); color:var(--text); font:inherit; padding:9px 14px; }
-  button { border-radius:999px; cursor:pointer; font-weight:650; }
-  input,select { border-radius:12px; min-width:0; }
-  button:hover { border-color:var(--accent); }
-  button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
-  .primary { background:var(--button); border-color:var(--button); color:#fff; }
-  .input-row input { flex:1 1 150px; }
-  label { font-weight:650; }
-  .field-label { display:block; margin-top:14px; }
-  pre { white-space:pre-wrap; overflow-wrap:anywhere; font: .875rem/1.5 ui-monospace,SFMono-Regular,monospace; }
-  #limit-gate:empty { display:none; }
-  #limit-gate { margin:12px 0 0; }
-  .result { position:fixed; z-index:10; right:16px; bottom:max(16px, env(safe-area-inset-bottom)); left:16px; max-width:700px; margin:auto; }
-  .result.active { display:flex; align-items:flex-start; gap:12px; padding:12px; border:1px solid var(--line); border-radius:16px; background:var(--card); box-shadow:0 4px 20px #0003; }
-  #output { min-width:0; flex:1; max-height:30vh; overflow:auto; margin:0; }
-  #output:empty { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
-  ul { padding-left:1.25rem; margin:12px 0 0; }
-  li { overflow-wrap:anywhere; margin-bottom:10px; }
-  a { color:inherit; }
-  #board section { margin-top:20px; }
-  #board section > p { color:var(--muted); margin-top:6px; overflow-wrap:anywhere; }
-  .columns { display:grid; gap:8px; margin-top:12px; }
-  .columns details { min-width:0; border:1px solid var(--line); border-radius:12px; background:var(--bg); padding:0 12px; }
-  .columns summary { min-height:44px; display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:650; text-transform:capitalize; }
-  .columns summary::before { content:'▸'; color:var(--accent); }
-  .columns details[open] summary::before { content:'▾'; }
-  .columns ul { margin:0 0 12px; }
-  .setting { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:14px 0; border-bottom:1px solid var(--line); }
-  .setting-controls { display:flex; flex-wrap:wrap; gap:8px; }
-  .setting input { width:90px; }
-  .forget { margin-top:16px; }
-  #login { max-width:520px; }
-  #login label { display:block; overflow-wrap:anywhere; }
-  [hidden] { display:none !important; }
-  @media (min-width:700px) { .columns { grid-template-columns:repeat(3,minmax(0,1fr)); } }
-  @media (min-width:850px) {
-    .layout { grid-template-columns:2fr 1fr; align-items:start; }
-    .command,.board,.next,.issue,.settings { grid-column:1 / -1; }
-    .workers { grid-column:1; }
-    .usage { grid-column:2; grid-row:2; }
+  * { box-sizing:border-box }
+  body { margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,sans-serif }
+  h1,h2,h3,p { margin:0 }
+  h1 { font:2rem/1.15 Georgia,serif }
+  h2,h3 { font-size:1rem }
+  button,input,select { font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);min-height:44px;padding:8px 14px;border-radius:22px }
+  button { cursor:pointer;font-weight:650 }
+  button:hover { border-color:var(--accent) }
+  a { color:inherit }
+  button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible { outline:3px solid var(--accent);outline-offset:2px }
+  .primary { background:#b8502f;color:white;border-color:#b8502f }
+  .shell { display:grid;grid-template-columns:220px minmax(0,1fr);min-height:100vh }
+  aside { background:var(--side);padding:24px 16px;display:flex;flex-direction:column;gap:20px }
+  aside h2 { font:1.5rem Georgia,serif }
+  nav,.filters { display:flex;flex-direction:column;gap:4px }
+  nav button,.filters button { text-align:left;background:transparent;border-color:transparent }
+  button.selected { background:var(--card);border-color:var(--line) }
+  main { padding:32px;min-width:0 }
+  .top { display:flex;justify-content:space-between;gap:16px;align-items:start }
+  .actions { display:flex;flex-wrap:wrap;gap:8px }
+  .muted,.meta { color:var(--muted) }
+  .meta { font-size:.85rem }
+  .banner { margin-top:16px;background:var(--soft);border:1px solid var(--accent);border-radius:12px;padding:14px }
+  .banner button { margin-top:8px }
+  .lanes { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-top:28px }
+  .lane { min-width:0 }
+  .lane-head { display:flex;justify-content:space-between;border-bottom:2px solid var(--blue);padding-bottom:8px;color:var(--blue) }
+  .needs .lane-head { color:var(--accent);border-color:var(--accent) }
+  .review .lane-head { color:var(--gold);border-color:var(--gold) }
+  .ready .lane-head { color:var(--green);border-color:var(--green) }
+  .card { background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-top:10px;display:grid;gap:8px;overflow-wrap:anywhere }
+  .needs .card { background:var(--soft);border-color:var(--accent) }
+  .card-top,.card-bottom { display:flex;justify-content:space-between;gap:8px;align-items:center }
+  .reason { color:var(--blue);font-weight:600 }
+  .needs .reason { color:var(--accent) }
+  .review .reason { color:var(--gold) }
+  .ready .reason { color:var(--green) }
+  .card a.action { display:inline-flex;align-items:center;min-height:44px;border-radius:22px;padding:0 14px;background:#b8502f;color:white;text-decoration:none }
+  .lower { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:24px }
+  .lower details,.note,.panel { background:var(--side);border-radius:12px;padding:14px }
+  .note { margin-top:10px;border:1px dashed var(--accent) }
+  summary { cursor:pointer;min-height:44px;font-weight:650 }
+  progress { width:100%;height:6px;accent-color:var(--muted) }
+  .usage-row { margin:12px 0 }
+  .settings-panel { max-width:850px;display:grid;gap:18px }
+  .setting { display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;border-bottom:1px solid var(--line);padding:12px 0 }
+  .setting-controls { display:flex;flex-wrap:wrap;gap:8px }
+  pre { white-space:pre-wrap;overflow-wrap:anywhere }
+  .result.active { position:fixed;bottom:16px;right:16px;left:16px;margin:auto;max-width:700px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;gap:12px;z-index:5 }
+  .result pre { flex:1;max-height:30vh;overflow:auto }
+  .login { max-width:520px;padding:24px }
+  .mobile-filters { display:none }
+  [hidden] { display:none!important }
+  @media(max-width:900px) {
+    .shell { display:block }
+  aside { padding:12px 16px }
+  aside h2 { display:none }
+  nav { flex-direction:row }
+  aside .repo-filters,aside .usage { display:none }
+  main { padding:20px 16px }
+  .mobile-filters { display:flex;overflow:auto;gap:8px;margin-top:16px }
+  .lanes { display:flex;flex-direction:column }
+  .needs { order:-1 }
+  .lower { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .top { flex-direction:column }
+  .actions { width:100% }
+  .actions button { flex:1 }
+  .mobile-usage { display:block!important;margin-top:24px }
   }
 </style>
 <div class="shell">
-<header class="top"><div><p class="eyebrow">Workspace / Operations</p><h1>Queue</h1><p id="message" role="status"></p></div></header>
-<form id="login" class="panel" hidden>
-  <label for="token">Token (on the Mac, in ~/.claude/queue/ui-token)</label>
-  <div class="input-row"><input id="token" type="password" autocomplete="current-password" required><button class="primary">Open</button></div>
-</form>
-<main id="main" class="layout" hidden>
-  <section class="panel command" aria-labelledby="command-title">
-    <div class="section-head"><div><p class="eyebrow">Queue control</p><h2 id="command-title">Queue controls</h2></div><strong id="running" class="state"></strong></div>
-    <div class="actions"><button class="primary" data-run="start">Start</button><button data-run="stop">Stop all</button><button data-run="pause">Pause</button><button data-run="resume">Resume</button><button id="refresh">Refresh</button></div>
-  </section>
-  <section class="panel workers" aria-labelledby="workers-title"><p class="eyebrow">In progress</p><h2 id="workers-title">Workers</h2><ul id="workers"></ul></section>
-  <section class="panel usage" aria-labelledby="usage-title"><p class="eyebrow">Capacity</p><h2 id="usage-title">Usage limits</h2><p id="limit-gate"></p><ul id="limits"></ul></section>
-  <section class="panel board" aria-labelledby="board-title"><p class="eyebrow">Release tracking</p><h2 id="board-title">Release board</h2><div id="board"></div></section>
-  <section class="panel next" aria-labelledby="next-title"><p class="eyebrow">Up next</p><h2 id="next-title">Next issues and skipped ones</h2><pre id="status"></pre></section>
-  <section class="panel issue" aria-labelledby="issue-title"><p class="eyebrow">Direct control</p><h2 id="issue-title">One issue</h2><label class="field-label" for="issue">Issue key (repo#number)</label><div class="input-row"><input id="issue" autocapitalize="off" autocorrect="off"><button data-issue="start">Start it</button><button data-issue="stop">Stop it</button></div></section>
-  <section class="panel settings" aria-labelledby="settings-title"><p class="eyebrow">Preferences</p><h2 id="settings-title">Settings</h2><pre id="settings"></pre>
-    <div class="setting"><label for="max">Workers at once</label><div class="setting-controls"><select id="max"><option>1</option><option>2</option><option>3</option></select><button id="set-max">Set</button></div></div>
-    <div class="setting"><label for="repo">Permissions for</label><div class="setting-controls"><select id="repo"></select><select id="mode" aria-label="Permission mode"><option>auto</option><option>skip</option></select><button id="set-mode">Set</button></div></div>
-    <div class="setting"><label for="stop">Weekly stop % until reset</label><div class="setting-controls"><input id="stop" type="number" min="90" max="100" value="90"><button id="set-stop">Set</button></div></div>
-    <button class="forget" id="forget">Forget the token on this device</button>
-  </section>
-  <div id="result" class="result"><pre id="output" role="status"></pre><button id="dismiss-output" type="button" hidden>Dismiss</button></div>
-</main>
+  <aside>
+    <h2>Queue</h2>
+    <nav aria-label="Navigation">
+      <button id="nav-board" class="selected">Board</button>
+      <button id="nav-settings">Settings</button>
+    </nav>
+    <div class="repo-filters">
+      <h3>Repos</h3>
+      <div id="filters" class="filters"></div>
+    </div>
+    <div class="usage">
+      <h3>Usage, % used</h3>
+      <div id="limits"></div>
+    </div>
+  </aside>
+  <main>
+    <p id="message" role="status" class="muted"></p>
+    <form id="login" class="login" hidden>
+      <label for="token">Token (on the Mac, in ~/.claude/queue/ui-token)</label>
+      <div class="actions">
+        <input id="token" type="password" autocomplete="current-password" required>
+        <button class="primary">Open</button>
+      </div>
+    </form>
+    <div id="main" hidden>
+      <div id="board-view">
+        <header class="top">
+          <div>
+            <h1 id="headline">Reading</h1>
+            <p id="running" class="muted"></p>
+          </div>
+          <div class="actions">
+            <button id="refresh">Refresh</button>
+            <button id="pause">Pause</button>
+            <button data-run="stop">Stop all</button>
+            <button class="primary" data-run="start">Start next</button>
+          </div>
+        </header>
+        <div id="mobile-filters" class="mobile-filters"></div>
+        <div id="errors"></div>
+        <div id="limit-gate" class="banner" hidden></div>
+        <div id="board" class="lanes"></div>
+        <div id="lower" class="lower"></div>
+        <section class="mobile-usage" hidden>
+          <h2>Usage, % used</h2>
+          <div id="mobile-limits"></div>
+        </section>
+      </div>
+      <div id="settings-view" class="settings-panel" hidden>
+        <h1>Settings</h1>
+        <section class="panel">
+          <h2>Queue status</h2>
+          <pre id="status"></pre>
+          <h2>Release information</h2>
+          <ul id="releases"></ul>
+          <h2>Workers</h2>
+          <ul id="workers"></ul>
+        </section>
+        <section class="panel">
+          <h2>One issue</h2>
+          <label for="issue">Issue key (repo#number)</label>
+          <div class="actions">
+            <input id="issue" autocapitalize="off" autocorrect="off">
+            <button data-issue="start">Start it</button>
+            <button data-issue="stop">Stop it</button>
+          </div>
+        </section>
+        <section class="panel">
+          <h2>Settings</h2>
+          <pre id="settings"></pre>
+          <div class="setting">
+            <label for="max">Workers at once</label>
+            <div class="setting-controls">
+              <select id="max">
+                <option>1</option>
+                <option>2</option>
+                <option>3</option>
+              </select>
+              <button id="set-max">Set</button>
+            </div>
+          </div>
+          <div class="setting">
+            <label for="repo">Permissions for</label>
+            <div class="setting-controls">
+              <select id="repo"></select>
+              <select id="mode" aria-label="Permission mode">
+                <option>auto</option>
+                <option>skip</option>
+              </select>
+              <button id="set-mode">Set</button>
+            </div>
+          </div>
+          <div class="setting">
+            <label for="stop">Weekly stop % until reset</label>
+            <div class="setting-controls">
+              <input id="stop" type="number" min="90" max="100" value="90">
+              <button id="set-stop">Set</button>
+            </div>
+          </div>
+          <button id="forget">Forget the token on this device</button>
+        </section>
+      </div>
+      <div id="result" class="result">
+        <pre id="output" role="status"></pre>
+        <button id="dismiss-output" hidden>Dismiss</button>
+      </div>
+    </div>
+  </main>
 </div>
 <script nonce="NONCE">
-// Titles and names come from outside: textContent only, never innerHTML.
-const $ = id => document.getElementById(id);
-const KEY = 'queue-token';
-let token = localStorage.getItem(KEY); // saved only on other devices: see load()
-let readingTimer;
-const el = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
-
-function show(signedIn) { $('login').hidden = signedIn; $('main').hidden = !signedIn; }
-
-async function api(path, args) {
-  const res = await fetch(path, { method: args ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + token }, body: args && JSON.stringify({ args }) });
-  if (res.status === 401) { token = null; localStorage.removeItem(KEY); show(false); }
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error);
-  return data;
+// Titles and names come from outside: textContent only.
+const $ = id => document.getElementById(id), el = (tag, text = '') => Object.assign(document.createElement(tag), {
+  textContent:text
+});
+const KEY='queue-token';
+let token=localStorage.getItem(KEY), readingTimer, current, filter='All repos';
+function show(signedIn) {
+  $('login').hidden=signedIn;
+  $('main').hidden=!signedIn
 }
-
-async function load(fresh) {
-  if (!token) return show(false);
-  try {
-    const s = await api('/api/state' + (fresh ? '?fresh' : ''));
-    if (!token) return; // forgotten while this was loading
-    if (s.local) localStorage.removeItem(KEY); else localStorage.setItem(KEY, token);
-    show(true);
-    $('running').textContent = (s.on ? 'On' : 'Off') + (s.paused ? ', paused' : '');
-    $('settings').textContent = JSON.stringify(s.settings, null, 2);
-    $('status').textContent = s.status.text;
-    $('limit-gate').textContent = s.limitGate || '';
-    $('limits').replaceChildren(...(s.limits ? s.limits.map(r => el('li', r.name + (r.window ? ' ' + r.window : '') + ': ' +
-      (Object.hasOwn(r, 'error') ? (r.error.trim() || 'reading failed') : (r.used == null ? 'unknown' : Math.round(r.used) + '%') + ' used, resets ' + (r.resetsAt == null ? 'unknown' : new Date(r.resetsAt).toLocaleString()) + (r.old ? ' (may be old)' : '')))) : [el('li', 'Reading limits…')]));
-    // Rebuilt on every read, so remember which columns were opened or closed by hand.
-    const folds = new Map([...$('board').querySelectorAll('details')].map(d => [d.dataset.key, d.open]));
-    $('board').replaceChildren(...(s.board ? s.board.map(repo => {
-      const section = el('section', '');
-      section.append(el('h3', repo.name));
-      if (repo.error) { section.append(el('p', 'Could not read: ' + repo.error)); return section; }
-      section.append(el('p', (repo.release ? 'Active release #' + repo.release.number + ': ' + repo.release.title : 'No active release') +
-        ' · develop ahead of main: ' + (repo.ahead == null ? 'unknown' : repo.ahead) +
-        ' · last release: ' + (repo.lastRelease ? new Date(repo.lastRelease).toLocaleDateString() : 'never released')));
-      const columns = el('div', ''); columns.className = 'columns';
-      for (const name of ['not approved', 'queued', 'working', 'waiting on the owner', 'merged', 'released']) {
-        const items = repo.items.filter(i => i.column === name), col = el('details', ''), list = el('ul', '');
-        col.dataset.key = repo.name + ' ' + name + (items.length ? '' : ' empty');
-        col.open = folds.get(col.dataset.key) ?? (items.length > 0 && !['merged', 'released'].includes(name));
-        list.replaceChildren(...items.map(i => el('li', i.key + ': ' + i.title + (i.reason ? ' — ' + (i.reason.length > 200 ? i.reason.slice(0, 200) + '…' : i.reason) : ''))));
-        col.append(el('summary', name + ' (' + items.length + ')'), list); columns.append(col);
-      }
-      section.append(columns); return section;
-    }) : [el('p', 'Reading release board…')]));
-    clearTimeout(readingTimer);
-    if (s.reading) readingTimer = setTimeout(() => load(), 2000);
-    if (!$('repo').options.length) {
-      $('repo').replaceChildren(...s.repos.map(r => el('option', r)));
-      $('max').value = s.settings.max_workers;
+function link(url,text) {
+  if(typeof url!=='string'||!url.startsWith('https://github.com/'))return el('span',text);
+  const a=el('a',text);
+  a.href=url;
+  a.rel='noreferrer';
+  return a
+}
+function age(value) {
+  const ms=Date.now()-new Date(value).getTime();
+  if(!value||!Number.isFinite(ms)||ms<0)return '';
+  const m=Math.floor(ms/60000);
+  return m<60?m+'m':m<1440?Math.floor(m/60)+'h':Math.floor(m/1440)+'d'
+}
+async function api(path,args) {
+  const res=await fetch(path, {
+    method:args?'POST':'GET',headers: {
+      authorization:'Bearer '+token
+    },body:args&&JSON.stringify( {
+      args
+    })
+  });
+  if(res.status===401) {
+    token=null;
+    localStorage.removeItem(KEY);
+    show(false)
+  }
+  const data=await res.json();
+  if(!res.ok)throw Error(data.error);
+  return data
+}
+function usage(target,limits) {
+  target.replaceChildren(...(limits||[ {
+    name:'Reading limits…'
+  }]).map(r=> {
+    const div=el('div');
+    div.className='usage-row';
+    div.append(el('div',r.name+(r.window?' · '+r.window:'')+': '+(r.error||(!Number.isFinite(r.used)?'unknown':Math.round(r.used)+'% used'))+(r.old?' (may be old)':'')+(r.resetsAt?' · resets '+new Date(r.resetsAt).toLocaleString():'')));
+    if(Number.isFinite(r.used)) {
+      const p=el('progress');
+      p.max=100;
+      p.value=Math.max(0,Math.min(100,r.used));
+      p.setAttribute('aria-label',r.name+' '+(r.window||'')+' usage');
+      div.append(p)
     }
-    $('workers').replaceChildren(...(s.workers.length ? s.workers.map(w => {
-      const li = el('li', '');
-      li.append(el('strong', w.key), ': ' + w.stage + (w.branch ? ' (' + w.branch + ')' : '') + ' ');
-      if (w.pr && w.pr.url.startsWith('https://github.com/')) {
-        const a = el('a', 'PR #' + w.pr.number);
-        a.href = w.pr.url;
-        a.rel = 'noreferrer';
-        li.append(a);
+    return div
+  }))
+}
+function card(i) {
+  const c=el('article');
+  c.className='card';
+  const top=el('div');
+  top.className='card-top meta';
+  top.append(link(i.issueUrl,i.key));
+  if(i.agent)top.append(el('span',i.agent));
+  const title=el('strong',i.title);
+  const why=el('div',i.reason||( {
+    working:'Work in progress',queued:'Waiting to start','not approved':'Needs approval',merged:'Waiting for a release',released:'Released','in review':'Waiting for review','ready to merge':'Ready to merge','waiting on the owner':'Needs your attention'
+  }
+  [i.column]));
+  if(why.textContent.length>200)why.textContent=why.textContent.slice(0,200)+'…';
+  why.className='reason';
+  const bottom=el('div');
+  bottom.className='card-bottom meta';
+  const pr=i.pr?link(i.pr.url,'PR #'+i.pr.number):el('span','');
+  bottom.append(pr,el('span',age(i.since)));
+  c.append(top,title,why,bottom);
+  if(i.action==='start') {
+    const b=el('button','Start again');
+    b.onclick=()=>run(['start',i.key]);
+    c.append(b)
+  }
+  else if(i.action==='answer'&&i.issueUrl) {
+    const a=link(i.issueUrl,'Answer on GitHub');
+    if(a.tagName==='A')a.className='action';
+    c.append(a)
+  }
+  else if(i.action==='pr'&&i.pr) {
+    const a=link(i.pr.url,'Open PR');
+    if(a.tagName==='A')a.className='action';
+    c.append(a)
+  }
+  else if(i.column==='waiting on the owner'&&i.issueUrl) {
+    const a=link(i.issueUrl,'Open issue');
+    if(a.tagName==='A')a.className='action';
+    c.append(a)
+  }
+  return c
+}
+function render(s) {
+  current=s;
+  // Keep folds open or closed across refreshes.
+  const folds=new Map([...document.querySelectorAll('#board details,#lower details')].map(d=>[d.dataset.key,d.open]));
+  for(const target of [$('filters'),$('mobile-filters')])target.replaceChildren(...['All repos',...s.repos].map(name=> {
+    const b=el('button',name);
+    b.className=name===filter?'selected':'';
+    b.onclick=()=> {
+      filter=name;
+      render(current)
+    };
+    return b
+  }));
+  const repos=(s.board||[]).filter(r=>filter==='All repos'||r.name===filter), errors=(s.board||[]).filter(r=>r.error), items=repos.flatMap(r=>r.items||[]);
+  $('errors').replaceChildren(...errors.map(r=> {
+    const d=el('div');
+    d.className='banner';
+    d.append(el('strong',"Couldn't read "+r.name+' from GitHub'),el('p','Its cards are missing, not empty. '+(r.lastGood?'Last read '+Math.max(0,Math.floor((Date.now()-r.lastGood)/60000))+' minutes ago':'No successful read yet')+'. '+r.error));
+    const b=el('button','Try again');
+    b.onclick=()=>load(true);
+    d.append(b);
+    return d
+  }));
+  const needs=items.filter(i=>i.column==='waiting on the owner'&&!i.notStarted);
+  $('headline').textContent=!s.board?'Reading':needs.length?needs.length+(needs.length===1?' thing needs you':' things need you'):errors.length?'Some repos could not be read':'Nothing needs you';
+  $('running').textContent='Queue is '+(s.on?'on':'off')+(s.paused?', paused':'')+'.'+(s.workers.some(w=>w.error)?'':' '+s.workers.filter(w=>w.liveStatus).length+' workers running.');
+  $('pause').textContent=s.paused?'Resume':'Pause';
+  $('pause').onclick=()=>run([s.paused?'resume':'pause']);
+  $('limit-gate').hidden=!s.limitGate;
+  $('limit-gate').textContent=s.limitGate?'No new work: '+s.limitGate:'';
+  const lanes=[['working','Working','work'],['waiting on the owner','Needs you','needs'],['in review','In review','review'],['ready to merge','Ready to merge','ready']];
+  $('board').replaceChildren(...lanes.map(([key,label,cls])=> {
+    const section=el('section');
+    section.className='lane '+cls;
+    const all=items.filter(i=>i.column===key), list=all.filter(i=>!i.notStarted);
+    const head=el('div');
+    head.className='lane-head';
+    head.append(el('h2',label),el('span',s.board?String(list.length):'Reading'));
+    section.append(head,...list.map(card));
+    if(key==='waiting on the owner') {
+      const pending=all.filter(i=>i.notStarted);
+      if(pending.length) {
+        const d=el('details');
+        d.dataset.key='not-started';
+        d.className='note';
+        d.open=folds.get(d.dataset.key)||false;
+        d.append(el('summary',pending.length+' not started yet'),el('p','Labelled needs-owner.'),...pending.map(card));
+        section.append(d)
       }
-      if (w.error) li.append(el('div', 'could not read all of it: ' + w.error));
-      return li;
-    }) : [el('li', 'none')]));
-    $('message').textContent = 'Read at ' + new Date().toLocaleTimeString();
-  } catch (e) { $('message').textContent = e.message; if (token) { clearTimeout(readingTimer); readingTimer = setTimeout(() => load(), 2000); } }
+    }
+    return section
+  }));
+  $('lower').replaceChildren(...[['queued','Up next'],['not approved','Not approved'],['merged','Merged'],['released','Released']].map(([key,label])=> {
+    const d=el('details');
+    d.dataset.key=key;
+    d.open=folds.get(key)||false;
+    const found=items.filter(i=>i.column===key);
+    d.append(el('summary',label+' · '+(s.board?found.length:'Reading')),...found.map(card));
+    return d
+  }));
+  usage($('limits'),s.limits);
+  usage($('mobile-limits'),s.limits);
+  $('settings').textContent=JSON.stringify(s.settings,null,2);
+  $('status').textContent=s.status.text;
+  $('workers').replaceChildren(...s.workers.map(w=> {
+    const li=el('li',w.key+': '+w.stage+(w.branch?' ('+w.branch+')':'')+' ');
+    if(w.pr)li.append(link(w.pr.url,'PR #'+w.pr.number));
+    if(w.error)li.append(el('div','Could not read: '+w.error));
+    return li
+  }));
+  if(!$('repo').options.length) {
+    $('repo').replaceChildren(...s.repos.map(r=>el('option',r)));
+    $('max').value=s.settings.max_workers
+  }
 }
-
-async function run(args, question) {
-  if (question && !confirm(question)) return;
-  const report = text => { $('result').classList.add('active'); $('dismiss-output').hidden = false; $('output').textContent = text; };
-  report('running: queue ' + args.join(' '));
-  try { report((await api('/api/command', args)).text); }
-  catch (e) { report(e.message); }
-  load(true);
+async function load(fresh) {
+  if(!token)return show(false);
+  try {
+    const s=await api('/api/state'+(fresh?'?fresh':''));
+    if(!token)return;
+    if(s.local)localStorage.removeItem(KEY);
+    else localStorage.setItem(KEY,token);
+    show(true);
+    render(s);
+    $('releases').replaceChildren(...(s.board||[]).map(r=>el('li',r.name+': '+(r.error?'Could not read: '+r.error:(r.release?'Active release #'+r.release.number+': '+r.release.title:'No active release')+' · develop ahead of main: '+(r.ahead==null?'unknown':r.ahead)+' · last release: '+(r.lastRelease?new Date(r.lastRelease).toLocaleDateString():'never released')))));
+    $('message').textContent='Read at '+new Date().toLocaleTimeString();
+    clearTimeout(readingTimer);
+    if(s.reading)readingTimer=setTimeout(()=>load(),2000)
+  }
+  catch(e) {
+    $('message').textContent=e.message;
+    if(token) {
+      clearTimeout(readingTimer);
+      readingTimer=setTimeout(()=>load(),2000)
+    }
+  }
 }
-
-$('dismiss-output').onclick = () => { $('output').textContent = ''; $('result').classList.remove('active'); $('dismiss-output').hidden = true; };
-$('login').onsubmit = e => { e.preventDefault(); token = $('token').value.trim(); $('token').value = ''; $('message').textContent = ''; load(); };
-$('forget').onclick = () => { token = null; localStorage.removeItem(KEY); show(false); };
-$('refresh').onclick = () => load(true);
-for (const b of document.querySelectorAll('[data-run]')) b.onclick = () => run([b.dataset.run], b.dataset.run === 'stop' && 'Stop all workers?');
-for (const b of document.querySelectorAll('[data-issue]')) b.onclick = () => {
-  const key = $('issue').value.trim();
-  if (key) run([b.dataset.issue, key]);
+async function run(args,question) {
+  if(question&&!confirm(question))return;
+  const report=text=> {
+    $('result').classList.add('active');
+    $('dismiss-output').hidden=false;
+    $('output').textContent=text
+  };
+  report('running: queue '+args.join(' '));
+  try {
+    report((await api('/api/command',args)).text)
+  }
+  catch(e) {
+    report(e.message)
+  }
+  load(true)
+}
+$('nav-board').onclick=()=> {
+  $('board-view').hidden=false;
+  $('settings-view').hidden=true;
+  $('nav-board').classList.add('selected');
+  $('nav-settings').classList.remove('selected')
 };
-$('set-max').onclick = () => run(['set', 'max_workers', $('max').value]);
-$('set-mode').onclick = () => run(['set', $('repo').value, 'permissions', $('mode').value],
-  $('mode').value === 'skip' && 'Let new workers in ' + $('repo').value + ' skip all permission checks?');
-$('set-stop').onclick = () => run(['set', 'weekly_stop', $('stop').value, '--until-reset']);
-setInterval(() => { if (!document.hidden && !$('main').hidden) load(); }, 60000);
+$('nav-settings').onclick=()=> {
+  $('board-view').hidden=true;
+  $('settings-view').hidden=false;
+  $('nav-settings').classList.add('selected');
+  $('nav-board').classList.remove('selected')
+};
+$('dismiss-output').onclick=()=> {
+  $('output').textContent='';
+  $('result').classList.remove('active');
+  $('dismiss-output').hidden=true
+};
+$('login').onsubmit=e=> {
+  e.preventDefault();
+  token=$('token').value.trim();
+  $('token').value='';
+  load()
+};
+$('forget').onclick=()=> {
+  token=null;
+  localStorage.removeItem(KEY);
+  show(false)
+};
+$('refresh').onclick=()=>load(true);
+for(const b of document.querySelectorAll('[data-run]'))b.onclick=()=>run([b.dataset.run],b.dataset.run==='stop'&&'Stop all workers?');
+for(const b of document.querySelectorAll('[data-issue]'))b.onclick=()=> {
+  const key=$('issue').value.trim();
+  if(key)run([b.dataset.issue,key])
+};
+$('set-max').onclick=()=>run(['set','max_workers',$('max').value]);
+$('set-mode').onclick=()=>run(['set',$('repo').value,'permissions',$('mode').value],$('mode').value==='skip'&&'Let new workers in '+$('repo').value+' skip all permission checks?');
+$('set-stop').onclick=()=>run(['set','weekly_stop',$('stop').value,'--until-reset']);
+setInterval(()=> {
+  if(!document.hidden&&!$('main').hidden)load()
+},60000);
 load();
-</script>
-</html>
+</script></html>
