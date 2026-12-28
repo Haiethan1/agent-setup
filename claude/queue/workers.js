@@ -305,7 +305,7 @@ function worker(spec, deps = {}) {
     const check = spawn(path.join(__dirname, 'worker-shell'), [`bash ${JSON.stringify(path.join(__dirname, 'preflight.sh'))}`], { env: childEnv, encoding: 'utf8', timeout: 60000 });
     const said = `${check.stdout || ''}${check.stderr || ''}`.trim();
     if (check.status !== 0 || !said.split('\n').includes('PREFLIGHT OK')) q.refuse(said || check.error?.message || 'preflight printed nothing');
-    fs.writeFileSync(brief, briefText(key, q.approvedIssue(login(), repo, number, record.approved)), { mode: 0o600 });
+    fs.writeFileSync(brief, briefText(key, q.approvedIssue(login(), repo, number, record.approved, record.runs)), { mode: 0o600 });
     if (socket) {
       helper = startHelper({ repo, number, key, dir, name: record.name, paths, socket });
       childEnv.QUEUE_CODEX = helper.socket;
@@ -498,6 +498,7 @@ function closeFinished(run, state, running, { busy, claudes, boot, kill, log, no
     } catch (e) { unread.add(key); lines.push(`could not close ${w.name}: ${q.firstLine(e)}`); continue; }
     if (how === 'finished') fs.rmSync(note(key), { force: true }); // a later run must not follow it
     w[how] = true;
+    w.ended = new Date().toISOString();
     const offset = w.findings?.length || 0;
     if (how === 'finished') {
       state.streak = [];
@@ -549,6 +550,7 @@ function tidy(run, state, running, { repos = reposDir(), env = workerEnv, log },
       const merged = prs.filter(p => p.state === 'MERGED');
       if (!issue || issue.state !== 'CLOSED' || issue.stateReason !== 'COMPLETED' || !merged.length || prs.some(p => p.state === 'OPEN')) continue;
       w.finished = true;
+      w.ended ||= new Date().toISOString();
       save();
       let labelOk = true;
       const labels = (issue.labels?.nodes || []).map(l => l.name);
@@ -1055,6 +1057,10 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
   const unread = new Set();
   const closed = closeFinished(run, state, running, d, save, { tell, unread });
   if (!auto || state.on) closed.push(...d.tidy(run, state, running, d, save, tell));
+  // Died, or was closed by hand: its run is over too.
+  const gone = Object.values(state.workers).filter(w => !w.finished && !w.ended && !running.has(w.name));
+  for (const w of gone) w.ended = new Date().toISOString();
+  if (gone.length) save();
   if (auto) watch(d, state, running, save, tell);
   if (auto && !state.on) return [...skippedLines(skippedRepos), ...closed];
 
@@ -1109,7 +1115,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     closed.push(`${key} is held: it ran over 2 hours. "queue retry ${key}" gives it 2 more.`);
     save();
   }
-  const plan = q.plan(repos, { ...state, handoff }, settings);
+  const plan = q.plan(repos, { ...state, handoff, starting: only }, settings);
   const { next, skipped } = plan;
   const dead = deadCandidates.filter(readable);
   for (const k of (only ? [only, ...handed] : [...handed, ...dead]).filter(readable)) delete state.handoff[k]; // spent: kept, it would list a running issue as ready
@@ -1136,13 +1142,13 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
   const codexWindows = next.some(({ repo, geminiBest }) => !geminiBest && CODEX.repos.includes(repo)) ? (await codex())?.windows : null;
   const codexReady = codexWindows?.length && codexWindows.every(w => w.remaining >= GEMINI_LOW);
   const soon = low.every(x => x.resets - Date.now() <= HOUR);
-  // Its worker is done with it: only a typed "queue start" runs it again.
-  const spent = key => { const w = state.workers[key]; return Boolean(w && (w.failed || w.stopped || (!w.handedOff && !again.has(key)))); };
+  // Its worker is done with it: only a typed "queue start" or a fresh approval runs it again.
+  const spent = ({ key, approved }) => { const w = state.workers[key]; return Boolean(w && (w.failed || w.stopped || (!w.handedOff && !again.has(key) && !q.reapproved(w, approved)))); };
   for (const { key, repo, number, approved, high, urgent, geminiBest } of next) {
     const name = workerName(key);
     const before = state.workers[key];
     if (before?.failed) continue;
-    if (only ? key !== only : spent(key)) continue;
+    if (only ? key !== only : spent({ key, approved })) continue;
     if (running.has(name)) continue;
     if (!only && !urgent && broken.has(repo)) { lines.push(`${key} waits: ${repo}'s develop is broken`); continue; }
     // What is left of the week goes to the issues that lean least on Claude.
@@ -1164,9 +1170,11 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     if (slots.filter(n => ofRepo(repo).test(n)).length >= (q.REPOS[repo].cap ?? max)) { lines.push(`${key} waits: ${repo} is at its limit`); continue; }
     tried.add(key);
     const aside = startOver || before?.aside; // still owed if an earlier try failed before it was done
+    const runs = before && [...(before.runs || []), [before.started, before.ended || new Date().toISOString()]];
     // Recorded before anything starts, so a crash from here on can never lead to a second worker on its own.
     state.workers[key] = { name, approved, started: new Date().toISOString(), tries: again.has(key) ? before.tries + (before.free ? 0 : 1) : 1,
-      ...(!only && before?.worked && { worked: before.worked }),
+      ...(runs && { runs, unlisted: before.unlisted || before.started }), // unlisted: the owner is still owed the list of comments left out since then
+      ...(!only && !q.reapproved(before, approved) && before?.worked && { worked: before.worked }),
       ...(before?.findings?.length && { findings: before.findings }),
       ...(low.length && { solo: true }), ...(useCodex && { codex: true }), ...(aside && { aside: true }), ...(before?.fix && (!before.finished || before.reportedBlocked) && !startOver && { fix: true }), ...((aside || (again.has(key) && before.fresh)) && { fresh: true }) };
     state.lastRepo = repo;
@@ -1175,7 +1183,15 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
       run('api', `repos/${q.OWNER}/${repo}/issues/${number}/labels`, '-f', 'labels[]=agent:developing');
       fs.rmSync(handoffFlag(dir, name), { force: true });
       if (aside) { setAside(repo, number); delete state.workers[key].aside; save(); }
+      const left = !runs ? [] : q.approvedIssue(run, repo, number, approved, runs).left.filter(c => Date.parse(c.created_at) >= Date.parse(state.workers[key].unlisted) - 1000);
       launch({ name, key, repo, cwd: worktree(repo, number) });
+      if (left.length) {
+        const text = `${key}: comments posted while its worker ran are not in the new brief: ${left.map(c => c.html_url).join(' ')} . If one is yours: "queue stop ${key}", wait a minute, post it again, "queue start ${key}"`;
+        lines.push(text);
+        tell(text);
+      }
+      delete state.workers[key].unlisted;
+      save();
     } catch (e) {
       try { q.api(run, 'user'); } catch { state.workers[key].free = true; save(); } // the network, not the issue
       // Stop here: whatever failed (Herdr, GitHub, git) would fail for the next issue too and mark it as started.
@@ -1192,7 +1208,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
       && (week.used < WEEKLY_GEMINI_BEST || raised > WEEKLY_STOP) && !tick?.reason) {
     for (const { name } of repos) {
       const busy = slots.filter(n => ofRepo(name).test(n)).length;
-      if (state.pausedRepos.includes(name) || broken.has(name) || next.some(i => i.repo === name && !spent(i.key)) || state.idleRepos?.[name]
+      if (state.pausedRepos.includes(name) || broken.has(name) || next.some(i => i.repo === name && !spent(i)) || state.idleRepos?.[name]
           || busy >= (q.REPOS[name].cap ?? max)) continue;
       let count = '';
       try {
@@ -1224,6 +1240,7 @@ function end(keys, { live, kill }, state, save) {
   return keys.map(key => {
     if (!running.has(workerName(key))) return `${key} has no worker`;
     try { kill(workerName(key)); } catch (e) { return `could not stop ${key}: ${q.firstLine(e)}`; }
+    if (state.workers[key]) { state.workers[key].ended = new Date().toISOString(); save(); }
     return `stopped ${key}`;
   });
 }

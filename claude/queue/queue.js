@@ -544,13 +544,24 @@ function editedSince(issue, approved) {
 // Posted by the owner's account and never changed: others with write access can edit a comment.
 const ownUnedited = c => c.user?.login === OWNER && c.updated_at === c.created_at;
 
-// All a worker is told about its issue: the text the owner approved and the owner's own comments.
-function approvedIssue(run, name, number, approved) {
+// All a worker is told about its issue: the text the owner approved and the owner's own comments. Workers post with the
+// owner's login, so whatever was posted during one of the issue's `runs` ([start, end] each) is not taken as the owner's:
+// a worker can leave out the marker, but not choose the time. `left` holds those without a marker, to tell the owner.
+// shortcut: this also leaves out what the owner posts during a run, until workers post from an account of their own.
+function approvedIssue(run, name, number, approved, runs = []) {
   const [issue] = issues(run, name, [number], `title body lastEditedAt ${RENAMES}`);
   if (editedSince(issue, approved)) refuse('text changed after approval: read it, then remove and add agent:ready');
-  const comments = pages(run, `repos/${OWNER}/${name}/issues/${number}/comments?per_page=100`).flat().filter(ownUnedited);
-  return { title: issue.title, body: issue.body || '', comments };
+  const comments = pages(run, `repos/${OWNER}/${name}/issues/${number}/comments?per_page=100`).flat()
+    .filter(c => ownUnedited(c) && !/^<!-- queue-(done|handoff|status)\b/.test(c.body));
+  // A minute more at the end: GitHub's clock is not this one's.
+  const during = c => runs.some(([from, to]) => Date.parse(c.created_at) >= Date.parse(from) - 1000 && Date.parse(c.created_at) <= Date.parse(to) + 60000);
+  return { title: issue.title, body: issue.body || '', comments: comments.filter(c => !during(c)), left: comments.filter(during) };
 }
+
+// The owner approved a finished issue again after its worker had ended: one more automatic run. The new run's record
+// has no `ended` yet and its own end is later than this approval, so one approval never starts two. A worker posts with
+// the owner's login, so an approval from while it ran does not count.
+const reapproved = (w, approved) => Boolean(w?.finished && !w.failed && !w.stopped && approved !== w.approved && Date.parse(approved) > Date.parse(w.ended));
 
 // Why an issue does not run, or { urgent, handoff } if it does.
 function judge(issue, key, inRelease, state) {
@@ -571,12 +582,17 @@ function judge(issue, key, inRelease, state) {
   if (handoff !== null && Number.isNaN(Date.parse(handoff))) refuse(`state.json is damaged: handoff ${key}`);
   const handed = busy ? handoff : null;
   const approved = ownerLabelled(issue, 'agent:ready') || handed;
+  const w = state.workers?.[key];
+  const again = reapproved(w, approved);
   if (waiting) return no('Waiting for you', `labelled ${waiting}`);
-  if (busy && !handed && state.workers?.[key]?.reportedBlocked) return no('Waiting for you', 'its worker reported blocked: answer on the issue, then queue start it');
   const pr = issue.closedByPullRequestsReferences.nodes.find(p => p.state === 'OPEN');
-  if (pr && !handed && (!busy || state.workers?.[key]?.finished)) return no('Reviewing', `has an open PR #${pr.number}`);
-  if (!handed && busy) return no(busy === 'agent:reviewing' ? 'Reviewing' : 'Developing', `already labelled ${busy}`);
+  if (busy && !handed && (!again || pr) && w?.reportedBlocked) return no('Waiting for you', 'its worker reported blocked: answer on the issue, then queue start it');
+  if (pr && !handed && (!busy || w?.finished)) return no('Reviewing', `has an open PR #${pr.number}`);
+  if (!handed && busy && !again) return no(busy === 'agent:reviewing' ? 'Reviewing' : 'Developing', `already labelled ${busy}`);
   if (!approved) return no('Not approved', labels.includes('agent:ready') ? `agent:ready was not added by ${OWNER}, or the label changed since: remove and add it again` : 'needs agent:ready');
+  // The timer skips these; state.starting is the one the owner named in "queue start".
+  if (state.starting !== key && !handed && !again && (w?.finished || w?.stopped))
+    return no('Held', `agent:ready is on, but its worker ${w.stopped ? 'was stopped' : 'finished'}: ${!w.stopped && w.ended ? 'remove and add the label, or ' : ''}"queue start ${key}" runs it again`);
   const urgent = Boolean(ownerLabelled(issue, 'bug') && ownerLabelled(issue, 'urgent'));
   if (!inRelease && !urgent) return no('Ready', 'not in the active release, and not an urgent bug');
   if (editedSince(issue, approved)) return no('Held', 'text changed after approval: read it, then remove and add agent:ready');
@@ -693,7 +709,7 @@ async function status({ comment = false } = {}, deps = {}) {
   }
 }
 
-module.exports = { approvedIssue, ownUnedited, developFailures, ownerLabelled, OWNER, OWNER_LABELS, HOLD_LABELS, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRelease, readRepo, status, plan, resume, geminiQuota, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkResults, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
+module.exports = { reapproved, approvedIssue, ownUnedited, developFailures, ownerLabelled, OWNER, OWNER_LABELS, HOLD_LABELS, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRelease, readRepo, status, plan, resume, geminiQuota, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkResults, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
 
 // The worker commands, or null if this is not one.
 function workers(command, args) {
