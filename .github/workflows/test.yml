@@ -47,3 +47,22 @@ jobs:
           node-version: 24
       - name: Run macOS tests
         run: node scripts/test.js --macos
+      - name: Install twice in an empty home
+        shell: bash
+        run: |
+          home="$(mktemp -d)"
+          trap 'rm -rf "$home"' EXIT
+          mkdir -p "$home/.claude"
+          cp claude/settings.hooks.json "$home/.claude/settings.json"
+          HOME="$home" bash install.sh
+          HOME="$home" bash install.sh
+
+  # The branch rule requires a check named "test": it passes only when both jobs did.
+  test:
+    needs: [test-linux, test-macos]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check both jobs passed
+        run: test "${{ needs.test-linux.result }}" = success && test "${{ needs.test-macos.result }}" = success
