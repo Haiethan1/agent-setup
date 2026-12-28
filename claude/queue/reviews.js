@@ -304,5 +304,5 @@ async function reviewHead({ run, repo, pr, head, develop, listed, issues, owner,
   return { failed };
 }
 
-module.exports = { ownText, reviewHead, postReviews, readRecord, recordFile, lastSecond, runGemini, runCodex, asksOwner, agySync, bin,
+module.exports = { save, ownText, reviewHead, postReviews, readRecord, recordFile, lastSecond, runGemini, runCodex, asksOwner, agySync, bin,
   REVIEWERS, SECOND, codexQuota, secondReviewers, availableReviewers };

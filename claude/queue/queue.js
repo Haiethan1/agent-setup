@@ -9,7 +9,7 @@ const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), net = require('net'), os = require('os'), path = require('path');
 const { parsePr, onlyOwnerPushed, requestsChanges, publicPart } = require('../skills/review-pr/review');
 const { ownText, reviewHead, postReviews, readRecord, recordFile, lastSecond, asksOwner, agySync, bin, REVIEWERS, SECOND,
-  codexQuota, secondReviewers, availableReviewers } = require('./reviews');
+  codexQuota, secondReviewers, availableReviewers, save: saveRecord } = require('./reviews');
 
 const OWNER = 'Haiethan1';
 const OWNER_LABELS = ['needs-owner', 'needs-human', 'agent:waiting'];
@@ -387,7 +387,7 @@ async function merge(spec, deps = {}) {
         const what = held.some(([, part]) => part.secret) ? 'a private finding (security or data loss)' : 'old bugs that were not posted';
         await ping(`${t.repo}#${t.number}: a review has ${what}. Read ${file.replace(os.homedir(), '~')}`);
         for (const [who] of held) record[who].raised = true;
-        fs.writeFileSync(file, JSON.stringify(record, null, 2), { mode: 0o600 });
+        saveRecord(file, record);
       };
       const allowed = at => secondReviewers(t.repo, at.pr, at.closes, codexLogDir);
       const second = allowed(seen);
@@ -395,6 +395,8 @@ async function merge(spec, deps = {}) {
       // Both reviews pass before the quick check, which runs the PR's code.
       const issues = seen.closes.filter(i => inRepo(i, t.repo)).map(i => api(run, `repos/${t.repo}/issues/${i.number}`)).filter(i => i.user?.login === OWNER);
       const { partial, failed = {} } = await reviewHead({ run, ...seen, repo: t.repo, issues, owner: OWNER, file, reviewers, allowed: second, quotas });
+      // Before the quick check and the merge, which can take 20 minutes. "finally" covers the ways out above this.
+      try { await raise(); } catch (e) { log({ ...at, result: 'error', reason: `could not raise a private finding: ${firstLine(e)}` }); }
       if (partial) refuse('part of the change cannot be reviewed (binary, omitted or too long): the owner merges');
       const judge = at => checkReviews(t, at, reviewDir, failed, { allowed: allowed(at), quotas,
         claudeAlone: linked => !highImpact(run, t.repo, at.pr, at.listed, linked) });

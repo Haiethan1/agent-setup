@@ -2732,6 +2732,7 @@ async function main() {
     // A tag past the length cut still counts, and a long title keeps its text.
     assert.strictEqual(w.parseFindings(`- [bug] Long — ${'a'.repeat(1300)}\n  [security]`)[0].private, true);
     assert.ok(w.parseFindings(`- [bug] ${'b'.repeat(130)} end`)[0].body.endsWith(' end'));
+    assert.strictEqual(w.parseFindings('- [bug] a [sec\u{200b}urity] b')[0].private, true);
     // Nothing written after an ordinary item can ride along as ordinary.
     for (const after of ['[security] Token in log', '  - [data-loss] save wipes profile', '## [security] Token in log', '  see [Security] note'])
       assert.ok(w.parseFindings(`- [bug] Typo — in footer\n${after}`).some(f => f.private && /Token|wipes|note/.test(f.title + f.body)), after);

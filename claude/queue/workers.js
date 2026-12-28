@@ -472,7 +472,7 @@ function parseFindings(text) {
     const cleaned = cleanFinding(entry, 1200);
     if (!cleaned || /^(?:none(?:\s+found)?|n\/a)\.?$/i.test(cleaned)) continue;
     const tagMatch = cleaned.match(/^\[([^\]]+)\]\s*(.*)$/);
-    const isPrivate = !(tagMatch && tagMatch[1].trim().toLowerCase() === 'bug') || PRIVATE_TAG.test(entry); // the whole item, before any cut
+    const isPrivate = !(tagMatch && tagMatch[1].trim().toLowerCase() === 'bug') || PRIVATE_TAG.test(cleanFinding(entry, Infinity)); // the whole item, without invisible characters
     const rest = cleanFinding(tagMatch ? tagMatch[2] : cleaned, 1120);
     if (!rest || /^(?:none(?:\s+found)?|n\/a)\.?$/i.test(rest)) continue;
     const sep = rest.match(/ — /) || rest.match(/ - /);

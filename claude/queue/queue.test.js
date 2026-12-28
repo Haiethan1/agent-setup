@@ -956,6 +956,17 @@ async function main() {
   assert.strictEqual(gs[2].test('AGENTS.md'), true);
   assert.strictEqual(gs[2].test('sub/AGENTS.md'), true);
 
+  // A private finding in an approving review is raised before the quick check, not after the merge.
+  {
+    const order = [];
+    const s = makeState('ValorantApp', x => {
+      x.says.Claude = 'MERGE: claude\nPRIVATE-FINDING\nhidden\nVERDICT: ok';
+      x.says.Gemini = 'MERGE: claude\nOK\nVERDICT: ok';
+    });
+    await merge('ValorantApp#12', depsFor(s, { ping: () => order.push('ping'), check: () => order.push('check') }));
+    assert.deepStrictEqual(order, ['ping', 'check']);
+  }
+
   // PRIVATE-FINDING is never posted and ping has no review text; ALREADY-THERE is not posted or sent to fix rounds.
   {
     const pings = [];

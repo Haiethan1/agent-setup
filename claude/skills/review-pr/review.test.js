@@ -656,6 +656,8 @@ if (mode === 'clean' || mode === 'sonnet') {
       const part = require('./review').publicPart(`ok\n${marker}\nHIDDEN\nVERDICT: ok`);
       assert.ok(part.secret && !part.text.includes('HIDDEN'), marker);
     }
+    for (const marker of ['1. ALREADY-THERE', '### 2) already there'])
+      assert.ok(!require('./review').publicPart(`ok\n${marker}\nOLD\nVERDICT: ok`).text.includes('OLD'), marker);
     assert.ok(!require('./review').publicPart('ok\n## Already-there (ordinary)\nOLD\nVERDICT: ok').text.includes('OLD'));
 
     // (i) start: mine:true with autoPost (claude must never be spawned, nothing posted)

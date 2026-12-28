@@ -149,7 +149,7 @@ function publicPart(review) {
   // Near misses count (other dashes, "_", a space): when in doubt it is not posted.
   const loose = /private[^\p{L}\p{N}]{0,3}finding/iu; // as typed, and without its decoration
   const flags = line => loose.test(line.normalize('NFKC')) || loose.test(bare(line));
-  const old = line => /^\W*already[\W_]*there\b/i.test(bare(line));
+  const old = line => /^[\W\d_]*already[\W_]*there\b/i.test(bare(line));
   const at = lines.findIndex(line => flags(line) || old(line));
   const secret = lines.some(flags);
   if (at < 0) return { secret, text: review };
