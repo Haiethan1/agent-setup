@@ -9,6 +9,7 @@ const crypto = require('crypto'), fs = require('fs'), http = require('http'), os
 const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 const q = require('./queue');
 const w = require('./workers');
+const issueLog = require('./issue-log');
 
 // SIGUSR1, which a worker can send, would otherwise open Node's debugger.
 process.on('SIGUSR1', () => {});
@@ -166,8 +167,15 @@ function background(read, broken) {
   return get;
 }
 
-function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, limits = readLimits, liveCount = countInThread, board = boardInThread, page = path.join(__dirname, 'ui.html') }) {
+// "?repo=party-games&number=12", for a queue repo only; anything else is null.
+function issueQuery(query) {
+  const params = new URLSearchParams(query), repo = params.get('repo'), number = params.get('number');
+  return Object.hasOwn(q.REPOS, repo) && /^[1-9]\d{0,8}$/.test(number) ? { repo, number: Number(number), key: repo + '#' + number } : null;
+}
+
+function server({ secret, dir = q.STATE_DIR, home = os.homedir(), run = cli, rows = rowsInThread, limits = readLimits, liveCount = countInThread, board = boardInThread, page = path.join(__dirname, 'ui.html') }) {
   const expected = digest(`Bearer ${secret}`);
+  const issueCache = new Map();
   const status = cached(5 * 60000, () => run(['status']));
   const workers = cached(60000, () => rows(q.readState(dir)));
   const usage = background(limits, error => [{ name: 'Limits', error }]);
@@ -212,6 +220,26 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
         const local = req.socket.remoteAddress === req.socket.localAddress;
         return send(res, 200, { local, on: Boolean(state.on), paused: Boolean(state.paused), settings, repos: Object.keys(q.REPOS), workers: list, status: plan, limits: readings, limitGate: gate, board: boardRows, reading: usage.busy() || releases.busy() });
       }
+      if (req.method === 'GET' && url === '/api/issue') {
+        const issue = issueQuery(query);
+        if (!issue) return send(res, 400, { error: 'not an issue of a queue repo' });
+        const fresh = new URLSearchParams(query).has('fresh');
+        let cachedIssue = issueCache.get(issue.key);
+        if (fresh || !cachedIssue || Date.now() - cachedIssue.at > 60000) {
+          const value = inThread({ issue, state: q.readState(dir), dir, known: [secret] });
+          cachedIssue = { at: Date.now(), value };
+          issueCache.delete(issue.key); issueCache.set(issue.key, cachedIssue);
+          if (issueCache.size > 100) issueCache.delete(issueCache.keys().next().value);
+          value.catch(() => { if (issueCache.get(issue.key) === cachedIssue) issueCache.delete(issue.key); });
+        }
+        return send(res, 200, await cachedIssue.value);
+      }
+      if (req.method === 'GET' && url === '/api/log') {
+        if (!issueLog.isLoopback(req)) return send(res, 403, { error: 'Logs open only on the Mac, at http://127.0.0.1:47620/' });
+        const issue = issueQuery(query);
+        if (!issue) return send(res, 400, { error: 'not an issue of a queue repo' });
+        return send(res, 200, issueLog.readLog({ ...issue, repos: w.reposDir(dir), home, known: [secret] }));
+      }
       if (req.method === 'POST' && url === '/api/command') {
         let body = '';
         for await (const chunk of req) if ((body += chunk).length > 1000) return send(res, 413, { error: 'too large' });
@@ -239,6 +267,7 @@ function oldWorkers(names, dir = q.STATE_DIR, port = w.UI_PORT) {
 
 module.exports = { token, stage, workerRows, branchOf, server, oldWorkers, problem };
 
+if (!isMainThread && workerData?.issue) parentPort.postMessage(require('./issue').readIssue(workerData.state, workerData.issue, { dir: workerData.dir, known: workerData.known }));
 if (!isMainThread && workerData?.rows) parentPort.postMessage(workerRows(workerData.rows));
 if (!isMainThread && workerData?.board) parentPort.postMessage(require('./board').readBoard(workerData.board));
 if (!isMainThread && workerData?.count) parentPort.postMessage(w.slotNames(w.liveNames()).length);

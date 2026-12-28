@@ -247,3 +247,35 @@ test('refresh, filters, sign-out, command concurrency and error announcements', 
   assert.equal(document.getElementById('sidebar').hidden, true);
   assert.equal(document.getElementById('main').hidden, true);
 });
+
+test('issue card routes in the same page and displays hostile issue text as text', async () => {
+  const html = fs.readFileSync(path.join(__dirname, 'ui.html'), 'utf8');
+  const script = html.match(/<script nonce="NONCE">([\s\S]*?)<\/script>/)[1];
+  class Element {
+    constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.options = []; this.dataset = {}; this.classList = { add() {}, remove() {}, toggle() {}, contains() { return false; } }; }
+    append(...items) { this.children.push(...items); }
+    replaceChildren(...items) { this.children = items; }
+    setAttribute() {} removeAttribute() {} contains() { return false; }
+  }
+  const nodes = new Map(), element = id => { if (!nodes.has(id)) nodes.set(id, new Element('div')); return nodes.get(id); };
+  const location = { hash: '' }, headers = [], listeners = {};
+  const data = { key: 'party-games#1', title: '<img src=x onerror=alert(1)>', state: 'OPEN', url: '', errors: [], events: [], prs: [] };
+  const context = { document: { getElementById: element, createElement: tag => new Element(tag), querySelectorAll: () => [], hidden: false },
+    location, window: { addEventListener: (event, fn) => { listeners[event] = fn; } },
+    localStorage: { getItem: () => 'the-token', setItem() {}, removeItem() {} },
+    fetch: async (url, options) => { headers.push(options.headers.authorization); if (url.startsWith('/api/issue?')) return { ok: true, json: async () => data }; if (url.startsWith('/api/log?')) return { ok: true, json: async () => ({ lines: [], cut: false }) }; return { ok: false, status: 500, json: async () => ({ error: 'offline' }) }; },
+    setTimeout() {}, clearTimeout() {}, setInterval() {}, console };
+  vm.runInNewContext(script, context);
+  const card = context.card({ key: 'party-games#1', title: 'title', column: 'working' });
+  assert.equal(card.children[0].children[0].href, '#issue/party-games/1');
+  card.onclick({ target: { closest: () => null } });
+  assert.equal(location.hash, '#issue/party-games/1');
+  listeners.hashchange();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(element('issue-title').textContent, data.title);
+  assert.equal(element('issue-title').children.length, 0);
+  assert.ok(headers.every(h => h === 'Bearer the-token'));
+  assert.equal(element('board-view').hidden, true);
+  location.hash = ''; listeners.hashchange();
+  assert.equal(element('board-view').hidden, false);
+});

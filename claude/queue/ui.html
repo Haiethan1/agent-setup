@@ -102,6 +102,18 @@
   .result pre { flex:1;min-width:0;max-height:30vh;overflow:auto;margin:0 }
   .login { max-width:520px;padding:24px }
   .mobile-filters { display:none }
+  .issue-grid { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:16px;margin-top:24px;align-items:start }
+  .issue-grid section { min-width:0 }
+  .issue-row { border-bottom:1px solid var(--line);min-width:0 }
+  .issue-row summary { min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:block;line-height:44px;cursor:pointer;font-weight:400 }
+  .issue-row.bad summary { color:var(--accent);font-weight:600 }
+  .issue-row pre { margin:0 0 12px;white-space:pre-wrap;overflow-wrap:anywhere }
+  .issue-tabs { display:flex;gap:8px;margin:12px 0 }
+  .issue-links { display:flex;gap:8px;flex-wrap:wrap;margin-top:12px }
+  .issue-links a { display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border:1px solid var(--line);border-radius:22px;background:var(--card);text-decoration:none }
+  #issue-title,#issue-prs p { overflow-wrap:anywhere }
+  .card { cursor:pointer }
+  @media(max-width:1250px) { .issue-grid { grid-template-columns:minmax(0,1fr) } }
   [hidden] { display:none!important }
   @media(min-width:901px) and (max-width:1250px) { .lanes,.lower { grid-template-columns:repeat(2,minmax(0,1fr)) } }
   @media(min-width:901px) and (max-width:1100px) { .top .actions { display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) } }
@@ -183,6 +195,21 @@
           <h2>Usage, % used</h2>
           <div id="mobile-limits"></div>
         </section>
+      </div>
+      <div id="issue-view" hidden>
+        <button id="issue-back">← Board</button>
+        <h1 id="issue-title">Reading issue…</h1>
+        <p id="issue-state" class="muted"></p>
+        <div id="issue-links" class="issue-links"></div>
+        <p id="issue-errors" class="error" role="status"></p>
+        <div class="issue-grid">
+          <section class="panel"><h2>What happened</h2><div id="issue-events"></div></section>
+          <section class="panel"><h2>Pull requests</h2><div id="issue-prs"></div>
+            <div class="issue-tabs"><button id="issue-log-tab" class="selected" aria-pressed="true">Log</button><button id="issue-reviews-tab" aria-pressed="false">Reviews</button></div>
+            <div id="issue-log"><p class="meta">Secrets are removed before the log is shown.</p><div id="issue-log-lines"></div></div>
+            <div id="issue-reviews" hidden></div>
+          </section>
+        </div>
       </div>
       <div id="settings-view" class="settings-panel" hidden>
         <h1>Settings</h1>
@@ -291,6 +318,69 @@ async function api(path,args) {
   if(!res.ok)throw Error(data.error);
   return data
 }
+const when=at=>at?new Date(at).toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}):'';
+function issueHash(key) { const [repo,number]=key.split('#'); return '#issue/'+encodeURIComponent(repo)+'/'+number }
+function issueLinkFor(key) { const a=el('a',key); a.href=issueHash(key); return a }
+function issueText(target,text,repos) {
+  target.replaceChildren();
+  const pattern=/([\w.-]+)#([1-9]\d*)/g; let from=0, match;
+  while((match=pattern.exec(text))) { target.append(el('span',text.slice(from,match.index))); target.append(repos.includes(match[1])?issueLinkFor(match[0]):el('span',match[0])); from=pattern.lastIndex }
+  target.append(el('span',text.slice(from)));
+}
+let activeIssue='', issueTab='log', issueVersion=0, issueSignature='', logSignature='';
+function row(summary,detail) {
+  const d=el('details'); d.className='issue-row'; const title=el('summary',summary); title.title=[summary,detail].filter(Boolean).join(' — '); d.append(title,el('pre',detail||summary));
+  d.dataset.key=title.title; return d
+}
+function replaceRows(target,rows,signature) {
+  if(target.dataset.signature===signature)return;
+  // By content, not place: new log lines arrive above the old ones.
+  const old=[...target.children], open=new Set(old.filter(d=>d.open).map(d=>d.dataset.key)), focused=old.find(d=>d.contains(document.activeElement))?.dataset.key;
+  target.replaceChildren(...rows); target.dataset.signature=signature;
+  for(const d of rows) { if(open.has(d.dataset?.key))d.open=true; if(focused&&d.dataset?.key===focused)d.querySelector?.('summary')?.focus({preventScroll:true}) }
+}
+async function refreshIssue(fresh=false) {
+  const key=activeIssue, version=issueVersion; if(!key||!token)return;
+  const [repo,number]=key.split('#');
+  try {
+    const data=await api('/api/issue?repo='+encodeURIComponent(repo)+'&number='+number+(fresh?'&fresh':''));
+    if(version!==issueVersion||key!==activeIssue)return;
+    $('issue-title').textContent=data.title; const item=current?.board?.flatMap(r=>r.items||[]).find(i=>i.key===key);
+    $('issue-state').textContent=data.key+' · '+(item?.reason||item?.column||data.state.toLowerCase());
+    $('issue-errors').textContent=data.errors.join(' · ');
+    const links=[]; if(data.url)links.push(link(data.url,'Open issue')); for(const pr of data.prs)links.push(link(pr.url,'Open PR #'+pr.number)); const linksSignature=JSON.stringify([data.url,...data.prs.map(p=>[p.url,p.number])]); if($('issue-links').dataset.signature!==linksSignature) { $('issue-links').replaceChildren(...links); $('issue-links').dataset.signature=linksSignature }
+    replaceRows($('issue-events'),data.events.length?data.events.map(e=>{ const d=row(when(e.at)+' · '+e.title,e.detail); if(e.kind==='check'||e.kind==='review')d.className='issue-row bad'; return d }): [el('p','No activity to show.')],JSON.stringify(data.events));
+    const prs=data.prs.map(pr=> { const section=el('div'); section.append(link(pr.url,'PR #'+pr.number),el('span',' · '+pr.state)); for(const check of pr.checks) { const p=el('p'); p.append(check.url?link(check.url,check.name):el('span',check.name),el('span',' · '+check.result)); section.append(p) } return section });
+    if(!prs.length)prs.push(el('p','No pull requests.')); const prSignature=JSON.stringify(data.prs.map(p=>[p.number,p.url,p.state,p.checks])); if($('issue-prs').dataset.signature!==prSignature) { $('issue-prs').replaceChildren(...prs); $('issue-prs').dataset.signature=prSignature }
+    const reviews=data.prs.flatMap(pr=>pr.reviews.map(r=>row('PR #'+pr.number+' · '+r.who+' · '+r.verdict,r.body)));
+    replaceRows($('issue-reviews'),reviews.length?reviews:[el('p','No reviews yet.')],JSON.stringify(data.prs.map(p=>p.reviews)));
+  } catch(e) { if(version===issueVersion)$('issue-errors').textContent=e.message }
+}
+async function refreshLog() {
+  const key=activeIssue, version=issueVersion; if(!key||!token||issueTab!=='log'||document.hidden)return;
+  const [repo,number]=key.split('#');
+  try {
+    const data=await api('/api/log?repo='+encodeURIComponent(repo)+'&number='+number);
+    if(version!==issueVersion||key!==activeIssue||issueTab!=='log')return;
+    const rows=data.lines.map(l=>row(when(l.time)+' · '+l.kind+' · '+l.text,l.text));
+    if(!rows.length)rows.push(el('p','No log available.')); if(data.cut)rows.push(el('p','Earlier log lines were cut.'));
+    replaceRows($('issue-log-lines'),rows,JSON.stringify(data));
+  } catch(e) { if(version===issueVersion&&issueTab==='log')replaceRows($('issue-log-lines'),[el('p',e.message)],e.message) }
+}
+function routeIssue() {
+  if(typeof location==='undefined')return;
+  const match=/^#issue\/([\w.-]+)\/([1-9]\d*)$/.exec(location.hash);
+  if(!match) { if(activeIssue) { activeIssue=''; issueVersion++; $('issue-view').hidden=true; $('board-view').hidden=false } return }
+  const key=match[1]+'#'+match[2]; $('board-view').hidden=true; $('settings-view').hidden=true; $('issue-view').hidden=false;
+  if(activeIssue===key)return;
+  activeIssue=key; issueVersion++; $('issue-title').textContent='Reading issue…'; $('issue-state').textContent=key; $('issue-errors').textContent='';
+  for(const id of ['issue-events','issue-prs','issue-reviews','issue-links','issue-log-lines']) { $(id).replaceChildren(); delete $(id).dataset.signature }
+  refreshIssue(); refreshLog();
+}
+if(typeof window!=='undefined')window.addEventListener('hashchange',routeIssue);
+$('issue-back').onclick=()=> { location.hash='' };
+for(const tab of ['log','reviews'])$('issue-'+tab+'-tab').onclick=()=> { issueTab=tab; $('issue-log').hidden=tab!=='log'; $('issue-reviews').hidden=tab!=='reviews'; $('issue-log-tab').classList.toggle('selected',tab==='log'); $('issue-reviews-tab').classList.toggle('selected',tab==='reviews'); for(const t of ['log','reviews'])$('issue-'+t+'-tab').setAttribute('aria-pressed',String(t===tab)); if(tab==='log')refreshLog() };
+setInterval(refreshLog,5000);
 const usageCache=new WeakMap();
 function usage(target,limits) {
   const signature=JSON.stringify(limits);
@@ -368,7 +458,8 @@ function card(i) {
   c.dataset.focusKey=i.key;
   const top=el('div');
   top.className='card-top meta';
-  const issueLink=link(i.issueUrl,i.key); issueLink.dataset.focusControl='issue';
+  const issueLink=issueLinkFor(i.key); issueLink.dataset.focusControl='issue';
+  c.onclick=e=> { if(!e.target.closest('a,button,summary')) location.hash=issueHash(i.key) };
   top.append(issueLink);
   if(i.agent)top.append(el('span',i.agent));
   const title=el('strong',i.title);
@@ -487,10 +578,10 @@ function render(s) {
   usage($('limits'),s.limits);
   usage($('mobile-limits'),s.limits);
   $('settings').textContent=JSON.stringify(s.settings,null,2);
-  $('status').textContent=s.status.text;
+  issueText($('status'),s.status.text,s.repos);
   $('workers').replaceChildren(...s.workers.map(w=> {
     const li=el('li');
-    const key=el('span',w.key+':');
+    const key=issueLinkFor(w.key); key.append(':');
     key.className='nowrap';
     li.append(key,el('span',' '+w.stage+(w.branch?' ('+w.branch+')':'')+' '));
     if(w.pr)li.append(link(w.pr.url,'PR #'+w.pr.number));
@@ -521,7 +612,8 @@ async function load(fresh) {
     else localStorage.setItem(KEY,token);
     show(true);
     render(s);
-    $('releases').replaceChildren(...(s.board||[]).map(r=>el('li',r.name+': '+(r.error?'Could not read: '+r.error:(r.release?'Active release #'+r.release.number+': '+r.release.title:'No active release')+' · develop ahead of main: '+(r.ahead==null?'unknown':r.ahead)+' · last release: '+(r.lastRelease?new Date(r.lastRelease).toLocaleDateString():'never released')))));
+    if(typeof location!=='undefined' && location.hash.startsWith('#issue/')) routeIssue();
+    $('releases').replaceChildren(...(s.board||[]).map(r=> { const li=el('li'); if(r.error)li.textContent=r.name+': Could not read: '+r.error; else { li.append(el('span',r.name+': ')); if(r.release) { li.append(el('span','Active release '),issueLinkFor(r.name+'#'+r.release.number),el('span',': '+r.release.title)) } else li.append(el('span','No active release')); li.append(el('span',' · develop ahead of main: '+(r.ahead==null?'unknown':r.ahead)+' · last release: '+(r.lastRelease?new Date(r.lastRelease).toLocaleDateString():'never released'))) } return li }));
     $('message').textContent='Read at '+new Date().toLocaleTimeString();
     $('message').className='muted';
     if($('announcement').textContent)$('announcement').textContent='';
@@ -574,6 +666,8 @@ async function run(args,question) {
   load(true)
 }
 $('nav-board').onclick=()=> {
+  if(typeof location!=='undefined' && location.hash.startsWith('#issue/')) { location.hash=''; return }
+  $('issue-view').hidden=true;
   $('board-view').hidden=false;
   $('settings-view').hidden=true;
   $('nav-board').classList.add('selected');
@@ -581,6 +675,8 @@ $('nav-board').onclick=()=> {
   $('nav-board').setAttribute('aria-current','page'); $('nav-settings').removeAttribute('aria-current')
 };
 $('nav-settings').onclick=()=> {
+  if(typeof location!=='undefined' && location.hash.startsWith('#issue/')) location.hash='';
+  $('issue-view').hidden=true;
   $('board-view').hidden=true;
   $('settings-view').hidden=false;
   $('nav-settings').classList.add('selected');
@@ -615,7 +711,7 @@ if(typeof matchMedia==='function') {
   phone.addEventListener?.('change',()=> { if(current)render(current) });
 }
 setInterval(()=> {
-  if(!document.hidden&&!$('main').hidden)load()
+  if(!document.hidden&&!$('main').hidden) { load(); if(activeIssue) refreshIssue() }
 },60000);
 load();
 </script></html>
