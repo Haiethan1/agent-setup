@@ -8,6 +8,13 @@ case "$(uname -s)" in
   *) win=; repo_md="$repo"; machine="macOS on Apple silicon. Shell is zsh; /bin/bash is 3.2." ;;
 esac
 
+# With a live copy (scripts/update.js), only it may be installed: anything else would point the links back at a checkout.
+live="$HOME/.claude/queue/live/current"
+if [ -L "$live" ] && [ "$repo" != "$live" ]; then
+  echo "Not installed: this Mac runs the live copy. Update it with scripts/update.js (docs/queue.md, \"Live copy\"), or run $live/install.sh." >&2
+  exit 1
+fi
+
 links="$HOME/.claude/agent-setup-links"
 mkdir -p "$HOME/.claude"
 

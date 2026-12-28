@@ -1,0 +1,155 @@
+require('../claude/queue/test-home');
+const assert = require('assert'), fs = require('fs'), os = require('os'), path = require('path');
+const { main } = require('./update');
+const { execFileSync, spawnSync } = require('child_process');
+const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'update-test-'));
+const home = path.join(tmp, 'home');
+fs.mkdirSync(home);
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
+const sha = 'a'.repeat(40), calls = [], messages = [];
+const deps = { home, platform: 'darwin', log: s => messages.push(s), sleep: async () => {},
+  run: (cmd, args) => { calls.push([cmd, ...args]); if (cmd === 'gh') return JSON.stringify({ workflow_runs: [] }); throw new Error('unexpected command'); } };
+(async () => {
+  assert.strictEqual(await main(['main'], deps), 1);
+  assert.strictEqual(await main([sha.slice(1)], deps), 1);
+  assert.strictEqual(await main([sha, '--bad'], deps), 1);
+  assert.strictEqual(calls.length, 0);
+  assert.strictEqual(await main([sha], deps), 1);
+  assert(calls.some(c => c[0] === 'gh'));
+  assert(!fs.existsSync(path.join(home, '.claude/queue/live/current')));
+  const live = path.join(home, '.claude/queue/live');
+  fs.rmSync(live, { recursive: true }); fs.symlinkSync(tmp, live);
+  assert.strictEqual(await main([sha], deps), 1);
+  await integration();
+  console.log('update: ok');
+})().catch(e => { console.error(e); process.exitCode = 1; });
+
+async function integration() {
+  const source = path.resolve(__dirname, '..'), repo = path.join(tmp, 'repo'), h = path.join(tmp, 'integration-home');
+  fs.mkdirSync(repo); fs.mkdirSync(h);
+  for (const name of ['install.sh', 'claude', 'agy', 'codex', 'herdr']) fs.cpSync(path.join(source, name), path.join(repo, name), { recursive: true, filter: p => !/(^\.env|\.dll\.config$|^credentials$|\.key$)/i.test(path.basename(p)) });
+  fs.mkdirSync(path.join(repo, 'scripts'));
+  fs.writeFileSync(path.join(repo, 'scripts/test.js'), '');
+  fs.writeFileSync(path.join(repo, 'claude/queue/workers.js'), `exports.reposDir=()=>true; exports.liveNames=()=>new Set(JSON.parse(require('fs').readFileSync(require('path').join(process.env.HOME,'workers.json'))));`);
+  fs.writeFileSync(path.join(repo, 'claude/queue/queue.js'), `const fs=require('fs'),p=require('path').join(process.env.HOME,'.claude/queue/state.json'); const s=JSON.parse(fs.readFileSync(p)); s.paused=process.argv[2]==='pause'; fs.writeFileSync(p,JSON.stringify(s));`);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '-b', 'main'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid'); git('add', '.'); git('commit', '-qm', 'baseline');
+  const baseline = git('rev-parse', 'HEAD');
+  fs.mkdirSync(path.join(h, '.claude/queue'), { recursive: true });
+  fs.mkdirSync(path.join(h, '.codex'), { recursive: true });
+  fs.mkdirSync(path.join(h, '.config/herdr-app'), { recursive: true });
+  fs.copyFileSync(path.join(repo, 'claude/settings.hooks.json'), path.join(h, '.claude/settings.json'));
+  fs.writeFileSync(path.join(h, '.claude/queue/state.json'), JSON.stringify({ paused: false, streak: [] }));
+  fs.writeFileSync(path.join(h, 'workers.json'), '[]');
+  fs.writeFileSync(path.join(h, '.claude/queue/ui-token'), 'test-token');
+  const env = { ...process.env, HOME: h, USERPROFILE: h };
+  const installed = spawnSync('bash', [path.join(repo, 'install.sh')], { env, encoding: 'utf8' });
+  assert.strictEqual(installed.status, 0, installed.stderr);
+  fs.appendFileSync(path.join(h, '.claude/CLAUDE.md'), '\nOwner line\n');
+  fs.mkdirSync(path.join(repo, 'claude/skills/new-skill'));
+  fs.writeFileSync(path.join(repo, 'claude/skills/new-skill/SKILL.md'), 'new');
+  git('add', '.'); git('commit', '-qm', 'new skill');
+  const next = git('rev-parse', 'HEAD');
+  git('checkout', '--detach', baseline);
+  let ci = { status: 'completed', conclusion: 'success' }, ghCalls = 0, failTests = false, loaded = true, bootstrapFails = 2;
+  const runner = (cmd, args, opts) => {
+    if (cmd === 'launchctl') {
+      if (args[0] === 'print' && !loaded) throw new Error('not loaded');
+      if (args[0] === 'bootout') loaded = false;
+      if (args[0] === 'bootstrap') { if (bootstrapFails-- > 0) throw new Error('still unloading'); loaded = true; }
+      return '';
+    }
+    if (cmd === process.execPath && args[0] === '-e' && args[1].includes('.liveNames()')) return fs.readFileSync(path.join(h, 'workers.json'), 'utf8');
+    if (cmd === process.execPath && args[0] === 'scripts/test.js' && failTests) throw new Error('staged tests failed');
+    if (cmd === 'osascript') return '';
+    if (cmd === 'gh') {
+      ghCalls++;
+      if (args[0] === 'api') return JSON.stringify({ workflow_runs: ci ? [{ path: '.github/workflows/tests.yml', run_number: 1, ...ci }] : [] });
+      return execFileSync('git', ['clone', repo, args[3]], { encoding: 'utf8', env });
+    }
+    return execFileSync(cmd, args, { ...opts, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  };
+  const d = { home: h, platform: 'darwin', run: runner, log: s => messages.push(s), sleep: async () => {},
+    fetch: async token => { assert.strictEqual(token, 'test-token'); return { status: 200, body: JSON.stringify({ version: path.basename(fs.realpathSync(path.join(h, '.claude/queue/live/current'))) }) }; } };
+  for (const bad of [null, { status: 'queued', conclusion: null }, { status: 'completed', conclusion: 'failure' }]) {
+    ci = bad; assert.strictEqual(await main([next], d), 1);
+    assert(!fs.existsSync(path.join(h, '.claude/queue/live/current')));
+  }
+  ci = { status: 'completed', conclusion: 'success' };
+  failTests = true;
+  assert.strictEqual(await main([next], d), 1);
+  assert(!fs.existsSync(path.join(h, '.claude/queue/live/current')));
+  failTests = false;
+  fs.writeFileSync(path.join(h, 'workers.json'), '["q-busy"]');
+  assert.strictEqual(await main([next], d), 1);
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(h, '.claude/queue/state.json'))).paused, false);
+  assert(!fs.existsSync(path.join(h, '.claude/queue/live/current')));
+  fs.writeFileSync(path.join(h, 'workers.json'), '[]');
+  assert.strictEqual(await main([next], d), 0, messages.join('\n'));
+  const live = path.join(h, '.claude/queue/live'), current = path.join(live, 'current');
+  assert.strictEqual(fs.realpathSync(current), path.join(live, next));
+  assert(fs.readlinkSync(path.join(h, '.claude/hooks')).startsWith(current));
+  assert(fs.readlinkSync(path.join(h, '.local/bin/queue')).startsWith(current));
+  assert(fs.readlinkSync(path.join(h, '.config/herdr-app/mods/agent-board')).startsWith(current));
+  if (process.platform === 'darwin') assert(fs.readlinkSync(path.join(h, '.codex/worker-read.config.toml')).startsWith(current));
+  assert(fs.existsSync(path.join(h, '.claude/skills/new-skill')));
+  assert(fs.readFileSync(path.join(h, '.gemini/config/AGENTS.md'), 'utf8').includes(path.join(current, 'agy/AGENTS.md')));
+  const liveText = fs.readFileSync(path.join(current, 'claude/CLAUDE.md'), 'utf8');
+  fs.appendFileSync(path.join(repo, 'claude/CLAUDE.md'), '\ncheckout edit\n');
+  assert.strictEqual(fs.readFileSync(path.join(current, 'claude/CLAUDE.md'), 'utf8'), liveText);
+  assert(fs.readFileSync(path.join(h, '.claude/CLAUDE.md'), 'utf8').includes('Owner line'));
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(h, '.claude/queue/state.json'))).paused, false);
+  const ghBefore = ghCalls;
+  const queueState = path.join(h, '.claude/queue/state.json');
+  fs.writeFileSync(queueState, JSON.stringify({ paused: true, streak: [] }));
+  assert.strictEqual(await main(['rollback'], d), 0, messages.join('\n'));
+  assert.strictEqual(JSON.parse(fs.readFileSync(queueState)).paused, true);
+  fs.writeFileSync(queueState, JSON.stringify({ paused: false, streak: [] }));
+  assert.strictEqual(ghCalls, ghBefore);
+  assert.strictEqual(fs.realpathSync(current), path.join(live, baseline));
+  assert.throws(() => fs.lstatSync(path.join(h, '.claude/skills/new-skill')), { code: 'ENOENT' });
+  const ghBeforeFailure = ghCalls;
+  assert.strictEqual(await main([next, '--fail-check'], d), 1, messages.join('\n'));
+  assert.strictEqual(ghCalls - ghBeforeFailure, 2);
+  assert.strictEqual(fs.realpathSync(current), path.join(live, baseline));
+  assert.strictEqual(await main([next], d), 0, messages.join('\n'));
+  assert.notStrictEqual(spawnSync('bash', [path.join(repo, 'install.sh')], { env, encoding: 'utf8' }).status, 0);
+  const journalFile = path.join(live, 'state.json'), journal = JSON.parse(fs.readFileSync(journalFile));
+  Object.assign(journal, { previous: baseline, target: next, recover: baseline, inProgress: true, pausedByUpdate: true });
+  fs.writeFileSync(journalFile, JSON.stringify(journal));
+  fs.writeFileSync(queueState, JSON.stringify({ paused: true, streak: [] }));
+  assert.strictEqual(await main(['rollback'], d), 0, messages.join('\n'));
+  assert.strictEqual(fs.realpathSync(current), path.join(live, baseline));
+  assert.strictEqual(JSON.parse(fs.readFileSync(queueState)).paused, false);
+  Object.assign(journal, { previous: baseline, target: next, recover: baseline, inProgress: true, pausedByUpdate: true });
+  fs.writeFileSync(journalFile, JSON.stringify(journal));
+  fs.writeFileSync(queueState, JSON.stringify({ paused: true, streak: [] }));
+  assert.strictEqual(await main(['rollback'], d), 0, messages.join('\n'));
+  assert.strictEqual(fs.realpathSync(current), path.join(live, baseline));
+  assert.strictEqual(JSON.parse(fs.readFileSync(queueState)).paused, false);
+  // A failed update leaves "rollback" pointing where it did before, never at the version that failed.
+  fs.writeFileSync(queueState, JSON.stringify({ paused: false, streak: [] }));
+  assert.strictEqual(await main([next], d), 0, messages.join('\n'));
+  fs.writeFileSync(path.join(repo, 'agy/third'), '');
+  git('checkout', 'main'); git('add', 'agy/third'); git('commit', '-qm', 'third');
+  const third = git('rev-parse', 'HEAD');
+  git('checkout', '--detach', baseline);
+  assert.strictEqual(await main([third, '--fail-check'], d), 1);
+  assert.strictEqual(fs.realpathSync(current), path.join(live, next));
+  assert.strictEqual(JSON.parse(fs.readFileSync(journalFile)).previous, baseline);
+  // A current copy whose queue code is broken can still be rolled back.
+  fs.writeFileSync(path.join(current, 'claude/queue/workers.js'), 'syntax error(');
+  fs.writeFileSync(path.join(current, 'claude/queue/queue.js'), 'syntax error(');
+  assert.strictEqual(await main(['rollback'], d), 0, messages.join('\n'));
+  assert.strictEqual(fs.realpathSync(current), path.join(live, baseline));
+  // A rollback cut short is finished by running it again, not undone.
+  Object.assign(journal, { previous: next, target: baseline, recover: baseline, inProgress: true, pausedByUpdate: false });
+  fs.writeFileSync(journalFile, JSON.stringify(journal));
+  assert.strictEqual(await main(['rollback'], d), 0, messages.join('\n'));
+  assert.strictEqual(fs.realpathSync(current), path.join(live, baseline));
+  const finalJournal = JSON.parse(fs.readFileSync(journalFile));
+  finalJournal.previous = third; fs.writeFileSync(journalFile, JSON.stringify(finalJournal));
+  fs.writeFileSync(queueState, JSON.stringify({ paused: false, streak: ['a', 'b', 'c'] }));
+  assert.strictEqual(await main(['rollback'], d), 0, messages.join('\n'));
+  assert.strictEqual(JSON.parse(fs.readFileSync(queueState)).paused, true);
+}

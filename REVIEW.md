@@ -14,7 +14,7 @@ Check in this order:
    coverage. Tests must use temporary homes and avoid live data.
 
 The owner must personally review changes to sandbox, worker and merge rules,
-tokens, review rules, hooks, and the installer.
+tokens, review rules, hooks, the installer, and the updater.
 Report only real problems. Give each finding a file:line and a concrete failure.
 
 | Origin | Kind | Action |

@@ -1,0 +1,195 @@
+#!/usr/bin/env node
+const fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
+const { execFileSync } = require('child_process');
+const SHA = /^[0-9a-f]{40}$/;
+const read = file => fs.readFileSync(file, 'utf8');
+const exists = file => { try { fs.lstatSync(file); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; } };
+const atomic = (file, text) => { const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, text); fs.renameSync(tmp, file); };
+const defaultRun = (cmd, args, opts = {}) => {
+  if (cmd === 'launchctl' && process.env.HOME !== os.userInfo().homedir) throw new Error('launchctl refused with a temporary HOME');
+  return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20, ...opts });
+};
+const request = token => new Promise((resolve, reject) => {
+  const req = http.get('http://127.0.0.1:47620/api/version', { headers: { Authorization: `Bearer ${token}` }, timeout: 2000 }, res => {
+    let body = ''; res.on('data', chunk => { body += chunk; }); res.on('end', () => resolve({ status: res.statusCode, body }));
+  });
+  req.on('timeout', () => req.destroy()); req.on('error', reject);
+});
+async function main(args, deps = {}) {
+  const log = deps.log || console.log, run = deps.run || defaultRun, sleep = deps.sleep || (ms => new Promise(r => setTimeout(r, ms)));
+  const home = deps.home || os.homedir(), platform = deps.platform || process.platform;
+  const queue = path.join(home, '.claude/queue'), live = path.join(queue, 'live'), current = path.join(live, 'current');
+  const journalFile = path.join(live, 'state.json'), lock = path.join(live, 'lock');
+  const uiPlist = path.join(home, 'Library/LaunchAgents/com.agent-setup.queue-ui.plist');
+  const timerPlist = path.join(home, 'Library/LaunchAgents/com.agent-setup.queue.plist');
+  const failCheck = args.length === 2 && args[1] === '--fail-check';
+  if (!(args.length === 1 && (args[0] === 'rollback' || SHA.test(args[0]))) && !(failCheck && SHA.test(args[0]))) {
+    log('usage: node update.js <40-hex sha> [--fail-check] | rollback'); return 1;
+  }
+  if (platform !== 'darwin') { log('macOS only'); return 1; }
+  let locked = false, journal = {}, switched = false, firstCurrent = false, oldRoot = '', rollbackTarget, priorPrevious;
+  const save = () => atomic(journalFile, JSON.stringify(journal, null, 2) + '\n');
+  const runAt = (cmd, argv, cwd, opts) => run(cmd, argv, { cwd, env: { ...process.env, HOME: home, USERPROFILE: home }, ...opts });
+  const state = () => JSON.parse(read(path.join(queue, 'state.json')));
+  const shaOfCurrent = () => {
+    if (!exists(current)) return null;
+    if (!fs.lstatSync(current).isSymbolicLink()) throw new Error('current is not a symlink');
+    const target = path.resolve(live, fs.readlinkSync(current)), name = path.basename(target);
+    if (path.dirname(target) !== live || !SHA.test(name) || !fs.statSync(target).isDirectory()) throw new Error('invalid current target');
+    return name;
+  };
+  const point = sha => { const tmp = path.join(live, `current.${process.pid}.tmp`); if (exists(tmp)) fs.unlinkSync(tmp); fs.symlinkSync(path.join(live, sha), tmp); fs.renameSync(tmp, current); };
+  const check = root => {
+    runAt(process.execPath, [path.join(root, 'claude/hooks/check-registered.js')], root);
+    runAt(process.execPath, ['-e', `require(${JSON.stringify(path.join(root, 'claude/queue/workers'))}).reposDir()`], root);
+  };
+  const names = root => JSON.parse(runAt(process.execPath, ['-e', `console.log(JSON.stringify([...require(${JSON.stringify(path.join(root, 'claude/queue/workers'))}).liveNames()]))`], root)).filter(n => typeof n === 'string' && n.startsWith('q-'));
+  // Queue code comes from the copy named: the one being left may be what is broken.
+  const pause = (action, root = current) => runAt(process.execPath, [path.join(root, 'claude/queue/queue.js'), action], root);
+  const restore = () => {
+    if (journal.pausedByUpdate) {
+      if ((state().streak || []).length < 3) pause('resume'); else log('Queue stays paused: failure streak has at least 3 entries');
+      journal.pausedByUpdate = false; save();
+    }
+  };
+  const idle = root => state().paused && !names(root).length;
+  const drain = async (root = current) => {
+    names(root);
+    if (!state().paused) { journal.pausedByUpdate = true; save(); pause('pause', root); }
+    for (let elapsed = 0; ; elapsed += 30000) {
+      const running = names(root);
+      if (!running.length) break;
+      if (elapsed >= 4 * 60 * 60 * 1000) throw new Error('timed out waiting for workers');
+      log(`Waiting for workers: ${running.join(', ')}`); await sleep(30000);
+    }
+    if (!idle(root)) throw new Error('queue is not paused or workers are still running');
+  };
+  const pathEnv = () => {
+    if (!exists(timerPlist)) return process.env.PATH || '';
+    const match = read(timerPlist).match(/<key>PATH<\/key>\s*<string>([\s\S]*?)<\/string>/);
+    if (!match) throw new Error('queue plist has no PATH');
+    return match[1].replace(/&(amp|lt|gt|quot|apos);|&#(x[\da-f]+|\d+);/gi, (all, entity, num) => num ? String.fromCodePoint(num[0].toLowerCase() === 'x' ? parseInt(num.slice(1), 16) : Number(num)) : ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" })[entity]);
+  };
+  const launch = (...argv) => runAt('launchctl', argv);
+  const job = `gui/${deps.uid ?? process.getuid()}/com.agent-setup.queue-ui`, domain = `gui/${deps.uid ?? process.getuid()}`;
+  const isLoaded = () => { try { launch('print', job); return true; } catch { return false; } };
+  const restart = async before => {
+    if (!journal.uiLoaded) { log('Queue page is not running; skipping page check'); return; }
+    // Remembered until launchd has read the file: a crash in between must not leave it running the old definition.
+    if (before !== (exists(uiPlist) ? read(uiPlist) : null)) { journal.reload = true; save(); }
+    if (!journal.reload && isLoaded()) { launch('kickstart', '-k', job); return; }
+    if (isLoaded()) launch('bootout', job);
+    let error;
+    for (let i = 0; i < 5; i++) { try { launch('bootstrap', domain, uiPlist); journal.reload = false; save(); return; } catch (e) { error = e; await sleep(1000); } }
+    throw error;
+  };
+  const imports = () => {
+    if (!oldRoot) return;
+    for (const [file, suffix] of [[path.join(home, '.claude/CLAUDE.md'), 'claude/CLAUDE.md'], [path.join(home, '.gemini/config/AGENTS.md'), 'agy/AGENTS.md']]) {
+      if (!exists(file)) continue;
+      const text = read(file), next = text.split(path.join(oldRoot, suffix)).join(path.join(current, suffix));
+      if (next !== text) { fs.copyFileSync(file, `${file}.bak`); atomic(file, next); }
+    }
+  };
+  // recover: where "rollback" goes if this switch is cut short.
+  const apply = async (target, previous, recover) => {
+    journal.previous = previous; journal.target = target; journal.recover = recover; journal.inProgress = true; save(); switched = true;
+    const before = exists(uiPlist) ? read(uiPlist) : null;
+    point(target); imports();
+    run('bash', [path.join(current, 'install.sh')], { cwd: current, stdio: 'inherit', env: { ...process.env, HOME: home, USERPROFILE: home, PATH: pathEnv() } });
+    await restart(before); check(current);
+  };
+  const page = async target => {
+    if (!journal.uiLoaded) return;
+    const old = !read(path.join(current, 'claude/queue/ui.js')).includes('/api/version');
+    const token = read(path.join(queue, 'ui-token')).trim();
+    for (let elapsed = 0; elapsed <= 90000; elapsed += 3000) {
+      try { const result = await (deps.fetch || request)(token); if (old || (result.status === 200 && JSON.parse(result.body).version === target)) return; } catch {}
+      if (elapsed < 90000) await sleep(3000);
+    }
+    throw new Error('queue page did not report the target version');
+  };
+  try {
+    if (exists(live) && (!fs.lstatSync(live).isDirectory() || fs.lstatSync(live).isSymbolicLink())) throw new Error('live must be a directory');
+    fs.mkdirSync(live, { recursive: true });
+    try { fs.writeFileSync(lock, String(process.pid), { flag: 'wx' }); }
+    catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      const pid = Number(read(lock)); if (!Number.isInteger(pid) || pid <= 0) throw new Error('invalid update lock');
+      try { process.kill(pid, 0); throw new Error(`update locked by pid ${pid}`); } catch (err) { if (err.code !== 'ESRCH') throw err; }
+      fs.unlinkSync(lock); fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
+    }
+    locked = true;
+    if (exists(journalFile)) journal = JSON.parse(read(journalFile));
+    let old = shaOfCurrent();
+    if (args[0] === 'rollback') {
+      const target = journal.inProgress ? journal.recover : journal.previous;
+      if (!old || !SHA.test(target || '') || !fs.existsSync(path.join(live, target))) throw new Error('no previous live copy');
+      rollbackTarget = old;
+      oldRoot = journal.oldRoot || '';
+      const good = path.join(live, target);
+      await drain(good);
+      journal.uiLoaded = Boolean((journal.inProgress && journal.uiLoaded) || isLoaded()); save();
+      if (!idle(good)) throw new Error('queue is not paused or workers are still running');
+      await apply(target, old, target); await page(target); restore();
+      journal.inProgress = false; save();
+      log(`Rolled back to ${target}`); return 0;
+    }
+    const target = args[0];
+    if (journal.inProgress) throw new Error('unfinished switch: run rollback first');
+    if (old === target) { log('Already current'); return 0; }
+    const ci = JSON.parse(runAt('gh', ['api', `repos/Haiethan1/agent-setup/actions/runs?head_sha=${target}&event=push&branch=main&per_page=100`]));
+    const runs = ci.workflow_runs.filter(r => r.path === '.github/workflows/tests.yml').sort ( (a, b) => (b.run_number || 0) - (a.run_number || 0));
+    if (!runs.length || runs[0].status !== 'completed' || runs[0].conclusion !== 'success') throw new Error('CI is not green');
+    const staged = path.join(live, `${target}.new`), dest = path.join(live, target);
+    fs.rmSync(staged, { recursive: true, force: true });
+    runAt('gh', ['repo', 'clone', 'Haiethan1/agent-setup', staged]);
+    runAt('git', ['merge-base', '--is-ancestor', target, 'origin/main'], staged);
+    runAt('git', ['checkout', '--detach', target], staged);
+    runAt(process.execPath, ['scripts/test.js'], staged, { stdio: 'inherit' });
+    if (runAt('git', ['rev-parse', 'HEAD'], staged).trim() !== target || runAt('git', ['status', '--porcelain'], staged).trim()) throw new Error('staged clone changed during tests');
+    check(staged);
+    if (!old) {
+      oldRoot = path.resolve(fs.realpathSync(path.join(home, '.local/bin/queue')), '../../..');
+      if (runAt('git', ['status', '--porcelain', '--untracked-files=no'], oldRoot).trim()) throw new Error('installed checkout has tracked changes');
+      if (!read(path.join(home, '.claude/CLAUDE.md')).split('\n').some(line => line.includes(`@${path.join(oldRoot, 'claude/CLAUDE.md')}`))) throw new Error('CLAUDE.md is missing the installed checkout import');
+      old = runAt('git', ['rev-parse', 'HEAD'], oldRoot).trim();
+      if (!SHA.test(old)) throw new Error('invalid checkout HEAD');
+      const baseline = path.join(live, old);
+      if (old !== target) {
+        const baseNew = `${baseline}.baseline.new`; fs.rmSync(baseNew, { recursive: true, force: true });
+        runAt('git', ['clone', oldRoot, baseNew]); runAt('git', ['checkout', '--detach', old], baseNew);
+        fs.rmSync(baseline, { recursive: true, force: true }); fs.renameSync(baseNew, baseline);
+      }
+      journal.oldRoot = oldRoot; save();
+      if (old === target) { fs.rmSync(dest, { recursive: true, force: true }); fs.renameSync(staged, dest); }
+      point(old); firstCurrent = true;
+    } else oldRoot = journal.oldRoot || '';
+    if (old !== target) { fs.rmSync(dest, { recursive: true, force: true }); fs.renameSync(staged, dest); }
+    fs.copyFileSync(__filename, path.join(live, 'update.js'));
+    await drain();
+    journal.uiLoaded = isLoaded(); save();
+    if (!idle(current)) throw new Error('queue is not paused or workers are still running');
+    rollbackTarget = old; priorPrevious = journal.previous === target ? undefined : journal.previous;
+    await apply(target, old, old);
+    if (failCheck) throw new Error('simulated post-switch failure');
+    await page(target);
+    if (exists(path.join(current, 'scripts/update.js'))) fs.copyFileSync(path.join(current, 'scripts/update.js'), path.join(live, 'update.js'));
+    restore(); journal.inProgress = false; save();
+    log(`Updated to ${target}`); return 0;
+  } catch (e) {
+    log(`Update failed: ${e.message}`);
+    if (switched && rollbackTarget) {
+      try {
+        const good = path.join(live, rollbackTarget);
+        if (!idle(good)) await drain(good);
+        await apply(rollbackTarget, priorPrevious, rollbackTarget); await page(rollbackTarget); restore(); journal.inProgress = false; save();
+      } catch (error) { log(`Rollback failed: ${error.message}\nln -sfn ${oldRoot || '<checkout>'} ~/.claude/queue/live/current\nlaunchctl kickstart -k gui/$(id -u)/com.agent-setup.queue-ui`); }
+      try { runAt('osascript', ['-e', 'on run argv', '-e', 'display notification (item 1 of argv) with title "agent-setup update"', '-e', 'end run', 'Update failed; check rollback']); } catch {}
+    } else if (journal.pausedByUpdate && !journal.inProgress && exists(current)) { try { restore(); } catch (error) { log(`Could not restore pause: ${error.message}`); } }
+    if (!switched && firstCurrent && exists(current)) fs.unlinkSync(current);
+    return 1;
+  } finally { if (locked) fs.unlinkSync(lock); }
+}
+module.exports = { main };
+if (require.main === module) main(process.argv.slice(2)).then(code => { process.exitCode = code; }).catch(e => { console.error(e.message); process.exitCode = 1; });

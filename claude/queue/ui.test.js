@@ -54,7 +54,11 @@ async function main() {
   assert.ok(!page.text.includes(secret) && !page.text.includes('NONCE'));
   assert.ok(page.headers.get('content-security-policy').startsWith("default-src 'none'"));
 
+  assert.strictEqual((await call('/api/version')).code, 401);
+  const version = JSON.parse((await call('/api/version', { auth: good })).text).version;
+  assert.strictEqual(version, /^[a-f0-9]{40}$/.test(path.basename(path.resolve(__dirname, '../..'))) ? path.basename(path.resolve(__dirname, '../..')) : null);
   const state = JSON.parse((await call('/api/state', { auth: good })).text);
+  assert.strictEqual(state.version, version);
   assert.deepStrictEqual([state.local, state.on, state.paused, state.status.text, state.workers[0].key], [true, false, false, 'fake', 'party-games#1']);
   assert.ok(state.settings.max_workers);
   assert.deepStrictEqual(state.limits, readings);
