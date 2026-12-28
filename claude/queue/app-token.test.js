@@ -146,7 +146,7 @@ async function main() {
     renew: () => { events.push('renew'); return { close: () => events.push('closed') }; },
     spawn: (cmd, args, opts) => { events.push(cmd === 'claude' ? 'claude' : 'preflight'); if (cmd === 'claude') { assert.strictEqual(opts.env.GH_CONFIG_DIR, dirs.at(-1)); assert.strictEqual(opts.env.GH_TOKEN, undefined); assert.strictEqual(opts.env.QUEUE_BOT, '1'); } return { status: 0, stdout: 'PREFLIGHT OK\n' }; } };
   assert.strictEqual(w.worker('party-games#11', deps), 0);
-  assert.deepStrictEqual(events, ['mint', 'preflight', 'renew', 'claude', 'closed']);
+  assert.deepStrictEqual(events, ['mint', 'renew', 'preflight', 'claude', 'closed']);
   assert.ok(!fs.existsSync(dirs[0]), 'the login goes with its run');
   events.length = 0;
   assert.throws(() => w.worker('party-games#11', { ...deps, mint: () => { events.push('mint'); throw Error('mint failed'); } }), /mint failed/);

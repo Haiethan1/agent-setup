@@ -366,6 +366,7 @@ function worker(spec, deps = {}) {
     if (bot) fs.mkdirSync(bot, { recursive: true, mode: 0o700 }); // before the profile, which resolves links
     fs.writeFileSync(sb, sandbox({ stateDir: dir, codexSocket: socket, repos, ...(bot && { login: bot }) }));
     if (bot) mint(repo, bot);
+    if (bot) renewer = renew(repo, bot); // now, so a worker killed during preflight loses its login too
     // The script's own run, since a model can skip or misread the one in its prompt.
     const check = spawn(path.join(__dirname, 'worker-shell'), [`bash ${JSON.stringify(path.join(__dirname, 'preflight.sh'))}`], { env: childEnv, encoding: 'utf8', timeout: 60000 });
     const said = `${check.stdout || ''}${check.stderr || ''}`.trim();
@@ -375,7 +376,6 @@ function worker(spec, deps = {}) {
       helper = startHelper({ repo, number, key, dir, name: record.name, paths, socket, repos });
       childEnv.QUEUE_CODEX = helper.socket;
     }
-    if (bot) renewer = renew(repo, bot);
   } catch (e) {
     helper?.close();
     renewer?.close();
