@@ -1,6 +1,7 @@
 require('../claude/queue/test-home');
 const assert = require('assert'), fs = require('fs'), os = require('os'), path = require('path');
-const { main, WORKFLOW } = require('./update');
+const { main, request, WORKFLOW } = require('./update');
+const net = require('net');
 const { execFileSync, spawnSync } = require('child_process');
 const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'update-test-'));
 const home = path.join(tmp, 'home');
@@ -21,6 +22,15 @@ const deps = { home, platform: 'darwin', log: s => messages.push(s), sleep: asyn
   const live = path.join(home, '.claude/queue/live');
   fs.rmSync(live, { recursive: true }); fs.symlinkSync(tmp, live);
   assert.strictEqual(await main([sha], deps), 1);
+  // The real page check must reject, never crash or hang: nothing listening, and a server that never answers.
+  const silent = net.createServer(() => {});
+  await new Promise(done => silent.listen(0, '127.0.0.1', done));
+  const { port } = silent.address();
+  await assert.rejects(request('t', port), /timeout/);
+  silent.close(); silent.unref();
+  const closed = net.createServer(); await new Promise(done => closed.listen(0, '127.0.0.1', done));
+  const gone = closed.address().port; await new Promise(done => closed.close(done));
+  await assert.rejects(request('t', gone), { code: 'ECONNREFUSED' });
   await integration();
   console.log('update: ok');
 })().catch(e => { console.error(e); process.exitCode = 1; });

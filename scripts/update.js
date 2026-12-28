@@ -10,11 +10,12 @@ const defaultRun = (cmd, args, opts = {}) => {
   if (cmd === 'launchctl' && process.env.HOME !== os.userInfo().homedir) throw new Error('launchctl refused with a temporary HOME');
   return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20, ...opts });
 };
-const request = token => new Promise((resolve, reject) => {
-  const req = http.get('http://127.0.0.1:47620/api/version', { headers: { Authorization: `Bearer ${token}` }, timeout: 2000 }, res => {
+const request = (token, port = 47620) => new Promise((resolve, reject) => {
+  const req = http.get(`http://127.0.0.1:${port}/api/version`, { headers: { Authorization: `Bearer ${token}` }, timeout: 2000 }, res => {
     let body = ''; res.on('data', chunk => { body += chunk; }); res.on('end', () => resolve({ status: res.statusCode, body }));
   });
-  req.on('timeout', () => req.destroy(new Error('timeout'))); // without an error it would never settle req.on('error', reject);
+  req.on('timeout', () => req.destroy(new Error('timeout'))); // without an error it would never settle
+  req.on('error', reject);
 });
 async function main(args, deps = {}) {
   const log = deps.log || console.log, run = deps.run || defaultRun, sleep = deps.sleep || (ms => new Promise(r => setTimeout(r, ms)));
@@ -207,5 +208,5 @@ async function main(args, deps = {}) {
     return 1;
   } finally { if (locked) fs.unlinkSync(lock); }
 }
-module.exports = { main, WORKFLOW };
+module.exports = { main, request, WORKFLOW };
 if (require.main === module) main(process.argv.slice(2)).then(code => { process.exitCode = code; }).catch(e => { console.error(e.message); process.exitCode = 1; });
