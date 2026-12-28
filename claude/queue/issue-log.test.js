@@ -45,7 +45,7 @@ test('a quoted secret with an escaped or cut-off quote is removed whole', () => 
 test('every part of a header, an escaped value and a value over two lines is removed', () => {
   for (const text of ['curl -d "{\\"password\\": \\"correct horse demo-plain\\"}"', "curl -H 'Cookie: theme=dark; session=demo-plain'",
     'Authorization: ApiKey demo-plain', 'DB_PASSWORD="first\ndemo-plain"', "curl -b 'theme=dark; sid=demo-plain' x", '["--password","demo-plain"]',
-    'PASS=demo-plain', 'passphrase: demo-plain', '**Password:** demo-plain']) {
+    'PASS=demo-plain', '"cookie": "theme=dark;\nsession=demo-plain"', 'curl -u "admin:correct horse demo-plain" https://example.test', 'passphrase: demo-plain', '**Password:** demo-plain', '**Password**: demo-plain']) {
     assert.doesNotMatch(redact(text), /demo|horse/, text);
   }
 });
@@ -104,6 +104,15 @@ test('a huge log is read quickly and only its newest lines are kept', () => {
   assert.ok(Date.now() - from < 5000);
   assert.equal(result.cut, true);
   assert.ok(result.lines.length <= 500);
+  assert.equal(result.lines[0].text, 'newest');
+});
+
+test('text made to be slow to clean ends the read in a few seconds', () => {
+  const { dir, line, read } = setup();
+  fs.writeFileSync(path.join(dir, name(1)), line(Array(400).fill({ type: 'text', text: 'token'.repeat(4000) })) + line([{ type: 'text', text: 'newest' }]));
+  const from = Date.now(), result = read();
+  assert.ok(Date.now() - from < 8000);
+  assert.equal(result.cut, true);
   assert.equal(result.lines[0].text, 'newest');
 });
 

@@ -8,7 +8,8 @@ const GONE = '[secret removed]';
 const NAME = '[\\w.-]{0,60}(?:token|secret|passw(?:or)?d|passwd|pwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credential|cookie|webhook|authorization)[\\w.-]{0,60}';
 // Where it cannot be told where a value ends, the rest of the line goes: after an escaped quote, for one. A quoted
 // value may hold escaped quotes, run over lines or lack its end.
-const VALUE = '(?:\\\\{1,8}["\'][^\\n]*|"(?:\\\\[\\s\\S]|[^"\\\\])*"?|\'(?:\\\\[\\s\\S]|[^\'\\\\])*\'?|[^\\s"\',;&|]+)';
+const QUOTED = '"(?:\\\\[\\s\\S]|[^"\\\\])*"?|\'(?:\\\\[\\s\\S]|[^\'\\\\])*\'?';
+const VALUE = '(?:\\\\{1,8}["\'][^\\n]*|' + QUOTED + '|[^\\s"\',;&|]+)';
 const PATTERNS = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
   /\b(?:gh[pousr]_|github_pat_|sk-|sk_live_|sk_test_|rk_live_|glpat-|npm_|hf_|xox[abposr]-)[\w-]{8,}/g,
@@ -20,14 +21,15 @@ const PATTERNS = [
 // The first group is kept.
 const KEPT = [
   // These headers hold several values and schemes.
-  /(\b(?:proxy-)?(?:authorization|(?:set-)?cookie)(?:\\{0,8}["'])?\s*[:=][ \t]*)[^\n]+/gi,
+  new RegExp('(\\b(?:proxy-)?(?:authorization|(?:set-)?cookie)(?:\\\\{0,8}["\'])?\\s*[:=][ \\t]*)(?!\\n)(?:' + QUOTED + ')?[^\\n]*', 'gi'),
   /\b((?:bearer|basic)\s+)[\w.+\/=~-]{8,}/gi,
   /(\b[a-z][a-z0-9+.-]{0,30}:\/\/)[^\s\/"'[]+(?=@)/gi,
-  new RegExp('(' + NAME + '(?:\\\\{0,8}["\'])?\\s*(?::=|=>|[:=]|,(?=\\s*["\']))\\**\\s*)(?!\\[secret)' + VALUE, 'gi'),
+  new RegExp('(' + NAME + '(?:\\\\{0,8}["\'])?\\*{0,3}\\s*(?::=|=>|[:=]|,(?=\\s*["\']))\\**\\s*)(?!\\[secret)' + VALUE, 'gi'),
   new RegExp('(--?' + NAME + '\\s+)' + VALUE, 'gi'),
   new RegExp('(\\s(?:-b|--cookie)\\s+)' + VALUE, 'g'),
   /(\b[A-Z0-9_]{0,60}PASS=)[^\s"']+/g,
-  /(\s(?:-u|--user)[\s=]+["']?[^\s:"']+:)[^\s"']+/g,
+  /(\s(?:-u|--user)[\s=]+(["'])[^\n:"']+:)(?:\\.|(?!\2)[^\\\n])+/g,
+  /(\s(?:-u|--user)[\s=]+[^\s:"']+:)[^\s"']+/g,
 ];
 // A long run of mixed letters and digits is a key more often than not. Commit ids have no capitals and are kept.
 const RANDOM = /[A-Za-z0-9_+=-]{32,}/g;
@@ -53,7 +55,7 @@ function redact(text, known = []) {
 // Claude Code's folder name for a working folder.
 const slug = folder => folder.replace(/[^A-Za-z0-9]/g, '-');
 const SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/;
-const PER_FILE = 8 << 20, TOTAL = 24 << 20, LINES = 500, LENGTH = 1000;
+const PER_FILE = 8 << 20, TOTAL = 24 << 20, LINES = 500, LENGTH = 1000, TIME = 3000;
 
 // The end of a plain file, without its cut first line. Null for a link, a pipe or anything else.
 function tail(file, max) {
@@ -99,8 +101,10 @@ function readLog({ repo, number, repos, home = os.homedir(), known = [] }) {
   // A folder swapped for a link after the check above gains nothing: only entries that ran in this worktree are shown.
   const lines = [];
   let left = TOTAL, cut = false;
+  // Text made to be slow to clean ends the read, with the newest lines shown.
+  const until = Date.now() + TIME;
   for (const { file } of files) {
-    if (left <= 0 || lines.length >= LINES) { cut = true; break; }
+    if (left <= 0 || lines.length >= LINES || Date.now() > until) { cut = true; break; }
     const read = tail(file, Math.min(PER_FILE, left));
     if (!read) continue;
     left -= read.size;
@@ -117,6 +121,7 @@ function readLog({ repo, number, repos, home = os.homedir(), known = [] }) {
         if (entry?.type !== 'assistant' || (entry.cwd !== folder && !String(entry.cwd).startsWith(folder + '/'))) continue;
       const time = Date.parse(entry.timestamp) || 0;
       for (const block of Array.isArray(entry.message?.content) ? [...entry.message.content].reverse() : []) {
+        if (Date.now() > until) { cut = true; break; }
         // Removed before anything is cut: half a secret would not match.
         if (block?.type === 'text') {
           const text = redact(block.text, known).trim();
