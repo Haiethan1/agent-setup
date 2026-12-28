@@ -130,7 +130,7 @@ After each timer run, `queue tick` starts `queue automerge` as its own process. 
 
 - **Only queue work:** the issue has a finished worker (not one that reported blocked, was taken or is held), and it has exactly one open PR: yours, from this repo, not a draft, onto `develop`, on a branch named for the issue (`PG-12`, `VAL-12-...`). Any other PR is left for you, stacked ones included.
 - **Order:** an issue with a blocker that is not closed as completed waits for it.
-- **Refusals:** reported once, then tried again only when the PR, its CI result or `develop` changes. "could not check" is tried again after an hour. After an unknown result only a new commit is tried.
+- **Refusals:** reported once, then tried again only when the PR, its CI result or `develop` changes. "could not check" and a reviewer with no verdict are tried again after an hour, and so is a broken `develop`, or at once when `develop` moves. After an unknown result only a new commit is tried.
 - **One fix round:** when the only thing in the way is the queue's own review asking for changes (not one that says `MERGE: owner`), the issue goes back to a worker once, with the reviews in `~/.claude/queue/workers/<name>.findings.md`. It waits for the same limits, slots and holds as any handed-off issue. If the review still asks for changes after that, nothing more starts: the PR is yours, and `queue waiting` says the round is used.
 
 ## Web page

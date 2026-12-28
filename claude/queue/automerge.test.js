@@ -105,6 +105,8 @@ async function main() {
   assert.deepStrictEqual(await later(1), ['party-games#101']);
   assert.deepStrictEqual(await later(0), []);
   assert.deepStrictEqual(await later(1), ['party-games#101']);
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'automerge.json'), 'utf8')).seen['party-games#1'];
+  assert.deepStrictEqual([saved.head, saved.result], ['broken-dev', 'refused']); // what the board reads
   // A moved develop does not wait out the hour.
   issues[1].prs[0].baseRef.target.oid = 'dev-fixed';
   assert.deepStrictEqual(await later(0), ['party-games#101']);

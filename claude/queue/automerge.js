@@ -90,7 +90,11 @@ async function automerge(deps = {}) {
         }
         const text = `${spec}: ${result === 'merged' ? 'merged' : `${result}: ${reason}`}${fix ? used ? '. Its one automatic fix round is used' : halted ? '. No fix round: its worker was stopped' : '. Sent back to a worker for one fix round' : ''}`;
         if (text !== last?.text) { tell(text); lines.push(text); }
-        if (result === 'refused' && PASSING.test(reason)) saved.seen[key] = { ...last, until: now() + RETRY_MS, text, broken: reason.startsWith('develop is broken:') ? pr.baseRef.target.oid : undefined };
+        if (result === 'refused' && PASSING.test(reason)) {
+          const broken = reason.startsWith('develop is broken:') ? pr.baseRef.target.oid : undefined;
+          // head and result show the refusal on the board; no "now", or the retry would count as already tried.
+          saved.seen[key] = { ...last, until: now() + RETRY_MS, text, broken, ...(broken && { head: pr.headRefOid, result, now: undefined }) };
+        }
         else {
           // The reviews merge() posts move updatedAt, so read that again. Only that: develop may have moved meanwhile.
           let after = null;

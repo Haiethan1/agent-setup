@@ -1022,7 +1022,8 @@ const RUNS = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|alter
 // "queue add": a repo joins once nothing it needs is missing. It joins without merge rights and runs one worker.
 const LABELS = ['agent:ready', 'agent:developing', 'agent:reviewing', 'agent:waiting', 'needs-owner', 'bug', 'urgent'];
 const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = reposDir() }, state) => {
-  const at = path.resolve(spec), name = path.basename(at);
+  // A linked parent folder is resolved once, so every check below reads the same checkout.
+  const given = path.resolve(spec), at = path.join(real(path.dirname(given)), path.basename(given)), name = path.basename(at);
   if (Object.hasOwn(q.REPOS, name)) q.refuse(`${name} is already a queue repo`);
   // The sandbox and the worktrees expect every queue repo beside the others.
   if (name === 'agent-setup') q.refuse('agent-setup is never a queue repo: the queue runs from it');
@@ -1030,7 +1031,7 @@ const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = repo
   if (!/^[a-z0-9-]{1,23}$/i.test(name)) q.refuse(`${name}: a queue repo's name is at most 23 letters, digits or "-"`);
   // A link or a linked worktree would leave the real hooks and settings outside what the sandbox protects.
   const isDir = p => { try { return fs.lstatSync(p).isDirectory(); } catch { return false; } };
-  if (real(path.dirname(at)) !== real(repos) || !isDir(at) || !isDir(path.join(at, '.git'))) q.refuse(`${at} is not a checkout directly under ${repos}`);
+  if (path.dirname(at) !== real(repos) || !isDir(at) || !isDir(path.join(at, '.git'))) q.refuse(`${at} is not a checkout directly under ${repos}`);
   // A running worker's sandbox was written without this repo, so it could still write its hooks.
   if ([...live()].some(n => n.startsWith('q-'))) q.refuse('workers are running: run this when none are');
   // A planted commondir or a linked config or hooks folder moves them out from under the sandbox.
