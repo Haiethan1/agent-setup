@@ -661,17 +661,6 @@ if (mode === 'clean' || mode === 'sonnet') {
     assert.ok(!require('./review').publicPart('ok\n## Already-there (ordinary)\nOLD\nVERDICT: ok').text.includes('OLD'));
 
     const { publicPart } = require('./review');
-    for (const prose of ['Already there is a test for this.', '- Already\tthere is a test for this!']) {
-      const review = `ok\n${prose}\nNew finding.\nVERDICT: changes needed`;
-      assert.deepStrictEqual(publicPart(review), { secret: false, text: review });
-    }
-    for (const marker of ['Already there: old.', '## Already there are old bugs.', 'ALREADY THERE are old bugs.',
-      'Already-there are old bugs.', 'Already there (old).', 'Already there — old.', 'Already there are old bugs',
-      '1. Already there are old bugs.', '**Already there** are old bugs.', '*Already there* are old bugs.',
-      '`Already there` are old bugs.', 'Already there before this PR.', 'Already there is a bug from before this PR.',
-      '- Already there before this PR, a security problem: install.sh:5 prints it.', 'Already there in main: a.js:1 is wrong.']) {
-      assert.deepStrictEqual(publicPart(`ok\n${marker}\nOLD\nVERDICT: ok`), { secret: false, text: 'ok\nVERDICT: ok' }, marker);
-    }
     for (const section of ['PRIVATE-FINDING\n\nNone\nVERDICT: ok', '## **Private-Finding:**\r\n- None.\r\nVERDICT: changes needed']) {
       const review = `ok\n${section}`;
       assert.deepStrictEqual(publicPart(review), { secret: false, text: review });

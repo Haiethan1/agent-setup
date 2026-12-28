@@ -150,12 +150,7 @@ function publicPart(review) {
   // Near misses count (other dashes, "_", a space): when in doubt it is not posted.
   const loose = /private[^\p{L}\p{N}]{0,3}finding/iu; // as typed, and without its decoration
   const flags = line => loose.test(line.normalize('NFKC')) || loose.test(bare(line));
-  const old = line => {
-    if (!/^[\W\d_]*already[\W_]*there\b/i.test(bare(line))) return false;
-    // Only "Already there is/are a|an|no …": anything looser also reads as a label over old findings.
-    const prose = /^[ \t]*(?:-[ \t]+)?(already[ \t]+there)[ \t]+(?:is|are)[ \t]+(?:a|an|no)[ \t][^:*_`~\\<>\[\]]*[.!?][ \t]*$/i.exec(line);
-    return !prose || prose[1] === prose[1].toUpperCase() || /before this PR/i.test(line) || line !== withoutControls(line);
-  };
+  const old = line => /^[\W\d_]*already[\W_]*there\b/i.test(bare(line));
   const closingLine = /^VERDICT: (ok|changes needed)$/;
   const privateAt = lines.findIndex(flags);
   let secret = privateAt >= 0;
