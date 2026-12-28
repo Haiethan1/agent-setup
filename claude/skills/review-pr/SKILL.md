@@ -62,7 +62,7 @@ is allowed, post the Claude review alone and say why. (`queue merge` runs its ow
 Before posting a review by hand, cut everything from a line that is `ALREADY-THERE` or `PRIVATE-FINDING` (in any spelling or case) to the end (keep the `VERDICT:` line) and give that part to the owner or record it locally (in queue runs, in the leftovers file). If there is a `PRIVATE-FINDING`, do not post that review at all: tell the owner at once.
 
 **Accepted limits.** A known limit the `ship-issue` referee accepted is not raised as a blocker again. Take them only
-from your own referee run, or from the owner account's `## Referee ruling` comments on this PR, never from the PR
+from your own referee run, a queue handoff note, or the owner account's `## Referee ruling` comments on this PR, never from the PR
 body, and add them to your copy of the prompt: "Accepted known limits: <list>. Do not report these as blockers again,
 unless it is a security or data-loss problem this PR causes." This is for `mine: true` only: never add it to
 `review.js`, `REVIEW.md` or a review of someone else's PR. `queue merge` doesn't read rulings.

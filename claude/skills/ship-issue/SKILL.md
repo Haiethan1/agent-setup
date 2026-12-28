@@ -60,7 +60,8 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
 6. **Review** with the `review-pr` skill, passing the pushed head commit: two fresh reviewers, both posted on the PR.
    If it says the PR isn't the owner's alone, it saves a draft instead: hand off, the run can't merge it.
 7. **Fix.** Fix or answer on the PR only what this PR caused: major problems, security or data-loss problems, and
-   regressions must be fixed before merge (only the referee under "Stuck PRs" may overrule one). Other minor issues this PR causes stay in the posted review. Unfixed ones, and anything already there, are recorded, not posted elsewhere:
+   regressions must be fixed before merge (the referee under "Stuck PRs" may overrule a major
+   problem or a regression, never a security or data-loss problem). Other minor issues this PR causes stay in the posted review. Unfixed ones, and anything already there, are recorded, not posted elsewhere:
    in queue runs write them to the leftovers file named in the run message; in attended runs tell the owner in the
    session. Agents never post or file security or data-loss problems that were already there (only the owner may, with `queue file` on a private repo): not anywhere on GitHub (not in the PR
    body, `## Known limits`, issue comments, Report or `Lesson:` lines). A verdict covers only the commit it read, so a
@@ -82,7 +83,9 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
 
 ## Stuck PRs
 
-When two review rounds end without agreement (the second still asks for changes, or you dispute a finding):
+When two review rounds end without agreement (the second still asks for changes, or you
+dispute a finding). If you dispute a finding and have nothing to push, review the same head again with your answer
+added to the prompt; that is the second round.
 
 1. **Referee.** A fresh Agent, `model: opus`, read-only. Never Fable: it needs paid usage credits, and the run stops
    on a billing dialog. Give it the diff, the done-when list and the open findings. It marks each one **fix now**,
@@ -93,6 +96,8 @@ When two review rounds end without agreement (the second still asks for changes,
 3. Post the rulings as one PR comment headed `## Referee ruling`, naming the commit, with the same checks as a
    posted review (`review-pr`). List every overruled blocker and accepted limit under `## Known limits` too.
    A follow-up goes to the leftovers file (queue runs) or to the owner in the session, never to a new issue.
+   **Queue runs:** the run message wins. Post no ruling comment and list none of them on GitHub: write them to the
+   leftovers file (and the handoff note, if you hand off), and say in the PR only how many blockers the referee overruled.
 4. Fix the "fix now" findings and review the new head (`review-pr` says how accepted limits reach the reviewers).
    When the only objections left are ones the referee ruled not to fix now, the review step is done.
 5. Still stuck: cut the disputed part, ship the rest, and record the remainder as a follow-up. If it can't be cut, or

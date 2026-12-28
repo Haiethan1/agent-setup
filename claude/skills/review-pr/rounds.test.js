@@ -11,7 +11,7 @@ const review = body => ({ viewerDidAuthor: true, body: `## Automated review (mod
 assert.strictEqual(roundCount([
   review(`Commit \`${a}\``), review(`Commit ${a.toUpperCase()}, reviewed by the queue before merging.`),
   review(`Reviewed o/r#1 at commit ${b}.`), review(`Reviewed commit \`${c}\`.`),
-  review('No commit'), { viewerDidAuthor: false, body: `## Automated review (model) ${d}` },
+  review('No commit'), review(`sha256 ${'e'.repeat(64)}`), { viewerDidAuthor: false, body: `## Automated review (model) ${d}` },
   { viewerDidAuthor: true, body: `other ${d}` },
 ]), 3);
 assert.strictEqual(roundCount([]), 0);

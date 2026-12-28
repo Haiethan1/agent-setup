@@ -6,7 +6,7 @@ function roundCount(comments) {
   const commits = new Set();
   for (const comment of comments || []) {
     if (comment.viewerDidAuthor === true && comment.body?.startsWith('## Automated review (')) {
-      const sha = comment.body.match(/[0-9a-f]{40}/i);
+      const sha = comment.body.match(/\b[0-9a-f]{40}\b/i);
       if (sha) commits.add(sha[0].toLowerCase());
     }
   }
