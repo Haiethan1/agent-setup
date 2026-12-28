@@ -118,6 +118,8 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
     const info = classify(run(own, noUser), own, 7);
     assert.deepStrictEqual([info.mine, info.me], [true, 'Haiethan1']);
     assert.throws(() => classify(run(REPO, noUser), REPO, 7), /only Haiethan1's repos/);
+    const asked = { user: { login: 'contributor' }, requested_reviewers: [{ login: 'Haiethan1' }] };
+    assert.throws(() => classify(run(own, noUser, asked), own, 7), /its own PRs/);
     process.env.QUEUE_BOT = '0';
     assert.throws(() => classify(run(own, noUser), own, 7), /Resource not accessible/);
     delete process.env.QUEUE_BOT;

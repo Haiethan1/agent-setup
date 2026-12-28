@@ -63,6 +63,8 @@ function classify(run, repo, number, wanted) {
   // The bot's PRs are the owner's: to anyone else they count for nothing.
   const is = u => u?.login === me || (me === OWNER && ownersRepo(repo) && isBot(u));
   const opened = is(pr.user);
+  // A review asked of the owner is the owner's to run, not a worker's under the bot's login.
+  if (bot && !opened) throw new Error(`refused: a bot worker reviews only the owner's or its own PRs, not ${repo}#${number}`);
   const involved = opened || pr.assignees.some(is) || pr.requested_reviewers.some(is)
     // GitHub drops you from requested_reviewers once you review; the timeline keeps the request.
     || pages(run, `repos/${repo}/issues/${number}/timeline?per_page=100`)
