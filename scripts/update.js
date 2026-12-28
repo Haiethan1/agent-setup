@@ -2,6 +2,7 @@
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
 const { execFileSync } = require('child_process');
 const SHA = /^[0-9a-f]{40}$/;
+const COPY = /^[0-9a-f]{40}((\.baseline)?\.new)?$/; // every folder this script makes in "live"
 const WORKFLOW = '.github/workflows/test.yml';
 const read = file => fs.readFileSync(file, 'utf8');
 const exists = file => { try { fs.lstatSync(file); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; } };
@@ -116,6 +117,20 @@ async function main(args, deps = {}) {
     }
     throw new Error('queue page did not report the target version');
   };
+  // Never throws: the switch is done, and an error here would roll a good update back.
+  const prune = () => {
+    try {
+      const keeping = [shaOfCurrent(), journal.previous];
+      // Without a rollback copy that is really there, or with workers about, nothing is removed.
+      if (keeping[0] !== journal.target || !SHA.test(keeping[1] || '') || keeping[0] === keeping[1] ||
+          !fs.lstatSync(path.join(live, keeping[1])).isDirectory() || !idle(current)) return log('Old copies were kept');
+      for (const entry of fs.readdirSync(live, { withFileTypes: true })) { // a link is not a directory here
+        if (!entry.isDirectory() || !COPY.test(entry.name) || keeping.includes(entry.name)) continue;
+        try { fs.rmSync(path.join(live, entry.name), { recursive: true, force: true }); log(`Removed old copy ${entry.name}`); }
+        catch (e) { log(`Could not remove old copy ${entry.name}: ${e.message}`); }
+      }
+    } catch (e) { log(`Old copies were kept: ${e.message}`); }
+  };
   try {
     if (exists(live) && (!fs.lstatSync(live).isDirectory() || fs.lstatSync(live).isSymbolicLink())) throw new Error('live must be a directory');
     fs.mkdirSync(live, { recursive: true });
@@ -189,7 +204,7 @@ async function main(args, deps = {}) {
     if (failCheck) throw new Error('simulated post-switch failure');
     await page(target);
     if (exists(path.join(current, 'scripts/update.js'))) keep(path.join(current, 'scripts/update.js'));
-    journal.inProgress = false; save(); resume();
+    journal.inProgress = false; save(); prune(); resume();
     log(`Updated to ${target}`); return 0;
   } catch (e) {
     log(`Update failed: ${e.message}`);
