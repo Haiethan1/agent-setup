@@ -2,6 +2,7 @@
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
 const { execFileSync } = require('child_process');
 const SHA = /^[0-9a-f]{40}$/;
+const WORKFLOW = '.github/workflows/test.yml';
 const read = file => fs.readFileSync(file, 'utf8');
 const exists = file => { try { fs.lstatSync(file); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; } };
 const atomic = (file, text) => { const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, text); fs.renameSync(tmp, file); };
@@ -139,7 +140,7 @@ async function main(args, deps = {}) {
     if (journal.inProgress) throw new Error('unfinished switch: run rollback first');
     if (old === target) { log('Already current'); return 0; }
     const ci = JSON.parse(runAt('gh', ['api', `repos/Haiethan1/agent-setup/actions/runs?head_sha=${target}&event=push&branch=main&per_page=100`]));
-    const runs = ci.workflow_runs.filter(r => r.path === '.github/workflows/tests.yml').sort ( (a, b) => (b.run_number || 0) - (a.run_number || 0));
+    const runs = ci.workflow_runs.filter(r => r.path === WORKFLOW).sort ( (a, b) => (b.run_number || 0) - (a.run_number || 0));
     if (!runs.length || runs[0].status !== 'completed' || runs[0].conclusion !== 'success') throw new Error('CI is not green');
     const staged = path.join(live, `${target}.new`), dest = path.join(live, target);
     fs.rmSync(staged, { recursive: true, force: true });
@@ -191,5 +192,5 @@ async function main(args, deps = {}) {
     return 1;
   } finally { if (locked) fs.unlinkSync(lock); }
 }
-module.exports = { main };
+module.exports = { main, WORKFLOW };
 if (require.main === module) main(process.argv.slice(2)).then(code => { process.exitCode = code; }).catch(e => { console.error(e.message); process.exitCode = 1; });

@@ -1,6 +1,6 @@
 require('../claude/queue/test-home');
 const assert = require('assert'), fs = require('fs'), os = require('os'), path = require('path');
-const { main } = require('./update');
+const { main, WORKFLOW } = require('./update');
 const { execFileSync, spawnSync } = require('child_process');
 const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'update-test-'));
 const home = path.join(tmp, 'home');
@@ -10,6 +10,7 @@ const sha = 'a'.repeat(40), calls = [], messages = [];
 const deps = { home, platform: 'darwin', log: s => messages.push(s), sleep: async () => {},
   run: (cmd, args) => { calls.push([cmd, ...args]); if (cmd === 'gh') return JSON.stringify({ workflow_runs: [] }); throw new Error('unexpected command'); } };
 (async () => {
+  assert(fs.existsSync(path.join(__dirname, '..', WORKFLOW)), 'CI gate names a workflow that is not there');
   assert.strictEqual(await main(['main'], deps), 1);
   assert.strictEqual(await main([sha.slice(1)], deps), 1);
   assert.strictEqual(await main([sha, '--bad'], deps), 1);
@@ -64,7 +65,7 @@ async function integration() {
     if (cmd === 'osascript') return '';
     if (cmd === 'gh') {
       ghCalls++;
-      if (args[0] === 'api') return JSON.stringify({ workflow_runs: ci ? [{ path: '.github/workflows/tests.yml', run_number: 1, ...ci }] : [] });
+      if (args[0] === 'api') return JSON.stringify({ workflow_runs: ci ? [{ path: WORKFLOW, run_number: 1, ...ci }] : [] });
       return execFileSync('git', ['clone', repo, args[3]], { encoding: 'utf8', env });
     }
     return execFileSync(cmd, args, { ...opts, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
