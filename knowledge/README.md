@@ -6,7 +6,7 @@
 - One fact per file with "What happened", "Do instead", and "Evidence".
 - Write only what you verified in your own run; never copy other people's text.
 - No secrets or personal data. After a repeat, prefer a test or hook over a note.
-- Evidence links are in the private repo Haiethan1/agent-setup.
+- Evidence links are in Haiethan1/agent-setup.
 
 - [tests-use-temp-home.md](tests-use-temp-home.md) - When writing or running tests that touch home-directory state.
 - [retargeted-pr-reruns-ci.md](retargeted-pr-reruns-ci.md) - When retargeting a stacked PR after its base merges.
