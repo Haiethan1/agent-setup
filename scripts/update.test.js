@@ -31,7 +31,8 @@ async function integration() {
   for (const name of ['install.sh', 'claude', 'agy', 'codex', 'herdr']) fs.cpSync(path.join(source, name), path.join(repo, name), { recursive: true, filter: p => !/(^\.env|\.dll\.config$|^credentials$|\.key$)/i.test(path.basename(p)) });
   fs.mkdirSync(path.join(repo, 'scripts'));
   fs.writeFileSync(path.join(repo, 'scripts/test.js'), '');
-  fs.writeFileSync(path.join(repo, 'claude/queue/workers.js'), `exports.reposDir=()=>true; exports.liveNames=()=>new Set(JSON.parse(require('fs').readFileSync(require('path').join(process.env.HOME,'workers.json'))));`);
+  const stubWorkers = `exports.reposDir=()=>true; exports.liveNames=()=>new Set(JSON.parse(require('fs').readFileSync(require('path').join(process.env.HOME,'workers.json'))));`;
+  fs.writeFileSync(path.join(repo, 'claude/queue/workers.js'), stubWorkers);
   fs.writeFileSync(path.join(repo, 'claude/queue/queue.js'), `const fs=require('fs'),p=require('path').join(process.env.HOME,'.claude/queue/state.json'); const s=JSON.parse(fs.readFileSync(p)); s.paused=process.argv[2]==='pause'; fs.writeFileSync(p,JSON.stringify(s));`);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
   git('init', '-b', 'main'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid'); git('add', '.'); git('commit', '-qm', 'baseline');
@@ -93,6 +94,14 @@ async function integration() {
   assert(fs.readlinkSync(path.join(h, '.local/bin/queue')).startsWith(current));
   assert(fs.readlinkSync(path.join(h, '.config/herdr-app/mods/agent-board')).startsWith(current));
   if (process.platform === 'darwin') assert(fs.readlinkSync(path.join(h, '.codex/worker-read.config.toml')).startsWith(current));
+  // Everything moved: no link, import or plist still names the checkout.
+  const stale = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => {
+    const file = path.join(dir, e.name);
+    if (file.includes('agent-setup-backup') || file.startsWith(live) || file.endsWith('.bak') || e.name === 'agent-setup-links') return [];
+    if (e.isDirectory()) return stale(file);
+    return (e.isSymbolicLink() ? fs.readlinkSync(file) : fs.readFileSync(file, 'utf8')).includes(repo + path.sep) ? [file] : [];
+  });
+  assert.deepStrictEqual(stale(h), []);
   assert(fs.existsSync(path.join(h, '.claude/skills/new-skill')));
   assert(fs.readFileSync(path.join(h, '.gemini/config/AGENTS.md'), 'utf8').includes(path.join(current, 'agy/AGENTS.md')));
   const liveText = fs.readFileSync(path.join(current, 'claude/CLAUDE.md'), 'utf8');
@@ -148,6 +157,30 @@ async function integration() {
   fs.writeFileSync(journalFile, JSON.stringify(journal));
   assert.strictEqual(await main(['rollback'], d), 0, messages.join('\n'));
   assert.strictEqual(fs.realpathSync(current), path.join(live, baseline));
+  // The live test in the PR: update, deliberate failure with a third commit, rollback, update again.
+  fs.writeFileSync(path.join(current, 'claude/queue/workers.js'), stubWorkers);
+  assert.strictEqual(await main([next], d), 0, messages.join('\n'));
+  assert.strictEqual(await main([third, '--fail-check'], d), 1);
+  assert.strictEqual(fs.realpathSync(current), path.join(live, next));
+  assert.strictEqual(await main(['rollback'], d), 0, messages.join('\n'));
+  assert.strictEqual(fs.realpathSync(current), path.join(live, baseline));
+  assert.strictEqual(await main([next], d), 0, messages.join('\n'));
+  // A rollback whose page check fails stays where it was going, paused, and finishes when run again.
+  const dead = { ...d, fetch: async () => { throw new Error('refused'); } };
+  fs.writeFileSync(path.join(current, 'scripts/update.js'), '');
+  const newUi = path.join(live, baseline, 'claude/queue/ui.js'), ui = fs.readFileSync(newUi, 'utf8');
+  assert(ui.includes('/api/version'));
+  assert.strictEqual(await main(['rollback'], dead), 1);
+  assert.strictEqual(fs.realpathSync(current), path.join(live, baseline));
+  assert.strictEqual(JSON.parse(fs.readFileSync(queueState)).paused, true);
+  assert.strictEqual(await main(['rollback'], d), 0, messages.join('\n'));
+  assert.strictEqual(fs.realpathSync(current), path.join(live, baseline));
+  assert.strictEqual(JSON.parse(fs.readFileSync(queueState)).paused, false);
+  // The stable copy updates itself without emptying itself.
+  const stable = path.join(live, 'update.js');
+  fs.copyFileSync(path.join(__dirname, 'update.js'), stable);
+  assert.strictEqual(await require(stable).main([next], d), 0, messages.join('\n'));
+  assert(fs.statSync(stable).size > 1000);
   const finalJournal = JSON.parse(fs.readFileSync(journalFile));
   finalJournal.previous = third; fs.writeFileSync(journalFile, JSON.stringify(finalJournal));
   fs.writeFileSync(queueState, JSON.stringify({ paused: false, streak: ['a', 'b', 'c'] }));

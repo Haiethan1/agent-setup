@@ -74,14 +74,12 @@ async function main(args, deps = {}) {
   const launch = (...argv) => runAt('launchctl', argv);
   const job = `gui/${deps.uid ?? process.getuid()}/com.agent-setup.queue-ui`, domain = `gui/${deps.uid ?? process.getuid()}`;
   const isLoaded = () => { try { launch('print', job); return true; } catch { return false; } };
-  const restart = async before => {
+  // Always unloaded and loaded again: only that makes launchd read a plist the installer rewrote, even one it half-finished.
+  const restart = async () => {
     if (!journal.uiLoaded) { log('Queue page is not running; skipping page check'); return; }
-    // Remembered until launchd has read the file: a crash in between must not leave it running the old definition.
-    if (before !== (exists(uiPlist) ? read(uiPlist) : null)) { journal.reload = true; save(); }
-    if (!journal.reload && isLoaded()) { launch('kickstart', '-k', job); return; }
     if (isLoaded()) launch('bootout', job);
     let error;
-    for (let i = 0; i < 5; i++) { try { launch('bootstrap', domain, uiPlist); journal.reload = false; save(); return; } catch (e) { error = e; await sleep(1000); } }
+    for (let i = 0; i < 30; i++) { try { launch('bootstrap', domain, uiPlist); return; } catch (e) { error = e; await sleep(1000); } } // bootout finishes later
     throw error;
   };
   const imports = () => {
@@ -95,11 +93,17 @@ async function main(args, deps = {}) {
   // recover: where "rollback" goes if this switch is cut short.
   const apply = async (target, previous, recover) => {
     journal.previous = previous; journal.target = target; journal.recover = recover; journal.inProgress = true; save(); switched = true;
-    const before = exists(uiPlist) ? read(uiPlist) : null;
     point(target); imports();
     run('bash', [path.join(current, 'install.sh')], { cwd: current, stdio: 'inherit', env: { ...process.env, HOME: home, USERPROFILE: home, PATH: pathEnv() } });
-    await restart(before); check(current);
+    await restart(); check(current);
   };
+  // The stable copy that "rollback" is run from, so it must never be left half written.
+  const keep = from => {
+    const to = path.join(live, 'update.js');
+    if (!exists(to) || fs.realpathSync(from) !== fs.realpathSync(to)) atomic(to, read(from));
+  };
+  const resume = () => { try { restore(); } catch (e) { log(`The queue is still paused, run "queue resume": ${e.message}`); } };
+  const byHand = sha => `By hand:\nln -sfn ${path.join(live, sha)} ${current}\nlaunchctl bootstrap gui/$(id -u) ${uiPlist}   (already loaded: launchctl kickstart -k gui/$(id -u)/com.agent-setup.queue-ui)\nthen run "rollback" again`;
   const page = async target => {
     if (!journal.uiLoaded) return;
     const old = !read(path.join(current, 'claude/queue/ui.js')).includes('/api/version');
@@ -132,8 +136,8 @@ async function main(args, deps = {}) {
       await drain(good);
       journal.uiLoaded = Boolean((journal.inProgress && journal.uiLoaded) || isLoaded()); save();
       if (!idle(good)) throw new Error('queue is not paused or workers are still running');
-      await apply(target, old, target); await page(target); restore();
-      journal.inProgress = false; save();
+      await apply(target, old, target); await page(target);
+      journal.inProgress = false; save(); resume();
       log(`Rolled back to ${target}`); return 0;
     }
     const target = args[0];
@@ -167,7 +171,7 @@ async function main(args, deps = {}) {
       point(old); firstCurrent = true;
     } else oldRoot = journal.oldRoot || '';
     if (old !== target) { fs.rmSync(dest, { recursive: true, force: true }); fs.renameSync(staged, dest); }
-    fs.copyFileSync(__filename, path.join(live, 'update.js'));
+    keep(__filename);
     await drain();
     journal.uiLoaded = isLoaded(); save();
     if (!idle(current)) throw new Error('queue is not paused or workers are still running');
@@ -175,17 +179,20 @@ async function main(args, deps = {}) {
     await apply(target, old, old);
     if (failCheck) throw new Error('simulated post-switch failure');
     await page(target);
-    if (exists(path.join(current, 'scripts/update.js'))) fs.copyFileSync(path.join(current, 'scripts/update.js'), path.join(live, 'update.js'));
-    restore(); journal.inProgress = false; save();
+    if (exists(path.join(current, 'scripts/update.js'))) keep(path.join(current, 'scripts/update.js'));
+    journal.inProgress = false; save(); resume();
     log(`Updated to ${target}`); return 0;
   } catch (e) {
     log(`Update failed: ${e.message}`);
-    if (switched && rollbackTarget) {
+    if (switched && args[0] === 'rollback') {
+      // Never switch back to what is being left: stay here, paused, so that running it again finishes the job.
+      log(`The rollback is unfinished and the queue stays paused. Run "rollback" again. ${byHand(journal.recover)}`);
+    } else if (switched) {
       try {
         const good = path.join(live, rollbackTarget);
         if (!idle(good)) await drain(good);
-        await apply(rollbackTarget, priorPrevious, rollbackTarget); await page(rollbackTarget); restore(); journal.inProgress = false; save();
-      } catch (error) { log(`Rollback failed: ${error.message}\nln -sfn ${oldRoot || '<checkout>'} ~/.claude/queue/live/current\nlaunchctl kickstart -k gui/$(id -u)/com.agent-setup.queue-ui`); }
+        await apply(rollbackTarget, priorPrevious, rollbackTarget); await page(rollbackTarget); journal.inProgress = false; save(); resume();
+      } catch (error) { log(`Rollback failed: ${error.message}\n${byHand(rollbackTarget)}`); }
       try { runAt('osascript', ['-e', 'on run argv', '-e', 'display notification (item 1 of argv) with title "agent-setup update"', '-e', 'end run', 'Update failed; check rollback']); } catch {}
     } else if (journal.pausedByUpdate && !journal.inProgress && exists(current)) { try { restore(); } catch (error) { log(`Could not restore pause: ${error.message}`); } }
     if (!switched && firstCurrent && exists(current)) fs.unlinkSync(current);
