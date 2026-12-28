@@ -544,12 +544,18 @@ function editedSince(issue, approved) {
 // Posted by the owner's account and never changed: others with write access can edit a comment.
 const ownUnedited = c => c.user?.login === OWNER && c.updated_at === c.created_at;
 
-// All a worker is told about its issue: the text the owner approved and the owner's own comments.
-function approvedIssue(run, name, number, approved) {
+// All a worker is told about its issue: the text the owner approved and the owner's own comments. Workers post with the
+// owner's login, so whatever was posted during one of the issue's `runs` ([start, end] each) is not taken as the owner's:
+// a worker can leave out the marker, but not choose the time. `left` holds those without a marker, to tell the owner.
+// shortcut: this also leaves out what the owner posts during a run, until workers post from an account of their own.
+function approvedIssue(run, name, number, approved, runs = []) {
   const [issue] = issues(run, name, [number], `title body lastEditedAt ${RENAMES}`);
   if (editedSince(issue, approved)) refuse('text changed after approval: read it, then remove and add agent:ready');
-  const comments = pages(run, `repos/${OWNER}/${name}/issues/${number}/comments?per_page=100`).flat().filter(ownUnedited);
-  return { title: issue.title, body: issue.body || '', comments };
+  const comments = pages(run, `repos/${OWNER}/${name}/issues/${number}/comments?per_page=100`).flat()
+    .filter(c => ownUnedited(c) && !/^<!-- queue-(done|handoff|status)\b/.test(c.body));
+  // A minute more at the end: GitHub's clock is not this one's.
+  const during = c => runs.some(([from, to]) => Date.parse(c.created_at) >= Date.parse(from) - 1000 && Date.parse(c.created_at) <= Date.parse(to) + 60000);
+  return { title: issue.title, body: issue.body || '', comments: comments.filter(c => !during(c)), left: comments.filter(during) };
 }
 
 // The owner approved a finished issue again after its worker had ended: one more automatic run. The new run's record
