@@ -74,6 +74,9 @@ async function main() {
   assert.match(stopped.text, /leftovers files not read: .*repos_dir unset/);
   const listed = await w.file('party-games#17', undefined, deps);
   assert.match(listed.text, /repos_dir unset[\s\S]*kept/);
+  const refused = await w.file('party-games#17', '1', deps);
+  assert.strictEqual(refused.ok, false);
+  assert.match(refused.text, /repos_dir unset.*could not be read again/);
   assert.strictEqual(notices.length, 1);
   assert.strictEqual(ui.branchOf('party-games#17'), null);
   fs.writeFileSync(path.join(state, 'state.json'), JSON.stringify({ on: true, paused: true }));

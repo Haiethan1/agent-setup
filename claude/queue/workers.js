@@ -499,7 +499,7 @@ function parseFindings(text) {
 
 // Reads each recorded worker's local leftovers file, appends unseen items (capped at MAX_FINDINGS),
 // saves state before notifying, and never puts titles or details in notifications or returned lines.
-function ingestLeftovers(state, { leftovers = leftoversPath, repos } = {}, save, tell, keys = Object.keys(state.workers)) {
+function ingestLeftovers(state, { leftovers = leftoversPath, repos } = {}, save, tell, keys = Object.keys(state.workers), read = new Set()) {
   const lines = [];
   for (const key of keys) {
     const w = state.workers[key];
@@ -535,6 +535,7 @@ function ingestLeftovers(state, { leftovers = leftoversPath, repos } = {}, save,
       }
       continue;
     }
+    read.add(key);
     if (w.leftoversNotice) delete w.leftoversNotice;
     const existing = w.findings || [];
     const seen = new Map(existing.map(f => [`${f.title}\0${f.body}`, f]));
@@ -1414,7 +1415,8 @@ const take = (spec, deps) => locked({ ...PATIENT, ...deps }, async (d, state, sa
 // Lists or files owner-approved findings from a worker's local leftovers file, with found-by-agent (never agent:ready).
 const file = (spec, num, deps) => locked({ ...PATIENT, ...deps }, async (d, state, save, tell) => {
   const { repo, key } = issueOf(spec);
-  const unread = ingestLeftovers(state, d, save, tell, [key]).filter(l => l.startsWith('leftovers files not read'));
+  const read = new Set();
+  const unread = ingestLeftovers(state, d, save, tell, [key], read).filter(l => l.startsWith('leftovers files not read'));
   if (num === undefined) {
     const unfiled = (state.workers[key]?.findings || []).map((f, i) => ({ f, index: i + 1 })).filter(({ f }) => !f.issue);
     if (!unfiled.length) return [...unread, `no unfiled findings for ${key}`];
@@ -1429,6 +1431,8 @@ const file = (spec, num, deps) => locked({ ...PATIENT, ...deps }, async (d, stat
   if (!item) q.refuse(`no proposed finding ${num} for ${key}`);
   if (item.issue) q.refuse(`${key} finding ${num} was already filed as ${repo}#${item.issue}`);
   if (item.filing) q.refuse(`${key} finding ${num} may already exist on GitHub (a previous "queue file" attempt did not finish); check the repo before filing manually`);
+  // The stored tag may be out of date: the worker can have made it private since.
+  if (!read.has(key)) q.refuse([...unread, `${key} finding ${num} was not filed: the leftovers file could not be read again, so its current tag is unknown`].join('; '));
   const run = d.login();
   const me = q.api(run, 'user').login;
   if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
