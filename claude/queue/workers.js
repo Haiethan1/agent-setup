@@ -262,7 +262,12 @@ function readLeftovers(file) {
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > 65536) throw new Error(`${file} is not a plain file under 64 KB`);
-    return fs.readFileSync(fd, 'utf8');
+    // Read to a fixed size: the worker can still grow the file after the check.
+    const data = Buffer.alloc(65537);
+    let size = 0, got;
+    while (size < data.length && (got = fs.readSync(fd, data, size, data.length - size, null)) > 0) size += got;
+    if (size > 65536) throw new Error(`${file} is not a plain file under 64 KB`);
+    return data.toString('utf8', 0, size);
   } finally { fs.closeSync(fd); }
 }
 
@@ -451,24 +456,23 @@ const breakMentions = text => text.replace(/@@+(?=[a-z0-9])/gi, '').replace(/(^|
 const MAX_FINDINGS = 100;
 const isNoneOnly = text => /^(?:[-*]\s+)?(?:none(?:\s+found)?|n\/a)\.?$/i.test(String(text ?? '').trim());
 
-// Untrusted worker text in a local leftovers file: one item per top-level bullet. Code fences are not special, so
-// nothing can hide inside one. Only a leading [bug] tag (any case) is ordinary (private: false); all else is private.
+// Untrusted worker text in a local leftovers file. An unindented line starts an item and indented lines continue it;
+// code fences are not special, so nothing hides inside one. An item is ordinary (private: false) only with a leading
+// [bug] tag and no private tag anywhere in it.
+const PRIVATE_TAG = /\[[^\]]*(?:security|data\W*loss|private)[^\]]*\]/i;
 function parseFindings(text) {
   const rawItems = [];
   for (const raw of String(text ?? '').split(/\r?\n/)) {
-    const m = raw.match(/^(?:[-*]|\d+[.)])\s+(.+)$/);
-    if (m) rawItems.push(m[1]);
-    else if (!raw.trim() || /^(#|\s*(```|~~~))/.test(raw)) continue;
-    // No line is dropped: it continues the item above, or is one of its own (untagged, so private).
-    else if (rawItems.length) rawItems[rawItems.length - 1] += ` ${raw.trim()}`;
-    else rawItems.push(raw.trim());
+    if (!raw.trim() || /^\s*(```|~~~)/.test(raw) || /^#*\s*(findings|leftovers):?\s*$/i.test(raw)) continue;
+    if (rawItems.length && /^[ \t]/.test(raw)) rawItems[rawItems.length - 1] += ` ${raw.trim()}`;
+    else rawItems.push(raw.trim().replace(/^(?:(?:[-*]|\d+[.)]|#+)\s+)/, ''));
   }
   const items = [];
   for (const entry of rawItems) {
     const cleaned = cleanFinding(entry, 1200);
     if (!cleaned || /^(?:none(?:\s+found)?|n\/a)\.?$/i.test(cleaned)) continue;
     const tagMatch = cleaned.match(/^\[([^\]]+)\]\s*(.*)$/);
-    const isPrivate = !(tagMatch && tagMatch[1].trim().toLowerCase() === 'bug');
+    const isPrivate = !(tagMatch && tagMatch[1].trim().toLowerCase() === 'bug') || PRIVATE_TAG.test(cleaned);
     const rest = cleanFinding(tagMatch ? tagMatch[2] : cleaned, 1120);
     if (!rest || /^(?:none(?:\s+found)?|n\/a)\.?$/i.test(rest)) continue;
     const sep = rest.match(/ — /) || rest.match(/ - /);
@@ -524,8 +528,10 @@ function ingestLeftovers(state, { leftovers = leftoversPath, repos } = {}, save,
       seen.set(sig, item);
       fresh.push(item);
     }
-    const room = Math.max(0, MAX_FINDINGS - existing.length);
-    const added = fresh.slice(0, room);
+    // Each kind has its own cap, so ordinary items cannot push a private one out.
+    const count = { true: 0, false: 0 };
+    for (const f of existing) count[f.private !== false]++;
+    const added = fresh.filter(f => count[f.private !== false]++ < MAX_FINDINGS);
     const dropped = fresh.length - added.length;
     if (added.length) w.findings = [...existing, ...added];
     const warnCap = dropped > 0 && w.leftoversCapped !== dropped;
@@ -881,7 +887,8 @@ async function locked(deps, work, tick) {
       q.refuse(found);
     }
     const lines = await work(d, state, save, tell);
-    report({ result: lines }, lines.join('\n'));
+    const logged = lines.logged || lines; // what the log may hold, when the output has more
+    report({ result: logged }, logged.join('\n'));
     return { ok: true, text: lines.join('\n') };
   } catch (e) {
     const reason = e instanceof q.Refused ? e.message : q.firstLine(e);
@@ -1091,9 +1098,11 @@ const start = (spec, deps, { fresh: startOver = false, retry = false } = {}) => 
 
 async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos, tick }) {
   const { auto, login, live, busy, kill, log, launch, worktree, setAside, dir, usage, note, gemini, codex, boot } = d;
+  // First, on every tick: a finding is on this Mac, so GitHub being down or the queue off must not hold it back.
+  const closed = ingestLeftovers(state, d, save, tell);
   if (state.paused && !auto) q.refuse('paused: run "queue resume" first');
   const only = spec && issueOf(spec).key;
-  if (auto && !state.on && !Object.values(state.workers).some(w => !w.finished && !w.handedOff && !w.stopped && !w.failed)) return [];
+  if (auto && !state.on && !Object.values(state.workers).some(w => !w.finished && !w.handedOff && !w.stopped && !w.failed)) return closed;
   const settings = q.readSettings(dir);
   const running = live();
   let run, me;
@@ -1119,7 +1128,6 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     save();
   }
   const unread = new Set();
-  const closed = ingestLeftovers(state, d, save, tell);
   closed.push(...closeFinished(run, state, running, d, save, { tell, unread }));
   if (!auto || state.on) closed.push(...d.tidy(run, state, running, d, save, tell));
   // Died, or was closed by hand: its run is over too.
@@ -1316,13 +1324,15 @@ function end(keys, { live, kill }, state, save) {
 
 // These must not give up while the timer is busy starting workers.
 const PATIENT = { patience: 600 };
-const stop = (spec, deps) => locked({ ...PATIENT, ...deps }, async (d, state, save) => {
+const stop = (spec, deps) => locked({ ...PATIENT, ...deps }, async (d, state, save, tell) => {
   if (!spec) { state.on = false; save(); } // first: the timer must stop even if Herdr cannot be read
   const running = d.live();
   const keys = spec ? [issueOf(spec).key] : Object.keys(state.workers).filter(k => running.has(workerName(k)));
   if (!spec) for (const w of Object.values(state.workers)) if (!w.finished && !w.handedOff) w.stopped = true;
   save();
-  return keys.length ? end(keys, d, state, save) : ['no workers are running'];
+  const lines = keys.length ? end(keys, d, state, save) : ['no workers are running'];
+  // After the kill: this may be the last look for a long while.
+  return [...lines, ...ingestLeftovers(state, d, save, tell)];
 });
 
 // Asks running workers to save their work and close, as they do by themselves near a limit.
@@ -1387,11 +1397,11 @@ const file = (spec, num, deps) => locked({ ...PATIENT, ...deps }, async (d, stat
   if (num === undefined) {
     const unfiled = (state.workers[key]?.findings || []).map((f, i) => ({ f, index: i + 1 })).filter(({ f }) => !f.issue);
     if (!unfiled.length) return [`no unfiled findings for ${key}`];
-    return unfiled.flatMap(({ f, index }) => [
+    return Object.assign(unfiled.flatMap(({ f, index }) => [
       `${index}. ${f.private !== false ? '[private] ' : '[bug] '}${f.title}`,
       ...(f.body ? [`   ${f.body}`] : []),
       `   queue file ${key} ${index}`,
-    ]);
+    ]), { logged: [`listed ${unfiled.length} findings for ${key}`] });
   }
   const index = Number(num);
   const item = Number.isInteger(index) && index > 0 ? state.workers[key]?.findings?.[index - 1] : null;
@@ -1435,6 +1445,9 @@ const file = (spec, num, deps) => locked({ ...PATIENT, ...deps }, async (d, stat
   return [...unlabelled, `filed ${repo}#${created.number} from ${key} finding ${num}${created.html_url ? `: ${created.html_url}` : ''}`];
 });
 
+// An alert from outside a tick (queue merge): saved, shown here now, and sent to the phone by the next tick.
+const raise = (text, deps) => locked({ ...PATIENT, ...deps }, async (d, state, save, tell) => { tell(text); return [text]; });
+
 const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   const settings = q.readSettings(dir);
   const [a, b, c] = args;
@@ -1454,4 +1467,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')}${b === 'automerge' ? '' : ' (for new workers)'}`];
 });
 
-module.exports = { leftoversPath, readLeftovers, parseFindings, ingestLeftovers, MAX_FINDINGS, file, recordPrompt, fixRound, findingsPath, CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree, UNKNOWN_USAGE, weekGate, weekStop, weekPriorityGate, fiveGate, slotNames };
+module.exports = { raise, leftoversPath, readLeftovers, parseFindings, ingestLeftovers, MAX_FINDINGS, file, recordPrompt, fixRound, findingsPath, CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree, UNKNOWN_USAGE, weekGate, weekStop, weekPriorityGate, fiveGate, slotNames };

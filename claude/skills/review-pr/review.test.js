@@ -651,6 +651,13 @@ if (mode === 'clean' || mode === 'sonnet') {
       assert.match(fs.readFileSync(privRes.local, 'utf8'), /SECRET_EXPLOIT_TEXT/);
     }
 
+    // Markers written slightly differently still hold the text back.
+    for (const marker of ['PRIVATE\u{2011}FINDING', 'PRIVATE\u{2013}FINDING', 'PRIVATE_FINDING', 'PRIVATE FINDING', '## Private-Finding:']) {
+      const part = require('./review').publicPart(`ok\n${marker}\nHIDDEN\nVERDICT: ok`);
+      assert.ok(part.secret && !part.text.includes('HIDDEN'), marker);
+    }
+    assert.ok(!require('./review').publicPart('ok\n## ALREADY-THERE (ordinary)\nOLD\nVERDICT: ok').text.includes('OLD'));
+
     // (i) start: mine:true with autoPost (claude must never be spawned, nothing posted)
     fs.rmSync(marker, { force: true });
     const myPr = prObj({ additions: 10, deletions: 5 });

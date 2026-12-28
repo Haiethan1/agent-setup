@@ -146,8 +146,11 @@ function verdictEvent(review, partial) {
 function publicPart(review) {
   const lines = review.split(lineBreak);
   const bare = line => withoutControls(line.normalize('NFKC')).replace(/[*_`~\\]/g, '');
-  const at = lines.findIndex(line => /private-finding/i.test(bare(line)) || /^\W*already-there\W*$/i.test(bare(line)));
-  const secret = lines.some(line => /private-finding/i.test(bare(line)));
+  // Near misses count (other dashes, "_", a space): when in doubt it is not posted.
+  const flags = line => /private[^\p{L}\p{N}]{0,3}finding/iu.test(line.normalize('NFKC')) || /PRIVATEFINDING/.test(bare(line));
+  const old = line => /^\W*ALREADY[\W_]*THERE\b/.test(bare(line)) || /^\W*already[\W_]*there\W*$/i.test(bare(line));
+  const at = lines.findIndex(line => flags(line) || old(line));
+  const secret = lines.some(flags);
   if (at < 0) return { secret, text: review };
   const closing = lines.slice(at).filter(line => /^VERDICT: (ok|changes needed)$/.test(line.trim())).pop();
   return { secret, text: [...lines.slice(0, at), ...(closing ? [closing] : [])].join('\n') };

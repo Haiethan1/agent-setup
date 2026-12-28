@@ -2729,6 +2729,9 @@ async function main() {
       { title: 'Dropped row', body: 'details', private: true },
       { title: 'No tag item', body: '', private: true },
     ]);
+    // Nothing written after an ordinary item can ride along as ordinary.
+    for (const after of ['[security] Token in log', '  - [data-loss] save wipes profile', '## [security] Token in log', '  see [Security] note'])
+      assert.ok(w.parseFindings(`- [bug] Typo — in footer\n${after}`).some(f => f.private && /Token|wipes|note/.test(f.title + f.body)), after);
   }
 
   // Symlink (skip on win32), file over 64 KB, and non-empty unparseable file each notify owner once.
@@ -2743,7 +2746,7 @@ async function main() {
     const file = m.deps.leftovers('party-games#15');
 
     // Non-empty unparseable file notifies once.
-    fs.writeFileSync(file, '# only a heading\n');
+    fs.writeFileSync(file, '```\n');
     await w.start(undefined, m.deps);
     await w.start(undefined, m.deps);
     assert.strictEqual(m.pings.filter(p => /no readable findings/.test(p)).length, 1);
@@ -2756,6 +2759,16 @@ async function main() {
     fs.writeFileSync(file, '- [security] Retagged — same\n');
     await w.start(undefined, m.deps);
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).workers['party-games#15'].findings, [{ title: 'Retagged', body: 'same', private: true }]);
+
+    // Ordinary items past their cap do not push out a private one.
+    fs.writeFileSync(file, Array.from({ length: w.MAX_FINDINGS + 1 }, (_, i) => `- [bug] n${i}\n`).join('') + '- [security] last\n');
+    await w.start(undefined, m.deps);
+    assert.ok(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).workers['party-games#15'].findings.some(f => f.title === 'last' && f.private));
+    // "stop" reads what was written since the last tick.
+    fs.writeFileSync(file, '- [security] written just before stop\n');
+    const before = m.pings.length;
+    await w.stop(undefined, m.deps);
+    assert.ok(m.pings.slice(before).some(p => /private finding/.test(p)));
 
     // "None" does not notify.
     fs.writeFileSync(file, 'None\n');

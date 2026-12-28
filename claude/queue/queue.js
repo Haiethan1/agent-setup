@@ -356,7 +356,7 @@ const DEPS = {
   check: options => quickCheck({ ...options, env: limitedLogin() }),
   wait: ms => new Promise(r => setTimeout(r, ms)),
   log: writeLog,
-  ping: text => require('./notify').mac(text),
+  ping: async text => { if (!(await require('./workers').raise(text)).ok) require('./notify').mac(text); },
   quotas: { Gemini: geminiQuota, Codex: codexQuota },
   reviewers: REVIEWERS,
   reviewDir: path.join(os.homedir(), '.claude', 'queue', 'reviews'),
@@ -379,10 +379,15 @@ async function merge(spec, deps = {}) {
       const { head } = seen; // "seen" is read again below
       post = () => postReviews({ run, repo: t.repo, number: t.number, head, file });
       // Told at once and without details, whether or not this merges.
-      raise = () => {
+      raise = async () => {
         const record = readRecord(file);
-        if (['Claude', ...SECOND].some(who => record[who] && publicPart(record[who].text).secret))
-          ping(`${t.repo}#${t.number}: a review flags a private finding. It is in ${file}`);
+        const held = ['Claude', ...SECOND].filter(who => record[who] && !record[who].raised)
+          .map(who => [who, publicPart(record[who].text)]).filter(([who, part]) => part.secret || part.text !== record[who].text);
+        if (!held.length) return;
+        const what = held.some(([, part]) => part.secret) ? 'a private finding (security or data loss)' : 'old bugs that were not posted';
+        await ping(`${t.repo}#${t.number}: a review has ${what}. Read ${file.replace(os.homedir(), '~')}`);
+        for (const [who] of held) record[who].raised = true;
+        fs.writeFileSync(file, JSON.stringify(record, null, 2), { mode: 0o600 });
       };
       const allowed = at => secondReviewers(t.repo, at.pr, at.closes, codexLogDir);
       const second = allowed(seen);
@@ -416,7 +421,7 @@ async function merge(spec, deps = {}) {
     if (e instanceof Refused && e.fix) Object.assign(outcome, { fix: true, findings: e.findings });
   } finally {
     if (outcome?.result === 'refused') try { post?.(); } catch (e) { log({ ...at, result: 'error', reason: `could not post the reviews: ${firstLine(e)}` }); }
-    try { raise?.(); } catch (e) { log({ ...at, result: 'error', reason: `could not raise a private finding: ${firstLine(e)}` }); }
+    try { await raise?.(); } catch (e) { log({ ...at, result: 'error', reason: `could not raise a private finding: ${firstLine(e)}` }); }
     held?.close();
   }
   const { findings, ...logged } = outcome;
