@@ -3,7 +3,7 @@
 ## What this repo is
 This repo contains a Node.js command-line queue for agent work.
 It also contains agent instructions, skills, hooks, and an installer.
-The installed checkout is live; work in a separate git worktree.
+The installed checkout is live until the first live-copy update; work in a separate git worktree.
 
 ## Commands
 - Setup: `bash install.sh`. This changes the installed setup; do not run it on a live system.
@@ -27,7 +27,7 @@ The installed checkout is live; work in a separate git worktree.
 ## Merging
 Only the owner may merge this repo's PRs. Never use `--admin` or force push.
 The owner must personally review changes to sandbox, worker and merge rules,
-tokens, review rules, hooks, and the installer.
+tokens, review rules, hooks, the installer, and the updater.
 
 ## Hard stops
 - Do not open, print, commit, or share secrets or credentials.

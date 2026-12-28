@@ -10,6 +10,8 @@ const { Worker, isMainThread, parentPort, workerData } = require('worker_threads
 const q = require('./queue');
 const w = require('./workers');
 const issueLog = require('./issue-log');
+const rootName = path.basename(path.resolve(__dirname, '../..'));
+const VERSION = /^[0-9a-f]{40}$/.test(rootName) ? rootName : null;
 
 // SIGUSR1, which a worker can send, would otherwise open Node's debugger.
 process.on('SIGUSR1', () => {});
@@ -201,6 +203,7 @@ function server({ secret, dir = q.STATE_DIR, home = os.homedir(), run = cli, row
       }
       // A header, not a cookie: browsers send cookies to every port of a host, a worker's test server included.
       if (!crypto.timingSafeEqual(digest(req.headers.authorization ?? ''), expected)) return send(res, 401, { error: 'wrong or missing token' });
+      if (req.method === 'GET' && url === '/api/version') return send(res, 200, { version: VERSION });
       if (req.method === 'GET' && url === '/api/state') {
         const fresh = query === 'fresh';
         const state = q.readState(dir);
@@ -219,7 +222,7 @@ function server({ secret, dir = q.STATE_DIR, home = os.homedir(), run = cli, row
           count == null && 'Limit state unknown: could not read running workers'].filter(Boolean).join('. ') || null;
         // A browser on this Mac must not keep the token: workers can read its files.
         const local = req.socket.remoteAddress === req.socket.localAddress;
-        return send(res, 200, { local, on: Boolean(state.on), paused: Boolean(state.paused), settings, repos: Object.keys(q.REPOS), workers: list, status: plan, limits: readings, limitGate: gate, board: boardRows, reading: usage.busy() || releases.busy() });
+        return send(res, 200, { version: VERSION, local, on: Boolean(state.on), paused: Boolean(state.paused), settings, repos: Object.keys(q.REPOS), workers: list, status: plan, limits: readings, limitGate: gate, board: boardRows, reading: usage.busy() || releases.busy() });
       }
       if (req.method === 'GET' && url === '/api/issue') {
         const issue = issueQuery(query);
