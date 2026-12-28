@@ -566,10 +566,10 @@ function editedSince(issue, approved) {
 // Posted by the owner's account and never changed: others with write access can edit a comment.
 const ownUnedited = c => c.user?.login === OWNER && c.updated_at === c.created_at;
 
-// All a worker is told about its issue: the text the owner approved and the owner's own comments. Workers without the
-// GitHub App post with the owner's login, so whatever was posted during one of the issue's `runs` ([start, end] each) is not taken as the owner's:
+// All a worker is told about its issue: the text the owner approved and the owner's own comments. A worker may post
+// with the owner's login, so whatever was posted during one of the issue's `runs` ([start, end] each) is not taken as the owner's:
 // a worker can leave out the marker, but not choose the time. `left` holds those without a marker, to tell the owner.
-// shortcut: this also leaves out what the owner posts during a run, until workers post from an account of their own.
+// shortcut: this also leaves out what the owner posts during a run, until every worker posts as the bot.
 function approvedIssue(run, name, number, approved, runs = []) {
   const [issue] = issues(run, name, [number], `title body lastEditedAt ${RENAMES}`);
   if (editedSince(issue, approved)) refuse('text changed after approval: read it, then remove and add agent:ready');

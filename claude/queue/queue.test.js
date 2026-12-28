@@ -141,7 +141,7 @@ function fakeGh(state) {
       if (url === `repos/${state.repo}/issues/${state.pr.number}/events?per_page=100`) return JSON.stringify([state.events]);
       const linked = url.match(/\/issues\/(\d+)\/events\?per_page=100$/);
       if (linked) return JSON.stringify([state.issueEvents?.[linked[1]] || []]);
-      if (url === 'graphql' && rest[2]?.includes('userContentEdits')) { const nodes = (state.editors || []).map(login => ({ editor: { login } })); return JSON.stringify({ data: { repository: { pullRequest: { userContentEdits: { totalCount: nodes.length, nodes } } } } }); }
+      if (url === 'graphql' && rest[2]?.includes('userContentEdits')) { const nodes = (state.editors || []).map(login => ({ editor: typeof login === 'string' ? { login } : login })); return JSON.stringify({ data: { repository: { pullRequest: { userContentEdits: { totalCount: nodes.length, nodes } } } } }); }
       if (url === `repos/${state.repo}/commits/${state.pr.head.sha}/pulls?per_page=100`) return JSON.stringify([[state.pr, ...state.siblings]]);
       const jobsMatch = url.match(new RegExp(`^repos/${state.repo}/actions/runs/(\\d+)/jobs\\?per_page=100$`));
       if (jobsMatch) {
@@ -701,6 +701,8 @@ async function main() {
     };
     const [, merged] = await alone('normal', () => {});
     assert.strictEqual(merged.result, 'merged', merged.reason);
+    const [, botEdit] = await alone('the bot edited the text', s => { s.editors = [OWNER, { login: 'sw-factory-worker', __typename: 'Bot' }]; });
+    assert.strictEqual(botEdit.result, 'merged', botEdit.reason); // the bot unlabelling is refused like anyone but the owner, below
     for (const run of [
       () => alone('gemini available', () => {}, { out: false }),
       () => alone('issue labelled', () => {}, { tagged: true }),
@@ -718,6 +720,7 @@ async function main() {
       () => alone('gemini newest earlier review objected', s => record(s, { [OLD]: { Gemini: said(reply('changes needed'), '2026-12-22T12:00:00Z') }, ['8'.repeat(40)]: { Gemini: said(reply()) } })),
       () => alone('gemini reviewed this commit earlier', s => record(s, { [HEAD]: { Gemini: said(reply('changes needed')) } })),
       () => alone('someone else unlabelled the issue', s => { s.issueEvents = { 5: [{ event: 'unlabeled', label: { name: 'high-impact' }, actor: { login: 'other' } }] }; }),
+      () => alone('the bot unlabelled the issue', s => { s.issueEvents = { 5: [{ event: 'unlabeled', label: { name: 'high-impact' }, actor: { login: 'sw-factory-worker[bot]' } }] }; }),
       () => alone('someone else edited the text', s => { s.editors = [OWNER, 'other']; }),
       () => alone('someone else renamed it', s => { s.events = [{ event: 'renamed', actor: { login: 'other' } }]; }),
       () => alone('another repo named', s => { s.pr.body = 'Closes #3\nPart of x/y#4'; }),

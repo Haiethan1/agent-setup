@@ -149,6 +149,7 @@ Only when the task starts with "Queue run". Running this skill by hand works as 
 - Blocked on the owner: comment on the issue or PR with exactly what is needed (never any pre-existing security or data-loss details), then do the last step below and stop.
   An unclear issue, or one needing a real secret, is this: ask on the issue; don't guess or use a stand-in as if it were real.
 - A CI run that failed at random: rerun its failed jobs once. If that is refused or it fails again, treat it as real.
+  With `QUEUE_BOT` set you cannot rerun: if the failure is clearly unrelated to your change, end as blocked and ask the owner to rerun it.
 - Your last step, ready or blocked (but not after a failed preflight): write any unfixed findings or follow-ups only to
   the leftovers file named in the run message (one bullet per item: `- [bug] <title> — <details>`, using `[security]`
   or `[data-loss]` when applicable; untagged or unknown tags are treated as private). Then comment on the issue (not

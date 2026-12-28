@@ -292,9 +292,9 @@ async function waiting(deps = {}) {
       for (const { name, pr, facts, asked, missingReview, needs } of ready)
         list.push(`${name}#${pr.number}  ${clean(pr.title)} — ${[...facts, needs, asked, missingReview].filter(Boolean).join('; ') || 'nothing marked'}`);
       list.push('Base develop was checked when this list was printed. Agents cannot run this command: the merge-gate hook blocks gh pr merge.');
-      // Its branch rules ask for an approval nobody can give yet, so the plain command would be refused.
+      // Its branch rules ask for an approval, so the plain command would be refused.
       const byHand = ready.filter(r => r.admin), plain = ready.filter(r => !r.admin);
-      if (byHand.length) list.push('GitHub wants an approval nobody can give yet, so merge these on their pages, at the commit shown:', ...byHand.map(({ name, pr, sha }) => `https://github.com/${q.OWNER}/${name}/pull/${pr.number} at ${sha.slice(0, 7)}`));
+      if (byHand.length) list.push('GitHub wants an approval first, which you can give only on a PR the bot opened. Merge these on their pages, at the commit shown:', ...byHand.map(({ name, pr, sha }) => `https://github.com/${q.OWNER}/${name}/pull/${pr.number} at ${sha.slice(0, 7)}`));
       if (plain.length) list.push(plain.map(({ name, pr, sha }) => `gh pr merge ${pr.number} -R ${q.OWNER}/${name} --merge --match-head-commit ${sha}`).join(' && \\\n'));
     }
     return { ok, text: [...blocks, list.join('\n')].join('\n\n') };

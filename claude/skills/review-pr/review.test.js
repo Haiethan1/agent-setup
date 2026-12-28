@@ -102,6 +102,20 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
   assert.strictEqual(classify(stub(failing), REPO, 7).mine, false);
 }
 
+// A worker on the bot's login cannot ask who it is (#114): the repo's owner counts, and so does the bot.
+{
+  const run = stub([
+    ['user', () => { throw httpError(403, 'Resource not accessible by integration'); }],
+    [`repos/${REPO}/pulls/7`, prObj({ user: { login: 'sw-factory-worker[bot]' } })],
+    [`repos/${REPO}/activity?ref=refs%2Fheads%2Ffeat&per_page=100`, [[ev('branch_creation', 'sw-factory-worker[bot]', BASE), ev('push', 'sw-factory-worker[bot]', HEAD)]]],
+  ]);
+  const before = process.env.QUEUE_BOT;
+  process.env.QUEUE_BOT = '1';
+  const info = classify(run, REPO, 7);
+  if (before === undefined) delete process.env.QUEUE_BOT; else process.env.QUEUE_BOT = before;
+  assert.deepStrictEqual([info.mine, info.me], [true, REPO.split('/')[0]]);
+}
+
 // rules
 {
   const calls = [];
@@ -186,6 +200,16 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
   const otherDevRes = buildPrompt(runOtherDev, REPO, { pr: prObj(), head: HEAD, me: ME });
   assert.match(otherDevRes.text, /default review/);
   assert.strictEqual(otherDevCalls.some(c => /ref=develop/.test(c[1])), false);
+
+  // the bot creating develop does not make it trusted
+  const botDevCalls = [];
+  buildPrompt(stub([
+    [`repos/${REPO}/compare/${BASE}...${HEAD}`, diff],
+    [devActivity, [[ev('branch_creation', 'sw-factory-worker[bot]', BASE)]]],
+    [`repos/${REPO}/contents/AGENTS.md`, 'default agents'],
+    [`repos/${REPO}/contents/REVIEW.md`, 'default review'],
+  ], botDevCalls), REPO, { pr: prObj(), head: HEAD, me: ME });
+  assert.strictEqual(botDevCalls.some(c => /ref=develop/.test(c[1])), false);
 
   // develop rules skipped when activity is unreadable
   const unreadableDevCalls = [];

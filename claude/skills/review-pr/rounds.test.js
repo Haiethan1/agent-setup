@@ -14,6 +14,7 @@ assert.strictEqual(roundCount([
   review('No commit'), review(`sha256 ${'e'.repeat(64)}`), { viewerDidAuthor: false, body: `## Automated review (model) ${d}` },
   { viewerDidAuthor: true, body: `other ${d}` },
 ]), 3);
+assert.strictEqual(roundCount([{ viewerDidAuthor: false, author: { login: 'sw-factory-worker' }, body: review(a).body }]), 1);
 assert.strictEqual(roundCount([]), 0);
 for (const value of ['unclear done-when', 'weak first draft', 'design', 'moved requirements', 'reviewer noise']) {
   assert.strictEqual(cause(`Intro\r\nROUNDS CAUSE: ${value.toUpperCase()}\r\n`), value);

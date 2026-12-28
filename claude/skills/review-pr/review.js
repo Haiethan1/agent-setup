@@ -79,7 +79,7 @@ function trustsDevelop(run, repo, pr, me) {
   if (pr.head.ref === 'develop' && pr.head.repo?.full_name === pr.base.repo.full_name) return false;
   try {
     return pages(run, `repos/${repo}/activity?ref=refs%2Fheads%2Fdevelop&per_page=100`)
-      .every(e => e.activity_type !== 'branch_creation' || e.actor?.login === me || isBot(e.actor));
+      .every(e => e.activity_type !== 'branch_creation' || e.actor?.login === me);
   } catch { return false; }
 }
 
