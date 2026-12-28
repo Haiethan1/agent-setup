@@ -128,7 +128,8 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
     assert.throws(() => classify(run(REPO, { login: ME }), REPO, 7), /refused/);
     assert.strictEqual(classify(run(REPO, { login: ME }, { assignees: [{ login: ME }] }), REPO, 7).mine, false);
     assert.strictEqual(onlyOwnerPushed(run(REPO, noUser), REPO, 'feat', HEAD, ME), false);
-    assert.strictEqual(onlyOwnerPushed(run(own, noUser), own, 'feat', HEAD, ME), true);
+    assert.strictEqual(onlyOwnerPushed(run(own, noUser), own, 'feat', HEAD, 'Haiethan1'), true);
+    assert.strictEqual(onlyOwnerPushed(run(own, noUser), own, 'feat', HEAD, ME), false); // another reviewer
   } finally { if (before !== undefined) process.env.QUEUE_BOT = before; else delete process.env.QUEUE_BOT; }
 }
 

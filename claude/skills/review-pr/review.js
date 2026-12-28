@@ -49,7 +49,7 @@ function onlyOwnerPushed(run, repo, branch, head, me) {
   const log = pages(run, `repos/${repo}/activity?ref=${encodeURIComponent('refs/heads/' + branch)}&per_page=100`);
   return log.some(e => e.activity_type === 'branch_creation')
     && log.some(e => e.after === head)
-    && log.every(e => e.actor?.login === me || (ownersRepo(repo) && isBot(e.actor)));
+    && log.every(e => e.actor?.login === me || (me === OWNER && ownersRepo(repo) && isBot(e.actor)));
 }
 
 function classify(run, repo, number, wanted) {
