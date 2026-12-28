@@ -2,7 +2,7 @@
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
 const { execFileSync } = require('child_process');
 const SHA = /^[0-9a-f]{40}$/;
-const COPY = /^[0-9a-f]{40}((\.baseline)?\.new)?$/; // every folder this script makes in "live"
+const COPY = /^[0-9a-f]{40}((\.baseline)?\.new)?$/; // excludes copies renamed aside
 const WORKFLOW = '.github/workflows/test.yml';
 const read = file => fs.readFileSync(file, 'utf8');
 const exists = file => { try { fs.lstatSync(file); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; } };
@@ -117,6 +117,22 @@ async function main(args, deps = {}) {
     }
     throw new Error('queue page did not report the target version');
   };
+  // Skills and CLAUDE.md are edited through their links, which lands in a copy.
+  const hasLocalChanges = dir => exists(path.join(dir, '.git')) &&
+    (runAt('git', ['status', '--porcelain', '--untracked-files=all'], dir).trim() !== '' ||
+     runAt('git', ['rev-parse', 'HEAD'], dir).trim() !== path.basename(dir) || runAt('git', ['stash', 'list'], dir).trim() !== '');
+  const replaceCopy = (staged, dest) => {
+    let preserve;
+    try { preserve = hasLocalChanges(dest); } catch { preserve = true; }
+    if (preserve) {
+      let time = Date.now();
+      while (exists(`${dest}.kept-${time}`)) time++;
+      const kept = `${dest}.kept-${time}`;
+      fs.renameSync(dest, kept);
+      log(`Kept old copy as ${path.basename(kept)}`);
+    } else fs.rmSync(dest, { recursive: true, force: true });
+    fs.renameSync(staged, dest);
+  };
   // Never throws: the switch is done, and an error here would roll a good update back.
   const prune = () => {
     try {
@@ -130,9 +146,7 @@ async function main(args, deps = {}) {
         const dir = path.join(live, entry.name);
         try {
           if (commands.includes(path.join(real, entry.name) + path.sep)) { log(`Kept old copy ${entry.name}: a process is running from it`); continue; }
-          // Skills and CLAUDE.md are edited through their links, which lands in a copy: such work is not thrown away.
-          if (SHA.test(entry.name) && exists(path.join(dir, '.git')) &&
-              (runAt('git', ['status', '--porcelain'], dir).trim() || runAt('git', ['rev-parse', 'HEAD'], dir).trim() !== entry.name)) { log(`Kept old copy ${entry.name}: it has local changes`); continue; }
+          if (SHA.test(entry.name) && hasLocalChanges(dir)) { log(`Kept old copy ${entry.name}: it has local changes`); continue; }
           fs.rmSync(dir, { recursive: true, force: true }); log(`Removed old copy ${entry.name}`);
         }
         catch (e) { log(`Could not remove old copy ${entry.name}: ${e.message}`); }
@@ -195,13 +209,13 @@ async function main(args, deps = {}) {
       if (old !== target) {
         const baseNew = `${baseline}.baseline.new`; fs.rmSync(baseNew, { recursive: true, force: true });
         runAt('git', ['clone', oldRoot, baseNew]); runAt('git', ['checkout', '--detach', old], baseNew);
-        fs.rmSync(baseline, { recursive: true, force: true }); fs.renameSync(baseNew, baseline);
+        replaceCopy(baseNew, baseline);
       }
       journal.oldRoot = oldRoot; save();
-      if (old === target) { fs.rmSync(dest, { recursive: true, force: true }); fs.renameSync(staged, dest); }
+      if (old === target) replaceCopy(staged, dest);
       point(old); firstCurrent = true;
     } else oldRoot = journal.oldRoot || '';
-    if (old !== target) { fs.rmSync(dest, { recursive: true, force: true }); fs.renameSync(staged, dest); }
+    if (old !== target) replaceCopy(staged, dest);
     else fs.rmSync(staged, { recursive: true, force: true });
     keep(__filename);
     await drain();

@@ -273,4 +273,54 @@ async function cleanup({ h, d, live, current, queueState, journalFile, baseline,
   plant();
   assert.strictEqual(await main([x], busy), 0, messages.join('\n'));
   assert(there(stale[0]) && !there(stale[1]));
+
+  // Replacing a non-current copy preserves each local edit, even with untracked files hidden in Git config.
+  const gitEnv = { ...process.env, HOME: h, USERPROFILE: h };
+  execFileSync('git', ['config', '--global', 'status.showUntrackedFiles', 'no'], { env: gitEnv });
+  const dest = path.join(live, y), edit = path.join(dest, 'local-edit');
+  const keptCopies = () => fs.readdirSync(live).filter(name => name.startsWith(`${y}.kept-`));
+  const savedEdit = (name, expected) => assert.strictEqual(fs.readFileSync(path.join(live, name, 'local-edit'), 'utf8'), expected);
+  const saved = [];
+  for (const contents of ['first edit', 'second edit']) {
+    assert.strictEqual(at(), x);
+    fs.writeFileSync(edit, contents);
+    const start = messages.length;
+    assert.strictEqual(await main([y], d), 0, messages.join('\n'));
+    const added = keptCopies().filter(name => !saved.includes(name));
+    assert.strictEqual(added.length, 1, 'replacement must save the edited copy');
+    saved.push(added[0]);
+    savedEdit(added[0], contents);
+    assert(messages.slice(start).some(message => message.includes(added[0])));
+    assert.strictEqual(at(), y);
+    assert.strictEqual(execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: dest, env: gitEnv, encoding: 'utf8' }), '');
+    assert.strictEqual(await main(['rollback'], d), 0, messages.join('\n'));
+  }
+  savedEdit(saved[0], 'first edit');
+  savedEdit(saved[1], 'second edit');
+  assert.strictEqual(fs.readFileSync(path.join(live, edited, 'local-edit'), 'utf8'), 'mine');
+
+  // A status failure preserves the old copy and still installs the staged one.
+  const unchecked = { ...d, run: (cmd, args, opts) => {
+    if (cmd === 'git' && args[0] === 'status' && opts.cwd === dest) throw new Error('cannot check copy status');
+    return d.run(cmd, args, opts);
+  } };
+  const startUnchecked = messages.length;
+  assert.strictEqual(await main([y], unchecked), 0, messages.join('\n'));
+  assert.strictEqual(at(), y);
+  const uncheckedCopies = keptCopies().filter(name => !saved.includes(name));
+  assert.strictEqual(uncheckedCopies.length, 1, 'replacement must save the copy when status fails');
+  assert(messages.slice(startUnchecked).some(message => message.includes(uncheckedCopies[0])));
+
+  assert.strictEqual(await main([x], d), 0, messages.join('\n'));
+  assert.deepStrictEqual(keptCopies().sort(), [...saved, ...uncheckedCopies].sort());
+  savedEdit(saved[0], 'first edit');
+  savedEdit(saved[1], 'second edit');
+  assert.strictEqual(fs.readFileSync(path.join(live, edited, 'local-edit'), 'utf8'), 'mine');
+  // Stashed work leaves the status clean: it is kept too.
+  const stashed = path.join(live, y);
+  fs.appendFileSync(path.join(stashed, 'install.sh'), '# mine\n');
+  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'stash'], { cwd: stashed, env: gitEnv });
+  assert.strictEqual(await main([next === y ? third : next], d), 0, messages.join('\n'));
+  assert.strictEqual(await main([x], d), 0, messages.join('\n'));
+  assert(there(y) && messages.includes(`Kept old copy ${y}: it has local changes`));
 }
