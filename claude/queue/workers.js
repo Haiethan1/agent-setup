@@ -429,9 +429,11 @@ function issueOf(spec) {
 }
 
 // Claude and its Codex helper carry the settings path. Each tool shell carries the sandbox path.
-// The folder is matched literally: a home with spaces stays whole, and a prompt that names a worker file never matches.
+// The folder is matched literally, right after the flag, so a home with spaces stays whole.
+// shortcut: ps drops quoting, so a process quoting the exact flag and path still matches; record process ids if that happens.
 const mark = dir => new RegExp(`(?:--settings |worker-shell --run )${path.join(dir, 'workers').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/(q-[a-z0-9-]+)\\.(?:json|sb)(?:\\s|$)`);
-const processes = () => out('ps', ['-axww', '-o', 'pgid=,command='], { maxBuffer: 32 << 20 });
+// Without a UTF-8 locale ps spells "é" as "M-CM-)".
+const processes = () => out('ps', ['-axww', '-o', 'pgid=,command='], { maxBuffer: 32 << 20, env: { ...process.env, LC_ALL: 'en_US.UTF-8' } });
 const marked = (ps, dir = q.STATE_DIR) => {
   const MARK = mark(dir);
   return ps.split('\n').map(line => ({ group: Number(line.trim().split(' ')[0]), name: line.match(MARK)?.[1] })).filter(p => p.name);

@@ -1626,17 +1626,23 @@ async function main() {
   // killWorker ends a tool shell in its own process group, with its children (real processes, macOS).
   if (process.platform === 'darwin') await withDir(async dir => {
     const name = `q-test-${process.pid}`;
-    fs.mkdirSync(path.join(dir, 'workers'));
-    const sb = path.join(dir, 'workers', `${name}.sb`), childFile = path.join(dir, 'child');
+    const home = path.join(dir, 'Zoë'), lang = process.env.LANG;
+    fs.mkdirSync(path.join(home, 'workers'), { recursive: true });
+    const sb = path.join(home, 'workers', `${name}.sb`), childFile = path.join(dir, 'child');
     fs.writeFileSync(sb, '(version 1)\n(allow default)\n');
     spawn(path.join(__dirname, 'worker-shell'), [`trap '' HUP TERM; sleep 60 & echo $! > ${childFile}; wait`],
       { detached: true, stdio: 'ignore', env: { ...process.env, QUEUE_SB: sb } }).unref();
     for (let i = 0; i < 50 && !(fs.existsSync(childFile) && fs.readFileSync(childFile, 'utf8').trim()); i++) spawnSync('sleep', ['0.1']);
     const child = fs.readFileSync(childFile, 'utf8').trim();
     const hc = command => (command === 'ls' ? '{"terminals":[]}' : '');
-    assert.ok(w.liveNames(hc('ls'), undefined, dir).has(name));
-    w.killWorker(name, { hc, wait: 0, dir });
-    assert.ok(!w.liveNames(hc('ls'), undefined, dir).has(name));
+    process.env.LANG = 'C';
+    try {
+      assert.ok(w.liveNames(hc('ls'), undefined, home).has(name));
+      w.killWorker(name, { hc, wait: 0, dir: home });
+      assert.ok(!w.liveNames(hc('ls'), undefined, home).has(name));
+    } finally {
+      if (lang === undefined) delete process.env.LANG; else process.env.LANG = lang;
+    }
     assert.notStrictEqual(spawnSync('ps', ['-p', child]).status, 0, 'the child survived');
   });
 

@@ -101,7 +101,7 @@ async function automerge(deps = {}) {
       } catch (e) {
         const text = `could not try ${key}: ${q.firstLine(e)}`;
         if (text !== last?.error) { note('error', text); tell(text); }
-        saved.seen[key] = { ...last, until: now() + RETRY_MS, error: text }; // what was already tried still counts
+        saved.seen[key] = { ...last, until: now() + RETRY_MS, error: text, broken: undefined }; // what was already tried still counts
         save();
       }
     }
