@@ -143,6 +143,7 @@
       <h3>Repos</h3>
       <div id="filters" class="filters"></div>
     </div>
+    <p id="version" class="muted"></p>
     <div class="usage">
       <h3>Usage, % used</h3>
       <div id="limits"></div>
@@ -411,6 +412,7 @@ function card(i) {
   return c
 }
 function render(s) {
+  $('version').textContent=s.version?'Version '+s.version.slice(0,7):'Running from a checkout';
   const active=document.activeElement;
   const scope=active?.closest?.('[data-focus-scope]');
   const keyed=active?.closest?.('[data-focus-key]');

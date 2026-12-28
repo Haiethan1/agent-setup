@@ -213,3 +213,16 @@ Set `"repos_dir"` in `settings.json` to the absolute folder containing all queue
 - **GitHub API caps:** fails if a repo has more than 100 `agent:ready` issues or if `labels`, `assignees`, `blockedBy`, or `closedByPullRequestsReferences` paginate.
 
 Run all tracked tests locally with `node scripts/test.js`; update `scripts/test-files.txt` when adding or removing test files. CI runs the suite and installs twice in an empty home on macOS for every PR and push to main.
+
+## Live copy
+
+The live setup (hooks, skills, `queue`, both background jobs, the `CLAUDE.md` import, the Gemini rules, the Codex profiles and the Herdr mod) can run from a clean copy of one commit on `main`, so edits in a checkout change nothing live. macOS only. Until the first update, the checkout you installed from stays live.
+
+- **First update:** run the script from any up-to-date clone, not by pulling the live checkout: `node <clone>/scripts/update.js <40-hex commit>`. It first copies what the live checkout has at `HEAD`, as the first rollback target.
+- **Later updates:** `node ~/.claude/queue/live/update.js <40-hex commit>`.
+- **Roll back:** `node ~/.claude/queue/live/update.js rollback`, no network needed. Running it again goes forward.
+- **What an update does:** checks that the commit's `Tests` push run on `main` is green, runs the tests in a clean clone, pauses the queue, waits up to 4 hours for every `q-*` terminal to close (it stops none; close a finished or parked one with `queue stop <repo>#<number>`), repoints `~/.claude/queue/live/current`, runs `install.sh` through it, restarts the page and checks hooks, page version and `repos_dir`. A failed check switches back by itself. `--fail-check` fails that last check on purpose.
+- **Pause:** a pause you set stays. If you interrupt an update while it waits, the queue stays paused until you run `queue resume`.
+- **By hand, if rollback fails:** run `rollback` again. If that also fails, point `current` at a good copy (the script prints which) with `ln -sfn ~/.claude/queue/live/<sha> ~/.claude/queue/live/current`, then `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.agent-setup.queue-ui.plist` (already loaded: `launchctl kickstart -k gui/$(id -u)/com.agent-setup.queue-ui`).
+- **Last resort, back to the checkout:** `ln -sfn <checkout> ~/.claude/queue/live/current` and restart the page as above. `update.js` refuses to run until `current` points at a `<sha>` folder again. To run `install.sh` from the checkout instead, first change the path in the `CLAUDE.md` import and the Gemini rules line back to it (or it moves your `CLAUDE.md` to its backup folder and writes a new one), then delete the `current` link.
+- Old copies are never deleted; remove them by hand, but not `current` or the one before it.
