@@ -65,6 +65,59 @@ assert.strictEqual(boardFixture('ahead')[1].items[0].reason, '');
 assert.match(boardFixture('graphql-error')[1].error, /could not read closing PRs/);
 assert.match(boardFixture('next-page')[1].error, /could not read all closing PRs/);
 
+// A real queue plan decides whether a handed-off fix can run; live state can change after the read.
+{
+  const real = require('./queue'), { mergeWorkers } = require('./board');
+  const key = 'repo#1', approved = '2026-01-01T00:00:00Z';
+  const issue = { number: 1, title: 'Fix', state: 'OPEN', stateReason: null, labels: { nodes: [{ name: 'agent:developing' }] },
+    timelineItems: { nodes: [] }, renames: { nodes: [] }, lastEditedAt: null, subIssues: { totalCount: 0 },
+    assignees: { nodes: [] }, blockedBy: { nodes: [] }, closedByPullRequestsReferences: { nodes: [] } };
+  const repo = { name: 'repo', release: { list: [1] }, issues: [issue] };
+  const q = { ...real, REPOS: { repo: {} }, readSettings: () => ({}), readRepo: () => repo, pages: () => [[]],
+    api: () => ({ data: { repository: { i1: { closedByPullRequestsReferences: { pageInfo: {}, nodes: [ { ...pr('a'), repository: { nameWithOwner: `${real.OWNER}/repo` } } ] } } } } }) };
+  const login = () => (...args) => args[0] === 'pr' ? '[]' : '[{"ahead_by":0,"commits":[]}]';
+  const state = () => ({ on: true, paused: false, pausedRepos: [], taken: [], held: {}, handoff: {}, workers: { [key]: { fix: true, handedOff: true, approved } } });
+  const read = s => { const result = readBoard(s, { q, login, waiting: {} })[0]; assert.ifError(result.error); return result.items[0]; };
+  assert.equal(read(state()).column, 'working');
+  issue.lastEditedAt = '2026-01-02T00:00:00Z';
+  assert.match(read(state()).reason, /text changed after approval.*remove and add agent:ready/);
+  assert.equal(read(state()).column, 'waiting on the owner');
+  issue.lastEditedAt = null;
+  issue.labels.nodes.push({ name: 'needs-owner' });
+  assert.match(read(state()).reason, /labelled needs-owner/);
+  issue.labels.nodes.pop();
+  issue.blockedBy.nodes.push({ number: 2, state: 'OPEN', repository: { name: 'repo' } });
+  assert.match(read(state()).reason, /blocked by repo#2/);
+  issue.blockedBy.nodes.pop();
+  issue.assignees.nodes.push({ login: 'someone-else' });
+  assert.match(read(state()).reason, /assigned to someone-else/);
+  issue.assignees.nodes.pop();
+  const cases = [
+    [s => { s.workers[key].parked = true; }, /queue start repo#1/, 'start'],
+    [s => { s.on = false; }, /Queue is off/, 'start'],
+    [s => { s.paused = true; }, /queue resume/, 'issue'],
+    [s => { s.pausedRepos.push('repo'); }, /queue resume repo/, 'issue'],
+    [s => { s.held[key] = 'manual check'; }, /queue retry repo#1/, 'issue'],
+    [s => { s.taken.push(key); }, /Taken by you/, 'start'],
+  ];
+  for (const [change, reason, action] of cases) {
+    const s = state(); change(s);
+    const item = read(s);
+    assert.equal(item.column, 'waiting on the owner'); assert.match(item.reason, reason); assert.equal(item.action, action);
+    const cached = [{ name: 'repo', items: [{ key, column: 'working' }] }];
+    const merged = mergeWorkers(cached, [{ key, liveStatus: 'working' }], s)[0].items[0];
+    assert.equal(merged.column, 'waiting on the owner'); assert.match(merged.reason, reason); assert.equal(merged.action, action);
+  }
+  const running = state(); running.on = false; delete running.workers[key].handedOff;
+  assert.equal(read(running).column, 'working');
+  issue.state = 'CLOSED';
+  for (const s of [state(), { ...state(), workers: { [key]: { fix: true, handedOff: true, stopped: true } } }]) {
+    const item = read(s);
+    assert.equal(item.column, 'released'); assert.equal(item.action, null);
+    assert.equal(mergeWorkers([{ name: 'repo', items: [item] }], [{ key, liveStatus: 'working' }], s)[0].items[0].column, 'released');
+  }
+}
+
 // Open issues, judged by the queue's real rules.
 {
   const real = require('./queue'), at = '2026-01-01T00:00:00Z';

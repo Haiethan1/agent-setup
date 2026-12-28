@@ -52,6 +52,19 @@ function halted(worker, status) {
   return Boolean(worker.stopped || (worker.finished && status === 'Developing') || (!worker.finished && worker.handedOff && worker.parked));
 }
 
+// These gates can change while the GitHub-derived board is cached.
+function fixGate(key, worker, state) {
+  if (!worker?.fix || !worker.handedOff || worker.finished || worker.stopped || worker.failed || worker.reportedBlocked) return null;
+  const repo = key.split('#')[0];
+  if (Object.hasOwn(state.held || {}, key)) return { reason: `Held: ${state.held[key] || 'awaiting your action'}. Run "queue retry ${key}" on the Mac`, action: 'issue' };
+  if ((state.taken || []).includes(key)) return { reason: `Taken by you; run "queue start ${key}" to continue`, action: 'start' };
+  if (worker.parked) return { reason: `Parked by queue handoff; run "queue start ${key}" to continue`, action: 'start' };
+  if (state.on === false) return { reason: 'Queue is off; run "queue start" to turn it on', action: 'start' };
+  if (state.paused) return { reason: 'Queue is paused; run "queue resume" to continue', action: 'issue' };
+  if (state.pausedRepos?.includes(repo)) return { reason: `${repo} is paused; run "queue resume ${repo}" to continue`, action: 'issue' };
+  return null;
+}
+
 function readBoard(state, { q = require('./queue'), waiting = require('./waiting'), login = q.DEPS.login, readRecord = require('./reviews').readRecord, reviewDir = require('path').join(q.STATE_DIR || '', 'reviews'), workerPr = require('./automerge').workerPr } = {}) {
   let run;
   const settings = q.readSettings ? q.readSettings(q.STATE_DIR) : {};
@@ -154,12 +167,17 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
         }
         const labels = source.labels?.nodes || [];
         const approved = source.timelineItems?.nodes?.filter(e => e.label?.name === 'agent:ready').at(-1)?.createdAt;
-        if (worker?.fix && !worker.finished && !worker.stopped && !worker.failed && !worker.reportedBlocked) { facts = { working: true }; readiness = null; reason = ''; }
+        const waitingFix = worker?.fix && worker.handedOff && !worker.finished && !worker.stopped && !worker.failed && !worker.reportedBlocked;
+        const gate = waitingFix && (fixGate(issue.key, worker, state) || (issue.why && { reason: `${issue.why}; check the issue to continue`, action: 'issue' }));
+        if (source.state === 'OPEN' && worker?.fix && !worker.finished && !worker.stopped && !worker.failed && !worker.reportedBlocked) {
+          facts = gate ? { waiting: true } : { working: true }; readiness = null; reason = gate?.reason || '';
+        }
         const extra = presentation({ key: issue.key, status: issue.status, why: issue.why, gemini: labels.some(l => l.name === 'gemini-best'), held: Object.hasOwn(state.held || {}, issue.key) ? state.held[issue.key] || 'awaiting your action' : null, since: pr?.created_at || approved }, worker, null, readiness, { on: state.on, paused: state.paused, merge: config.merge, automerge: settings.automerge?.[name], scheduled });
+        if (gate && source.state === 'OPEN') { extra.column = 'waiting on the owner'; extra.reason = gate.reason; extra.action = gate.action; }
         if (facts.waiting && (prs.length > 1 || lastBlocks)) { extra.column = null; extra.action = 'pr'; }
         if (!['merged', 'released'].includes(column(issue, facts)) && extra.column) { if (extra.reason && (extra.reason.startsWith('Held:') || !reason.includes('queue start'))) reason = extra.reason; facts = {}; }
         const col = extra.column && !['merged', 'released'].includes(column(issue, facts)) ? extra.column : column(issue, facts);
-        return { key: issue.key, title: issue.title, column: col, reapproved: issue.status === 'Ready' && !issue.why, reason, agent: extra.agent, since: extra.since, action: extra.action || (Object.hasOwn(state.held || {}, issue.key) ? (pr ? 'pr' : 'issue') : halted(worker, issue.status) ? 'start' : col === 'waiting on the owner' ? (pr ? 'pr' : 'issue') : null), pr: pr && { number: pr.number, url: pr.html_url }, issueUrl: `https://github.com/${q.OWNER}/${name}/issues/${issue.number}`, notStarted: labels.some(l => l.name === 'needs-owner') && !worker && !pr };
+        return { key: issue.key, title: issue.title, column: col, reapproved: issue.status === 'Ready' && !issue.why, reason, agent: extra.agent, since: extra.since, action: ['merged', 'released'].includes(col) ? null : extra.action || (Object.hasOwn(state.held || {}, issue.key) ? (pr ? 'pr' : 'issue') : halted(worker, issue.status) ? 'start' : col === 'waiting on the owner' ? (pr ? 'pr' : 'issue') : null), pr: pr && { number: pr.number, url: pr.html_url }, issueUrl: `https://github.com/${q.OWNER}/${name}/issues/${issue.number}`, notStarted: labels.some(l => l.name === 'needs-owner') && !worker && !pr };
       });
       return { name, partial: !commits, release: repo.release, ahead, lastRelease, items };
     } catch (e) { return { name, error: q.firstLine(e) || 'reading failed' }; }
@@ -176,6 +194,8 @@ function mergeWorkers(board, rows, state) {
     const item = repo.items?.find(i => i.key === row.key);
     if (!item || ['merged', 'released'].includes(item.column)) continue;
     if (!item.pr && row.pr) item.pr = row.pr;
+    const gate = fixGate(row.key, worker, state);
+    if (gate) { item.column = 'waiting on the owner'; item.reason = gate.reason; item.action = gate.action; continue; }
     const extra = presentation({ key: row.key, status: item.reapproved ? 'Ready' : undefined, held: Object.hasOwn(state.held || {}, row.key) ? state.held[row.key] || 'awaiting your action' : null }, worker, { status: row.liveStatus }, null);
     if (extra.column) {
       item.column = extra.column; item.reason = extra.reason; item.action = extra.action || (item.pr ? 'pr' : 'issue');
