@@ -31,6 +31,7 @@
   .skip:focus { top:8px }
   .error { color:var(--accent);font-weight:600;margin-bottom:8px }
   .error:empty { margin:0 }
+  .error-text { white-space:pre-wrap;overflow-wrap:anywhere }
   .sr-only { position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0 }
   .token-path { white-space:nowrap;font-size:0.875rem }
   body.has-result { padding-bottom:calc(30vh + 120px) }
@@ -523,8 +524,8 @@ function renderDetails(s) {
     else if(!rows.length) section.append(el('p','No readings for '+name+'.'));
     for(const r of rows) {
       const d=el('div'); if(r.window)d.append(el('h3',r.window));
-      if(r.error) { d.append(el('p','No reading: '+r.error)); section.append(d); continue }
-      d.append(el('p',Number.isFinite(r.used)?r.used+'% used':'Usage percentage unavailable.'));
+      if(r.error) { const p=el('p','No reading: '+r.error); p.className='error-text'; d.append(p); section.append(d); continue }
+      d.append(el('p',Number.isFinite(r.used)?Math.round(r.used)+'% used':'Usage percentage unavailable.'));
       if(Number.isFinite(r.used)) { const bar=el('progress'); bar.max=100; bar.value=Math.max(0,Math.min(100,r.used)); bar.setAttribute('aria-label',name+' '+(r.window||'usage')); d.append(bar) }
       if(r.old)d.append(el('p','Old reading.'));
       const date=new Date(r.resetsAt); d.append(el('p',!r.resetsAt||!Number.isFinite(date.getTime())?'Reset time missing.': 'Reset: '+when(r.resetsAt)+(date.getTime()<=Date.now()?' (already past)':'')));
@@ -532,11 +533,11 @@ function renderDetails(s) {
     }
     groups.push(section);
   }
-  for(const r of s.limits||[]) if(!['Claude','Codex','Gemini'].includes(r.name)) groups.push(el('p',r.name+': '+(r.error||'Unknown reading')));
+  for(const r of s.limits||[]) if(!['Claude','Codex','Gemini'].includes(r.name)) { const p=el('p',r.name+': '+(r.error||'Unknown reading')); if(r.error)p.className='error-text'; groups.push(p) }
   detail.replaceChildren(...groups);
   const plan=$('status-plan'), report=s.statusReport;
   const lines=[];
-  const add=(label,value)=> { const p=el('p'); p.append(el('strong',label+': ')); issueTextValue(p,String(value),s.repos); lines.push(p) };
+  const add=(label,value)=> { const p=el('p'); if(label==='Status error')p.className='error-text'; p.append(el('strong',label+': ')); issueTextValue(p,String(value),s.repos); lines.push(p) };
   if(!report || report.error) add('Status error',report?.error||s.status?.text||'Status report unavailable.');
   else {
     if(!s.board || s.board.some(r=>r.error)) for(const release of report.releases) add('Release',release);
@@ -552,8 +553,8 @@ function renderDetails(s) {
   const settings=s.settings, rows=[];
   const value=v=>v===null?'none':typeof v==='object'?Object.entries(v).map(([k,x])=>k+': '+value(x)).join(', ')||'none':String(v);
   const setting=(label,v)=>rows.push(el('li',label+': '+value(v)));
-  for(const [key,label] of [['max_workers','Workers at once'],['focus','Focus'],['five_hour_stop','5-hour stop (%)'],['weekly_limit','Weekly limit (%)']]) setting(label,settings[key] ?? (key==='focus'?'none':'unset'));
-  const stop=settings.weekly_stop; setting('Temporary weekly stop',stop?stop.percent+'% until '+new Date(stop.resets_at*1000).toLocaleString()+(stop.resets_at*1000<=Date.now()?' (expired)':' (active)'):'unset');
+  for(const [key,label] of [['max_workers','Workers at once'],['focus','Focus'],['five_hour_stop','5-hour stop (%)'],['weekly_limit','Weekly limit (%)']]) setting(label,key==='focus'?(settings[key] || 'none'):(settings[key] ?? 'unset'));
+  const stop=settings.weekly_stop; setting('Temporary weekly stop',stop?stop.percent+'% until '+new Date(stop.resets_at*1000).toLocaleString()+(stop.resets_at*1000<=Date.now()?' (expired)':' (not expired)'):'unset');
   for(const repo of s.repos) { setting(repo+' permissions',settings.permissions?.[repo]??'auto'); setting(repo+' automerge',(settings.automerge?.[repo]===false?'off':'on')+(s.mergeEnabled?.[repo]===false?' (cannot merge: repo merge is off)':'')) }
   for(const [key,v] of Object.entries(settings)) if(!['max_workers','focus','five_hour_stop','weekly_limit','weekly_stop','permissions','automerge'].includes(key)) setting(key.replaceAll('_',' '),v);
   for(const key of ['permissions','automerge']) for(const [repo,v] of Object.entries(settings[key]||{})) if(!s.repos.includes(repo))setting(repo+' '+key,v);
@@ -652,7 +653,7 @@ function render(s) {
   if(!$('repo').options.length) {
     $('repo').replaceChildren(...s.repos.map(r=>el('option',r)));
     $('max').value=s.settings.max_workers ?? 2;
-    $('stop').value=s.settings.weekly_stop?.percent ?? 90;
+    $('stop').value=s.settings.weekly_stop?.resets_at*1000>Date.now() ? s.settings.weekly_stop.percent : 90;
     fillMode(s)
   }
   if(saved) {

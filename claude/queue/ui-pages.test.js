@@ -65,3 +65,54 @@ test('usage, settings, edits and navigation', () => {
   assert.doesNotMatch(text(element('usage-detail').children[0]), /Old reading|percentage unavailable|Reset time missing/);
   element('nav-usage').onclick(); location.hash='#issue/repo/1'; listeners.hashchange(); location.hash=''; listeners.hashchange(); assert.equal(element('usage-view').hidden,false);
 });
+
+function state(overrides = {}) {
+  return { version:'', repos:['repo'], settings:{ focus:'', weekly_stop:null }, workers:[], board:[], statusReport:null, limits:[], ...overrides };
+}
+
+test('empty focus displays none', () => {
+  const { context, element, text } = page();
+  context.render(state());
+  assert.match(text(element('settings-rows')), /Focus: none/);
+});
+
+test('temporary stop describes expiry without claiming it is in effect', () => {
+  const { context, element, text } = page();
+  const s = state();
+  s.settings.weekly_stop = { percent:95, resets_at:Math.floor(Date.now()/1000)+3600 };
+  context.render(s);
+  assert.match(text(element('settings-rows')), /95%.*\(not expired\)/);
+  s.settings.weekly_stop.resets_at = 1;
+  context.render(s);
+  assert.match(text(element('settings-rows')), /95%.*\(expired\)/);
+});
+
+test('stop input defaults to 90 for expired overrides and uses unexpired overrides', () => {
+  for (const [resets_at, expected] of [[1,90],[Math.floor(Date.now()/1000)+3600,95]]) {
+    const { context, element } = page();
+    const s = state(); s.settings.weekly_stop = { percent:95, resets_at };
+    context.render(s);
+    assert.equal(Number(element('stop').value), expected);
+  }
+});
+
+test('usage detail rounds percentages like the sidebar', () => {
+  const { context, element, text } = page();
+  context.render(state({ limits:[{ name:'Claude', used:33.6 }] }));
+  assert.match(text(element('usage-detail')), /34% used/);
+  assert.match(text(element('limits')), /34%/);
+});
+
+test('status and usage errors preserve whitespace and wrap long words', () => {
+  const { html, context, element, text } = page();
+  const error = 'first line\n' + 'x'.repeat(100);
+  context.render(state({ statusReport:{ error }, limits:[{ name:'Claude', error },{ name:'Limits', error }] }));
+  assert.match(html, /\.error-text\s*\{\s*white-space\s*:\s*pre-wrap\s*;\s*overflow-wrap\s*:\s*anywhere\s*;?\s*\}/);
+  const status = element('status-plan').children[0];
+  const usage = element('usage-detail');
+  const errors = [status, usage.children[0].children[1].children[0], usage.children[3]];
+  for (const node of errors) {
+    assert.ok(node.className.split(/\s+/).includes('error-text'));
+    assert.ok(text(node).includes(error));
+  }
+});
