@@ -108,3 +108,55 @@ test('the real limits subprocess returns JSON readings through the page', async 
     for (const [key, value] of Object.entries(previous)) value === undefined ? delete process.env[key] : process.env[key] = value;
   }
 });
+
+test('usage reset controls survive refresh and support click and Escape', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'ui.html'), 'utf8');
+  const script = html.match(/<script nonce="NONCE">([\s\S]*?)<\/script>/)[1];
+  const document = { activeElement: null, querySelectorAll: () => [] };
+  class Element {
+    constructor(tag = 'div') { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attributes = {}; this.options = []; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    setAttribute(name, value) { this.attributes[name] = value; }
+    focus() { document.activeElement = this; }
+    get classList() {
+      const classes = () => new Set((this.className || '').split(' ').filter(Boolean));
+      return {
+        add: name => { const c = classes(); c.add(name); this.className = [...c].join(' '); },
+        remove: name => { const c = classes(); c.delete(name); this.className = [...c].join(' '); },
+        toggle: (name, force) => { const c = classes(), on = force === undefined ? !c.has(name) : force; on ? c.add(name) : c.delete(name); this.className = [...c].join(' '); return on; }
+      };
+    }
+  }
+  const nodes = new Map();
+  document.createElement = tag => new Element(tag);
+  document.getElementById = id => { if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id); };
+  const context = { document, localStorage: { getItem: () => null }, setTimeout() {}, clearTimeout() {}, setInterval() {}, console };
+  vm.runInNewContext(script, context);
+  const target = new Element();
+  const limits = [{ name: 'Claude', window: '5 hours', used: 5, resetsAt: 1798477200000, old: true }];
+  context.usage(target, limits);
+  let row = target.children[0], button = row.children[0];
+  assert.equal(button.tagName, 'BUTTON');
+  assert.equal(button.children[0].textContent, 'Claude, 5 hours');
+  assert.equal(button.children[1].textContent, '5%');
+  assert.match(row.children[2].textContent, /may be old/);
+  assert.match(row.children[3].textContent, /^Resets \w{3}, \w{3} \d{1,2}, /);
+  button.focus();
+  button.onclick();
+  assert.equal(button.attributes['aria-expanded'], 'true');
+  context.usage(target, limits);
+  assert.equal(target.children[0].children[0], button);
+  context.usage(target, [{ ...limits[0], used: 6 }]);
+  row = target.children[0]; button = row.children[0];
+  assert.equal(document.activeElement, button);
+  assert.equal(button.attributes['aria-expanded'], 'true');
+  button.onkeydown({ key: 'Escape' });
+  assert.equal(button.attributes['aria-expanded'], 'false');
+  assert.match(row.className, /dismissed/);
+  button.onclick();
+  assert.equal(button.attributes['aria-expanded'], 'true');
+  context.usage(target, [{ name: 'Codex', error: 'no reading since the last reset' }, { name: 'Gemini' }]);
+  assert.match(target.children[0].children[1].textContent, /no reading since the last reset/);
+  assert.equal(target.children[1].children[0].children[1].textContent, 'unknown');
+});
