@@ -43,7 +43,7 @@
   .card-top { flex-wrap:wrap }
   .needs .card { background:var(--soft);border-color:var(--accent) }
   .card-top,.card-bottom { display:flex;justify-content:space-between;gap:8px;align-items:center }
-  .card-bottom>:last-child { margin-left:auto }
+  .card-bottom .card-age { margin-left:auto }
   .reason { color:var(--blue);font-weight:600 }
   .needs .reason { color:var(--accent) }
   .review .reason { color:var(--gold) }
@@ -98,7 +98,7 @@
   aside .repo-filters,aside .usage { display:none }
   main { padding:20px 16px }
   .mobile-filters { display:flex;flex-wrap:wrap;gap:8px;margin-top:16px }
-  .mobile-filters button { flex:none }
+  .mobile-filters button { flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis }
   .lanes { display:flex;flex-direction:column }
   .needs { order:-1 }
   .lower { grid-template-columns:repeat(2,minmax(0,1fr)) }
@@ -298,7 +298,10 @@ function usage(target,limits) {
         }
       };
       row.onmouseleave=()=>div.classList.remove('dismissed');
-      row.onblur=()=>div.classList.remove('dismissed')
+      row.onblur=()=> {
+        div.classList.remove('open','dismissed');
+        row.setAttribute('aria-expanded','false')
+      }
     }
     div.append(row);
     if(Number.isFinite(r.used)) {
@@ -320,7 +323,7 @@ function usage(target,limits) {
     }
     return div
   }));
-  if(focused!==-1&&target.children[focused])target.children[focused].children[0].focus()
+  if(focused!==-1&&target.children[focused])target.children[focused].children[0].focus({ preventScroll:true })
 }
 document.onkeydown=e=> {
   if(e.key!=='Escape')return;
@@ -348,7 +351,7 @@ function card(i) {
   bottom.className='card-bottom meta';
   const pr=i.pr?link(i.pr.url,'PR #'+i.pr.number):el('span','');
   if(i.pr)bottom.append(pr);
-  if(age(i.since))bottom.append(el('span',age(i.since)));
+  if(age(i.since))bottom.append(Object.assign(el('span',age(i.since)),{ className:'card-age' }));
   c.append(top,title,why);
   if(bottom.children.length)c.append(bottom);
   if(i.action==='start') {
@@ -412,7 +415,7 @@ function render(s) {
     head.className='lane-head';
     head.append(el('h2',label),el('span',s.board?String(list.length):'…'));
     section.append(head,...list.map(card));
-    if(!s.board||(!list.length&&!repos.some(r=>r.error)))section.append(Object.assign(el('p',s.board?'Nothing here':'Reading…'),{ className:'lane-empty' }));
+    if(!s.board||(!all.length&&!repos.some(r=>r.error)))section.append(Object.assign(el('p',s.board?'Nothing here':'Reading…'),{ className:'lane-empty' }));
     if(key==='waiting on the owner') {
       const pending=all.filter(i=>i.notStarted);
       if(pending.length) {

@@ -78,6 +78,16 @@ test('board rendering shows unreadable repos and blocked worker actions safely',
   const needs = element('board').children[1];
   assert.equal(needs.children[1].children[1].textContent, '<script>unsafe</script>');
   assert.equal(needs.children[1].children.at(-1).textContent, 'Start again');
+  context.render({ on: true, paused: false, repos: ['good'], workers: [], settings: {}, status: { text: '' }, limits: [],
+    board: [{ name: 'good', items: [{ key: 'good#2', title: 'Pending', column: 'waiting on the owner', notStarted: true, pr: { url: 'https://github.com/a/b/pull/1', number: 1 } }] }] });
+  const pendingLane = element('board').children[1];
+  assert.equal(pendingLane.children.some(child => child.textContent === 'Nothing here'), false);
+  const pendingCard = pendingLane.children[1].children[2];
+  assert.equal(pendingCard.children.at(-1).children[0].textContent, 'PR #1');
+  const agedCard = context.card({ key: 'good#3', title: 'Aged', column: 'working', since: Date.now() - 3600000 });
+  assert.equal(agedCard.children.at(-1).children[0].className, 'card-age');
+  assert.match(html, /\.card-bottom\s+\.card-age\s*\{\s*margin-left:auto/);
+  assert.match(html, /\.mobile-filters button\s*\{[^}]*max-width:100%[^}]*overflow:hidden[^}]*text-overflow:ellipsis/);
   assert.doesNotMatch(html, /\binnerHTML\b|\sstyle=/);
 });
 
@@ -116,14 +126,14 @@ test('usage reset controls survive refresh and support click and Escape', () => 
   class Element {
     constructor(tag = 'div') { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attributes = {}; this.options = []; }
     append(...children) { this.children.push(...children); }
-    replaceChildren(...children) { this.children = children; }
+    replaceChildren(...children) { if (this.children.some(row => row.children[0] === document.activeElement)) { const active = document.activeElement; document.activeElement = null; active.onblur?.(); } this.children = children; }
     setAttribute(name, value) { this.attributes[name] = value; }
-    focus() { document.activeElement = this; }
+    focus(options) { this.focusOptions = options; document.activeElement = this; }
     get classList() {
       const classes = () => new Set((this.className || '').split(' ').filter(Boolean));
       return {
         add: name => { const c = classes(); c.add(name); this.className = [...c].join(' '); },
-        remove: name => { const c = classes(); c.delete(name); this.className = [...c].join(' '); },
+        remove: (...names) => { const c = classes(); names.forEach(name => c.delete(name)); this.className = [...c].join(' '); },
         toggle: (name, force) => { const c = classes(), on = force === undefined ? !c.has(name) : force; on ? c.add(name) : c.delete(name); this.className = [...c].join(' '); return on; }
       };
     }
@@ -150,10 +160,18 @@ test('usage reset controls survive refresh and support click and Escape', () => 
   context.usage(target, [{ ...limits[0], used: 6 }]);
   row = target.children[0]; button = row.children[0];
   assert.equal(document.activeElement, button);
+  assert.equal(button.focusOptions.preventScroll, true);
   assert.equal(button.attributes['aria-expanded'], 'true');
+  assert.match(row.className, /\bopen\b/);
+  button.onblur();
+  assert.doesNotMatch(row.className, /\b(?:open|dismissed)\b/);
+  assert.equal(button.attributes['aria-expanded'], 'false');
+  button.onclick();
   button.onkeydown({ key: 'Escape' });
   assert.equal(button.attributes['aria-expanded'], 'false');
   assert.match(row.className, /dismissed/);
+  button.onblur();
+  assert.doesNotMatch(row.className, /\b(?:open|dismissed)\b/);
   button.onclick();
   assert.equal(button.attributes['aria-expanded'], 'true');
   context.usage(target, [{ name: 'Codex', error: 'no reading since the last reset' }, { name: 'Gemini' }]);
