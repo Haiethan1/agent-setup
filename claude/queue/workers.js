@@ -72,11 +72,18 @@ const botLogin = folder => env => ({ ...q.ghEnv(env, folder), QUEUE_BOT: '1',
 const mintLogin = (repo, folder) => out(process.execPath, [appToken, 'once', repo, folder]);
 
 // Outside the sandbox, like the Codex helper: renews the login until this process closes its input or ends.
-function startRenewer(repo, folder) {
-  const child = spawn(process.execPath, [appToken, 'renew', repo, folder], { stdio: ['pipe', 'ignore', 'ignore'], detached: true });
+// Waits for the renewer to say it runs: this process blocks while claude does, so it would not see it die.
+function startRenewer(repo, folder, { script = appToken, wait = 10000 } = {}) {
+  const child = spawn(process.execPath, [script, 'renew', repo, folder], { stdio: ['pipe', 'ignore', 'ignore'], detached: true });
   child.on('error', err => console.error(`login renewal: ${err.message}`));
   child.stdin.on('error', () => {});
-  return { close: () => child.stdin.end() };
+  const close = () => child.stdin.end(), nap = new Int32Array(new SharedArrayBuffer(4));
+  for (const end = Date.now() + wait; !fs.existsSync(path.join(folder, 'ready')); Atomics.wait(nap, 0, 0, 20)) {
+    if (Date.now() < end) continue;
+    close();
+    throw new q.Refused('the login renewer did not start');
+  }
+  return { close };
 }
 
 // Programs that would leave the sandbox or hand out the owner's login.
@@ -1530,4 +1537,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')}${b === 'automerge' ? '' : ' (for new workers)'}`];
 });
 
-module.exports = { reposDir, raise, leftoversPath, readLeftovers, parseFindings, ingestLeftovers, MAX_FINDINGS, file, recordPrompt, fixRound, findingsPath, CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree, UNKNOWN_USAGE, weekGate, weekStop, weekPriorityGate, fiveGate, slotNames };
+module.exports = { startRenewer, reposDir, raise, leftoversPath, readLeftovers, parseFindings, ingestLeftovers, MAX_FINDINGS, file, recordPrompt, fixRound, findingsPath, CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree, UNKNOWN_USAGE, weekGate, weekStop, weekPriorityGate, fiveGate, slotNames };

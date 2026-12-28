@@ -87,6 +87,9 @@ async function main([mode, repo, dir]) {
   // The login goes with its worker, also one that was killed. Removed here, so no renewal can put it back.
   const done = () => { fs.rmSync(dir, { recursive: true, force: true }); process.exit(); };
   process.stdin.on('end', done).on('error', done).resume();
+  // The worker starts nothing until this file says that renewal is running.
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'ready'), '');
   for (;;) {
     await renewIfDue(repo, dir, { log: writeLog });
     await new Promise(r => setTimeout(r, EVERY));

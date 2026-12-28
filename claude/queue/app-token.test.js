@@ -90,6 +90,7 @@ async function main() {
   for (let i = 0; i < 100 && !fs.existsSync(path.join(childDir, 'hosts.yml')); i++) await new Promise(r => setTimeout(r, 20));
   assert.ok(fs.existsSync(path.join(childDir, 'hosts.yml')), stderr);
   checkGh(childDir, token(4));
+  assert.ok(fs.existsSync(path.join(childDir, 'ready')));
   child.stdin.end();
   const result = await Promise.race([exited, new Promise(resolve => setTimeout(() => resolve(null), 3000))]);
   if (!result) child.kill();
@@ -160,6 +161,13 @@ async function main() {
   events.length = 0;
   assert.throws(() => w.worker('party-games#11', { ...deps, mint: () => { events.push('mint'); throw Error('mint failed'); } }), /mint failed/);
   assert.deepStrictEqual(events, ['mint']);
+  // The worker goes on only once the renewer runs.
+  const script = (name, text) => { const file = path.join(home, name); fs.writeFileSync(file, text); return file; };
+  const started = path.join(state, 'logins', 'started');
+  fs.mkdirSync(started, { recursive: true });
+  w.startRenewer(repo, started, { script: script('slow.js', "setTimeout(() => require('fs').writeFileSync(require('path').join(process.argv[4], 'ready'), ''), 200);") }).close();
+  assert.ok(fs.existsSync(path.join(started, 'ready')), 'waited for it');
+  assert.throws(() => w.startRenewer(repo, path.join(state, 'logins', 'dead'), { script: script('dies.js', 'process.exit(1);'), wait: 500 }), /did not start/);
   // A killed worker only closes the renewer's input.
   const left = path.join(state, 'logins', 'killed');
   app.save(left, { token: token(8), expires: Date.now() + 3600000 });

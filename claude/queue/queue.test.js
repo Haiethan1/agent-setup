@@ -700,7 +700,8 @@ async function main() {
       return merge('ValorantApp#12', depsFor(state, { login, quotas })).then(r => [label, r]);
     };
     const [, merged] = await alone('normal', () => {});
-    assert.strictEqual(merged.result, 'merged', merged.reason);    for (const run of [
+    assert.strictEqual(merged.result, 'merged', merged.reason);
+    for (const run of [
       () => alone('gemini available', () => {}, { out: false }),
       () => alone('issue labelled', () => {}, { tagged: true }),
       () => alone('PR labelled', s => { s.pr.labels = [{ name: 'high-impact' }]; }),

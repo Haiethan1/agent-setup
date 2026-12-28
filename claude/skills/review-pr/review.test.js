@@ -121,6 +121,9 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
     process.env.QUEUE_BOT = '0';
     assert.throws(() => classify(run(own, noUser), own, 7), /Resource not accessible/);
     delete process.env.QUEUE_BOT;
+    // Someone else reviewing in the owner's repo: the bot's PR is not theirs.
+    assert.throws(() => classify(run(own, { login: ME }), own, 7), /refused/);
+    assert.strictEqual(classify(run(own, { login: 'Haiethan1' }), own, 7).mine, true);
     // Another owner's repo: the bot is nobody there, neither as author nor as pusher.
     assert.throws(() => classify(run(REPO, { login: ME }), REPO, 7), /refused/);
     assert.strictEqual(classify(run(REPO, { login: ME }, { assignees: [{ login: ME }] }), REPO, 7).mine, false);

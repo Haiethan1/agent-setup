@@ -60,7 +60,8 @@ function classify(run, repo, number, wanted) {
   const pr = api(run, `repos/${repo}/pulls/${number}`);
   const head = wanted ?? pr.head.sha;
   if (!/^[0-9a-f]{40}$/.test(head)) throw new Error('--head needs the full 40-character commit sha');
-  const is = u => u?.login === me || (ownersRepo(repo) && isBot(u));
+  // The bot's PRs are the owner's: to anyone else they count for nothing.
+  const is = u => u?.login === me || (me === OWNER && ownersRepo(repo) && isBot(u));
   const opened = is(pr.user);
   const involved = opened || pr.assignees.some(is) || pr.requested_reviewers.some(is)
     // GitHub drops you from requested_reviewers once you review; the timeline keeps the request.
