@@ -24,7 +24,7 @@ const TRIES = 2, FAILS_TO_PAUSE = 3; // one more try per issue; this many failed
 const MORNING = 7; // the morning summary goes with the first tick from this hour
 const TICK = 5 * 60e3, LIMIT = 2 * HOUR; // how often the timer runs (install.sh says the same), and one issue's working time
 const NUDGE = 'Queue check: you have been idle for a while, and the network may have dropped. Check what already finished (git, GitHub) before repeating a push, PR or merge, then carry on. If you are waiting on a background job, a review or CI, keep waiting.';
-const OVERTIME = 'Queue check: this issue has had 2 hours. Hand off now: follow "Handoff" in the ship-issue skill.';
+const OVERTIME = 'Queue check: this issue has had 2 hours. Hand off now: follow "Queue checkpoint (handoff)" in the ship-issue skill.';
 
 const workerName = key => `q-${key.replace('#', '-').toLowerCase()}`;
 const ofRepo = repo => new RegExp(`^q-${repo.toLowerCase().replace(/\./g, '\\.')}-\\d+$`);

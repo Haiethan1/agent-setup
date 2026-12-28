@@ -2,41 +2,26 @@
 
 ## Delegating to Google Antigravity (Gemini)
 
-- The user has a Google AI Pro subscription (Verizon trial, Gemini Helium only, ends
-  2027-05-22) with quota separate from Claude. Make real use of it.
-- **Delegate by default, not only when you'd spawn a subagent.** Claude plans, writes the
-  spec, and reviews; Gemini (via the `antigravity` skill) does the legwork. Default to agy for:
-  - read-only exploration spanning more than ~3 files, or any "where/how is X done" sweep
-  - summarizing logs, docs, large files, or diffs
-  - research questions
-  - boilerplate, test scaffolding, and first drafts of well-specified pieces
-  - independent per-file/per-topic jobs (fan out several agy agents in parallel, after a quota check)
-    Also use agy instead of a Sonnet/Haiku subagent. Exploration, logs, tests and first drafts may
-    go to Codex instead: whichever has more quota left (see "Roles"). Keep on Claude: subtle debugging,
-    security-sensitive changes, tightly coupled multi-file edits, tiny tasks cheaper to do
-    inline than to brief, and anything the user asked Claude to do personally. When you skip
-    delegation for a task in the list above, have a concrete reason.
-- **Make agy the first thing you consider, every time.** The user should never have to remind
-  you it exists. At the start of any non-trivial task (and when planning next steps), ask "which
-  parts can agy or Codex do?" and delegate those in the same breath as starting the rest. Don't do
-  exploration, coverage/log sweeps, or boilerplate yourself and mention agy afterwards. Every
-  plan or list of next steps, even a two-line one, includes a line
-  `workers: agy <what>; codex <what>` or `workers: none, <reason>`.
-- Invoke the `antigravity` skill before the first delegation in a session and follow its
-  mechanics (background tracking, worktrees, quota, model table). Details live there, not here.
-- Don't force usage balance for its own sake: skip delegation when the brief would cost more
-  than the work or when Flash would likely produce something needing a full redo.
-- When spawning a Claude subagent for debugging, security or review work, pass `model: sonnet`
-  or higher (the default subagent model is Haiku, set in settings.json).
+- Google AI Pro (Verizon trial, Gemini Helium only, ends 2027-05-22) has quota separate from Claude. Make real use of it.
+- **Delegate by default, not only when you'd spawn a subagent.** Claude plans, writes the spec and reviews; Gemini does the
+  legwork: exploration over ~3 files or any "where/how is X done" sweep, summarizing logs/docs/large files/diffs,
+  research, boilerplate, test scaffolding, first drafts of well-specified pieces, and independent per-file/per-topic jobs
+  (fan out in parallel, after a quota check). Use agy instead of a Sonnet/Haiku subagent. Exploration, logs, tests and
+  first drafts may go to Codex instead: whichever has more quota left (see "Roles").
+- Keep on Claude: subtle debugging, security-sensitive changes, tightly coupled multi-file edits, tiny tasks cheaper to do
+  inline than to brief, and anything the user asked Claude to do personally. Skipping delegation needs a concrete reason.
+- Don't force usage balance: skip delegation when the brief would cost more than the work, or the result would likely need a full redo.
+- **Consider agy first, every time**, at the start of any non-trivial task and when planning next steps: ask which parts agy or Codex can do and
+  delegate them in the same breath as starting the rest. Don't do exploration, coverage/log sweeps or boilerplate yourself and mention agy afterwards. Every plan or list of next steps, even
+  a two-line one, includes a line `workers: agy <what>; codex <what>` or `workers: none, <reason>`.
+- Invoke the `antigravity` skill before the first delegation in a session and follow its mechanics.
 - **Gemini models only** through agy. Never use the Claude/GPT models agy also serves.
-- Ask the user before shifting work to Claude when both Gemini and Codex are out of quota. Queue workers
-  don't ask: the `antigravity` skill says what they do.
+- When spawning a Claude subagent for debugging, security or review work, pass `model: sonnet` or higher (the default is Haiku).
+- Ask the user before shifting work to Claude when both Gemini and Codex are out of quota. Queue workers don't ask: the
+  `antigravity` skill says what they do.
 - Claude stays responsible for planning, reviewing delegated output, and final answers.
-- **herdr (`hc`) is the transport, agy is the worker.** The herdr-core skill says to prefer hc over
-  your own sub-agent tool. Read that as: run Gemini workers in hc terminals with `agy-tab.sh`
-  when they should be visible or interactive (see the antigravity skill). It does not
-  mean spawning Claude subagents in hc in place of agy delegation. Also use hc for slow
-  builds/tests so the session stays reachable.
+- `hc` is the transport, agy is the worker: use `agy-tab.sh` for visible or interactive Gemini workers, not Claude subagents
+  in hc. Also use hc for slow builds/tests.
 
 ## Roles
 

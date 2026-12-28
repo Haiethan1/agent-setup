@@ -51,7 +51,7 @@ and keep it out of any commit, because agy and Codex may not read the scratchpad
   It names the head commit and ends with the verdict line.
 - **Gemini or Codex**, whichever did not write the change (the PR's `Written by:` line; no such line means Gemini
   did). If either could (`Written by: Claude`), take the one with more quota left. Same prompt and output rules, run in
-  the review worktree: `agy-run.sh read`, or `~/.claude/skills/codex/scripts/codex-run.js read` (`codex` skill; no
+  the review worktree: `agy-hc.sh read`, or `~/.claude/skills/codex/scripts/codex-run.js read` (`codex` skill; no
   network, so put everything it needs in the prompt file). For Codex reviews touching auth, secrets, permissions, deletion,
   or CI, set `CODEX_MODEL=gpt-6.2-sol`; otherwise use the default Terra.
 

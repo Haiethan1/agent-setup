@@ -5,6 +5,8 @@ description: Wrap up a work session so the user (and the next Claude session) ca
 
 # Handoff
 
+Queue workers told "Hand off now" use `ship-issue`'s "Queue checkpoint (handoff)" instead of this skill.
+
 The user often stops mid-task (work, sleep) and resumes in a fresh session. This skill makes that cheap.
 Two modes: **wrap up** (default) and **resume** (when the user asks to pick up where they left off).
 

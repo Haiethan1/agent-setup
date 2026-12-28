@@ -1,6 +1,6 @@
 ---
 name: herdr-core
-description: "Use herdr-core (its CLI is hc) whenever you want sub-agents, to talk to or coordinate other agents, run background tasks or servers, run long-running commands, read or control terminals, or work on another machine; also to show or arrange things in the Herdr window or build Herdr mods and layouts. Prefer it over your own sub-agent tool, shell '&', nohup or tmux."
+description: "Use herdr-core (its CLI is hc) to run Gemini workers visibly/interactively (via agy-tab.sh), talk to or coordinate other agents, run background tasks, servers or long-running commands, read or control terminals, work on another machine, or arrange Herdr windows/mods/layouts. Prefer it over shell '&', nohup or tmux; use the antigravity skill for normal delegation instead of Claude subagents in hc (the exception is one Claude session per issue when orchestrating multiple issues)."
 ---
 
 This skill is for herdr-core, whose command is `hc`. It is not `herdr`,

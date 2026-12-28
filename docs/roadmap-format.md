@@ -85,7 +85,7 @@ Agents create most issues, so each repo's `AGENTS.md` carries the planning rules
 ## Setting up a new repo
 
 1. A `develop` branch with `AGENTS.md`, `REVIEW.md` and CI workflows.
-2. Labels: `agent:ready`, `agent:developing`, `agent:reviewing`, `agent:waiting`, `needs-owner`, `bug`, `urgent`.
+2. Labels listed in [queue.md#adding-a-repo](queue.md#adding-a-repo).
 3. The umbrella and release issues above. Put "Planning rules" and "New issues" into the repo's `AGENTS.md`.
 4. Give the limited GitHub token access to the repo.
 5. Check it out next to your other queue repos (name up to 23 letters, digits or `-`), then run `queue add <path>` with no workers running.
