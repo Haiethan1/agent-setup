@@ -1,6 +1,6 @@
 // Classification uses queue.plan's status and reasons; completed issues take precedence.
 function column(issue, facts) {
-  if (facts.released) return 'released';
+  if (facts.inMain) return 'included in main';
   if (facts.merged) return 'merged';
   if (facts.waiting) return 'waiting on the owner';
   if (facts.ready) return 'ready to merge';
@@ -42,8 +42,8 @@ function presentation(issue, worker, live, readiness, queue = {}) {
 function releaseState(prs, compare) {
   const merged = prs.filter(pr => pr.state === 'MERGED');
   if (!merged.length) return { merged: true, reason: 'closed without a PR' };
-  if (!compare || merged.some(pr => !pr.mergeCommit?.oid || pr.baseRefName !== 'develop')) return { merged: true, reason: 'release state unknown' };
-  return merged.some(pr => compare.has(pr.mergeCommit.oid)) ? { merged: true } : { released: true };
+  if (!compare || merged.some(pr => !pr.mergeCommit?.oid || pr.baseRefName !== 'develop')) return { merged: true, reason: 'could not tell whether it is in main' };
+  return merged.some(pr => compare.has(pr.mergeCommit.oid)) ? { merged: true } : { inMain: true };
 }
 
 // The timer never starts these again by itself.
@@ -90,7 +90,7 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
           repo.issues.push(issue);
         }
       }
-      // An umbrella's sub-issues are the work, and a cancelled issue is not going to be released.
+      // An umbrella's sub-issues are the work, and a cancelled issue is not going to be included in main.
       const judged = q.plan([repo], state).judged.filter(i => (i.listed || (repo.issues.find(source => source.number === i.number)?.state === 'OPEN' && (state.workers?.[i.key] || Object.hasOwn(state.held || {}, i.key)))) && !['Umbrella', 'Cancelled'].includes(i.status));
       const shown = new Set(judged.map(i => i.number));
       const closed = repo.issues.filter(i => shown.has(i.number) && i.state !== 'OPEN');
@@ -121,7 +121,7 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
         const pr = prs[0];
         let facts = {}, reason = issue.why || '', unknown = [];
         if (source.state !== 'OPEN') {
-          // Another repo's commits are not in this comparison, so its PRs prove nothing about this release.
+          // Another repo's commits are not in this comparison, so its PRs prove nothing about inclusion in main.
           facts = releaseState(closing[`i${issue.number}`].closedByPullRequestsReferences.nodes
             .map(p => p.repository?.nameWithOwner === `${q.OWNER}/${name}` ? p : { ...p, baseRefName: null }), commits);
           reason = facts.reason || '';
@@ -175,9 +175,9 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
         const extra = presentation({ key: issue.key, status: issue.status, why: issue.why, gemini: labels.some(l => l.name === 'gemini-best'), held: Object.hasOwn(state.held || {}, issue.key) ? state.held[issue.key] || 'awaiting your action' : null, since: pr?.created_at || approved }, worker, null, readiness, { on: state.on, paused: state.paused, merge: config.merge, automerge: settings.automerge?.[name], scheduled });
         if (gate && source.state === 'OPEN') { extra.column = 'waiting on the owner'; extra.reason = gate.reason; extra.action = gate.action; }
         if (facts.waiting && (prs.length > 1 || lastBlocks)) { extra.column = null; extra.action = 'pr'; }
-        if (!['merged', 'released'].includes(column(issue, facts)) && extra.column) { if (extra.reason && (extra.reason.startsWith('Held:') || !reason.includes('queue start'))) reason = extra.reason; facts = {}; }
-        const col = extra.column && !['merged', 'released'].includes(column(issue, facts)) ? extra.column : column(issue, facts);
-        return { key: issue.key, title: issue.title, column: col, reapproved: issue.status === 'Ready' && !issue.why, reason, agent: extra.agent, since: extra.since, action: ['merged', 'released'].includes(col) ? null : extra.action || (Object.hasOwn(state.held || {}, issue.key) ? (pr ? 'pr' : 'issue') : halted(worker, issue.status) ? 'start' : col === 'waiting on the owner' ? (pr ? 'pr' : 'issue') : null), pr: pr && { number: pr.number, url: pr.html_url }, issueUrl: `https://github.com/${q.OWNER}/${name}/issues/${issue.number}`, notStarted: labels.some(l => l.name === 'needs-owner') && !worker && !pr };
+        if (!['merged', 'included in main'].includes(column(issue, facts)) && extra.column) { if (extra.reason && (extra.reason.startsWith('Held:') || !reason.includes('queue start'))) reason = extra.reason; facts = {}; }
+        const col = extra.column && !['merged', 'included in main'].includes(column(issue, facts)) ? extra.column : column(issue, facts);
+        return { key: issue.key, title: issue.title, column: col, reapproved: issue.status === 'Ready' && !issue.why, reason, agent: extra.agent, since: extra.since, action: ['merged', 'included in main'].includes(col) ? null : extra.action || (Object.hasOwn(state.held || {}, issue.key) ? (pr ? 'pr' : 'issue') : halted(worker, issue.status) ? 'start' : col === 'waiting on the owner' ? (pr ? 'pr' : 'issue') : null), pr: pr && { number: pr.number, url: pr.html_url }, issueUrl: `https://github.com/${q.OWNER}/${name}/issues/${issue.number}`, notStarted: labels.some(l => l.name === 'needs-owner') && !worker && !pr };
       });
       return { name, partial: !commits, release: repo.release, ahead, lastRelease, items };
     } catch (e) { return { name, error: q.firstLine(e) || 'reading failed' }; }
@@ -192,7 +192,7 @@ function mergeWorkers(board, rows, state) {
     if (!repo || repo.error) continue;
     const worker = state.workers?.[row.key];
     const item = repo.items?.find(i => i.key === row.key);
-    if (!item || ['merged', 'released'].includes(item.column)) continue;
+    if (!item || ['merged', 'included in main'].includes(item.column)) continue;
     if (!item.pr && row.pr) item.pr = row.pr;
     const gate = fixGate(row.key, worker, state);
     if (gate) { item.column = 'waiting on the owner'; item.reason = gate.reason; item.action = gate.action; continue; }
