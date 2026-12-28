@@ -1,7 +1,7 @@
 // Exercise a tracked copy away from both git and the configured repositories.
 require('./test-home');
 const assert = require('assert'), fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-relocated-'));
 const copy = path.join(temp, 'copy'), repos = path.join(temp, 'repos'), home = path.join(temp, 'home');
 process.env.HOME = home;
@@ -37,6 +37,19 @@ fs.writeFileSync(path.join(tree, 'record/HEAD'), 'ref: refs/heads/PG-18\n');
 assert.strictEqual(ui.branchOf('party-games#18'), 'PG-18');
 
 async function main() {
+  fs.mkdirSync(path.join(state, 'workers'), { recursive: true });
+  fs.writeFileSync(w.handoffFlag(state, w.workerName('party-games#17')), '');
+  fs.unlinkSync(settings);
+  const hook = () => spawnSync(process.execPath, [path.join(copy, 'claude/queue/worker-usage.js')], {
+    input: JSON.stringify({ session_id: 'retry' }), encoding: 'utf8',
+    env: { ...process.env, TMPDIR: temp, QUEUE_WORKER: 'party-games#17' },
+  });
+  assert.notStrictEqual(hook().status, 0);
+  assert.strictEqual(fs.existsSync(path.join(temp, 'queue-handoff-retry')), false);
+  fs.writeFileSync(settings, JSON.stringify({ repos_dir: repos }));
+  const retry = hook();
+  assert.strictEqual(retry.status, 0, retry.stderr);
+  assert.match(JSON.parse(retry.stdout).hookSpecificOutput.additionalContext, /queue-17\.handoff\.md/);
   fs.unlinkSync(settings);
   assert.throws(() => q.quickCheck({ env: {} }), e => e instanceof q.Refused && e.message.includes('repos_dir unset'));
   assert.throws(() => require(path.join(copy, 'claude/queue/reviews')).agySync('unused', [], {}, { home, base: path.join(state, 'reviews') }),
@@ -53,7 +66,10 @@ async function main() {
   assert.match(notices[0], /repos_dir unset/);
   assert.strictEqual((await w.stop(undefined, deps)).ok, true);
   assert.strictEqual(ui.branchOf('party-games#17'), null);
-  const server = ui.server({ secret: 'test', dir: state });
+  fs.writeFileSync(path.join(state, 'state.json'), JSON.stringify({ on: true, paused: true }));
+  fs.writeFileSync(settings, JSON.stringify({ repos_dir: repos, max_workers: 3 }));
+  const server = ui.server({ secret: 'test', dir: state, run: async () => ({ ok: true, text: '' }),
+    limits: async () => [], board: async () => [], liveCount: async () => 0 });
   try {
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
     const body = await new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port: server.address().port, path: '/' }, res => {
@@ -61,6 +77,16 @@ async function main() {
     }).on('error', reject));
     assert.strictEqual(body.status, 200);
     assert.match(body.text, /<html/i);
+    const data = await new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port: server.address().port,
+      path: '/api/state', headers: { Authorization: 'Bearer test' } }, res => {
+      let text = ''; res.on('data', chunk => { text += chunk; }); res.on('end', () => resolve({ status: res.statusCode, text }));
+    }).on('error', reject));
+    assert.strictEqual(data.status, 200);
+    const snapshot = JSON.parse(data.text);
+    assert.strictEqual(snapshot.on, true);
+    assert.strictEqual(snapshot.paused, true);
+    assert.strictEqual(snapshot.settings.repos_dir, repos);
+    assert.strictEqual(snapshot.settings.max_workers, 3);
   } finally { server.close(); }
   console.log('relocated copy: ok');
 }

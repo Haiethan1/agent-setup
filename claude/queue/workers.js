@@ -272,8 +272,7 @@ const recordPrompt = (key, record, dir, more) => prompt(key, { ...more, solo: re
 // Written by "queue handoff"; the worker's hook reads it.
 const handoffFlag = (dir, name) => path.join(dir, 'workers', `${name}.handoff`);
 
-function startCodexHelper({ repo, number, key, dir, name, paths, socket }) {
-  const repos = reposDir();
+function startCodexHelper({ repo, number, key, dir, name, paths, socket, repos }) {
   const checkout = path.join(repos, repo);
   const folder = path.join(fs.realpathSync(`${checkout}-wt`), `queue-${number}`);
   const original = identity(folder);
@@ -313,14 +312,14 @@ function worker(spec, deps = {}) {
     const paths = guarded({ repos });
     fs.writeFileSync(settings, JSON.stringify(workerSettings(paths, repos)));
     const socket = CODEX.repos.includes(repo) ? socketPath(dir, record.name) : undefined;
-    fs.writeFileSync(sb, sandbox({ stateDir: dir, codexSocket: socket }));
+    fs.writeFileSync(sb, sandbox({ stateDir: dir, codexSocket: socket, repos }));
     // The script's own run, since a model can skip or misread the one in its prompt.
     const check = spawn(path.join(__dirname, 'worker-shell'), [`bash ${JSON.stringify(path.join(__dirname, 'preflight.sh'))}`], { env: childEnv, encoding: 'utf8', timeout: 60000 });
     const said = `${check.stdout || ''}${check.stderr || ''}`.trim();
     if (check.status !== 0 || !said.split('\n').includes('PREFLIGHT OK')) q.refuse(said || check.error?.message || 'preflight printed nothing');
     fs.writeFileSync(brief, briefText(key, q.approvedIssue(login(), repo, number, record.approved, record.runs)), { mode: 0o600 });
     if (socket) {
-      helper = startHelper({ repo, number, key, dir, name: record.name, paths, socket });
+      helper = startHelper({ repo, number, key, dir, name: record.name, paths, socket, repos });
       childEnv.QUEUE_CODEX = helper.socket;
     }
   } catch (e) {

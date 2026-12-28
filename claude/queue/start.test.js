@@ -1282,8 +1282,9 @@ async function main() {
     const login = () => fakeGh(issueWorld);
     const log = () => {};
     const helperCalls = [];
-    const startHelper = ({ name, paths, socket }) => {
+    const startHelper = ({ name, paths, socket, repos }) => {
       assert.ok(paths.secretFiles.some(f => f.endsWith('/.codex/auth.json')));
+      assert.strictEqual(repos, w.reposDir(dir));
       helperCalls.push(name);
       assert.strictEqual(socket, path.join(dir, 'workers', `${name}.codex.sock`));
       return { socket, close: () => helperCalls.push('closed') };
@@ -1306,7 +1307,7 @@ async function main() {
     assert.strictEqual(calls[1].argv[0], '--dangerously-skip-permissions');
     assert.ok(!calls[1].argv.includes('--permission-mode'));
     assert.strictEqual(calls[1].opts.env.QUEUE_WORKER, 'party-games#11');
-    assert.deepStrictEqual(profiles, calls.map(call => ({ stateDir: dir, codexSocket: call.opts.env.QUEUE_CODEX })));
+    assert.deepStrictEqual(profiles, calls.map(call => ({ stateDir: dir, codexSocket: call.opts.env.QUEUE_CODEX, repos: w.reposDir(dir) })));
 
     for (const c of calls) {
       assert.ok(!c.argv.join(' ').includes(token), 'token leaked into argv');
