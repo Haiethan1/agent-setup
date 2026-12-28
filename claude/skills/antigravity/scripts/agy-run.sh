@@ -82,8 +82,10 @@ call_ok=false
 agy_stderr=""
 log_call() {
   local status=$?
+  local log_status="$status"
+  [[ "$status" != 0 || "$call_ok" != false ]] || log_status=""
   [[ -z "$agy_stderr" ]] || rm -f -- "$agy_stderr"
-  node "$(dirname "$0")/../../codex/scripts/call-log.js" "$call_time" gemini "$effective_model" "$mode" "$status" "$call_ok" || :
+  node "$(dirname "$0")/../../codex/scripts/call-log.js" "$call_time" gemini "$effective_model" "$mode" "$log_status" "$call_ok" || :
   return "$status"
 }
 trap log_call EXIT

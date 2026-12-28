@@ -4,14 +4,15 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-test-'));
 const bin = path.join(tmp, 'bin'), home = path.join(tmp, 'home'), bare = path.join(tmp, 'bare');
 for (const d of [bin, path.join(home, '.config', 'gh-worker'), bare]) fs.mkdirSync(d, { recursive: true });
 const seen = path.join(tmp, 'seen'), tabJson = path.join(tmp, 'tab.json');
 const stub = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-stub('agy', `[[ "$1" == usage ]] && exit 0\n/usr/bin/env > "${seen}"; if [[ \${STUB_OUTPUT+x} ]]; then printf %s "$STUB_OUTPUT"; else printf '%s' '{"response":"ran"}'; fi; printf %s "\${STUB_STDERR:-}" >&2; exit "\${STUB_STATUS:-0}"`);
+const normalAgy = `[[ "$1" == usage ]] && exit 0\n/usr/bin/env > "${seen}"; if [[ \${STUB_OUTPUT+x} ]]; then printf %s "$STUB_OUTPUT"; else printf '%s' '{"response":"ran"}'; fi; printf %s "\${STUB_STDERR:-}" >&2; exit "\${STUB_STATUS:-0}"`;
+stub('agy', normalAgy);
 stub('gh', '[[ "$GH_CONFIG_DIR" == "$HOME/.config/gh-worker" && -z "$GH_TOKEN$GITHUB_TOKEN" ]] && echo "$STUB_TOKEN" || echo gho_owner');
 stub('herdr-app', `printf %s "$3" > "${tabJson}"`);
 stub('sleep', ':');
@@ -168,5 +169,32 @@ assert.match(r.stdout, /^AGY_ALLOW_OTHER_GEMINI=1$/m);
 assert.match(r.stdout, /^AGY_FORMAT=text$/m);
 assert.match(r.stdout, /^CLAUDE_CODE_SESSION_ID=session-1$/m);
 
-fs.rmSync(tmp, { recursive: true, force: true });
-console.log('ok');
+// A signal while agy is running leaves no known exit status to record.
+(async () => {
+  const pidFile = path.join(tmp, 'agy.pid');
+  stub('agy', `[[ "$1" == usage ]] && exit 0\necho $$ > "${pidFile}"\nexec /bin/sleep 30`);
+  const child = spawn('bash', [path.join(__dirname, 'agy-run.sh'), 'read', 'hi'], { env: owner, stdio: 'ignore' });
+  const closed = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code, signal) => resolve({ code, signal }));
+  });
+  let stubPid;
+  try {
+    for (let i = 0; i < 200 && !fs.existsSync(pidFile); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(fs.existsSync(pidFile), 'blocking agy did not start');
+    stubPid = Number(fs.readFileSync(pidFile, 'utf8'));
+    child.kill('SIGTERM');
+    process.kill(stubPid, 'SIGTERM');
+    stubPid = undefined;
+    const result = await closed;
+    assert.strictEqual(result.signal, 'SIGTERM');
+    assert.deepStrictEqual([lines(attendedFile).at(-1).exit, lines(attendedFile).at(-1).ok], [null, false]);
+  } finally {
+    if (stubPid) { try { process.kill(stubPid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; } }
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
+    stub('agy', normalAgy);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log('ok');
+})().catch(err => { console.error(err); process.exitCode = 1; });

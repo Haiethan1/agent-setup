@@ -20,7 +20,7 @@ for a Sonnet-class subagent: capable, fast, but verify its output before relying
   your environment on). Then `hc wait`, `hc read`, `hc rm`:
 
   ```bash
-  hc run --bg --name g-build --cwd <dir> /usr/bin/env AGY_TIMEOUT=1800s bash ~/.claude/skills/antigravity/scripts/agy-run.sh write "<prompt>"
+  hc run --bg --name g-build --cwd <dir> /usr/bin/env AGY_TIMEOUT=1800s CLAUDE_CODE_SESSION_ID="$CLAUDE_CODE_SESSION_ID" bash ~/.claude/skills/antigravity/scripts/agy-run.sh write "<prompt>"
   ```
 
   The example is for macOS; on Windows give Git's bash by full path, as `agy-hc.sh` does.
