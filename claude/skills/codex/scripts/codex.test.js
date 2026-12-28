@@ -217,6 +217,9 @@ for (const args of [['read', 'hello'], ['write', 'hello'], ['quota'], ['quota', 
   assert.match(r.stderr, /Codex is off for this repo/);
 }
 assert.ok(!fs.existsSync(path.join(home, '.stub.log')), 'worker started codex');
+const workerClient = runCli(['read', 'private marker'], mainRepo, makeEnv(home, { QUEUE_WORKER: 'test#1', QUEUE_CODEX: path.join(tmp, 'missing.sock') }));
+assert.strictEqual(workerClient.status, 1);
+assert.ok(!fs.existsSync(path.join(home, '.claude')), 'worker client wrote a call log');
 for (const badArgs of [[], ['read'], ['bad', 'hi'], ['read', 'hi', 'extra'], ['quota', '--bad'], ['quota', 'x', 'y']]) {
   const r = runCli(badArgs, mainRepo, env);
   assert.strictEqual(r.status, 2, `expected exit 2 for ${JSON.stringify(badArgs)}, got ${r.status}`);
@@ -240,6 +243,11 @@ fs.writeFileSync(path.join(mainRepo, 'AGENTS.md'), 'REPO AGENTS RULE\n');
 let r = runCli(['read', 'inspect this'], mainRepo, env);
 assert.strictEqual(r.status, 0, r.stderr);
 assert.strictEqual(r.stdout.trim(), 'hello from stub');
+const callFile = path.join(home, '.claude', 'queue', 'calls', 'attended.jsonl');
+const callRecords = () => fs.readFileSync(callFile, 'utf8').trim().split('\n').map(JSON.parse);
+assert.deepStrictEqual(callRecords().map(x => [x.agent, x.mode, x.exit, x.ok]), [['codex', 'read', 0, true]]);
+assert.ok(!fs.readFileSync(callFile, 'utf8').includes('inspect this'));
+assert.strictEqual(callRecords()[0].worktree, mainRepo);
 assert.ok(r.stderr.includes('tokens: input=12 cached=4 output=7'), r.stderr);
 assert.ok(r.stderr.includes('cmd: ls -la'), r.stderr);
 assert.ok(r.stderr.includes('alpha') && r.stderr.includes('gamma') && !r.stderr.includes('beta'), r.stderr);
@@ -320,6 +328,7 @@ setStubCfg(home, { mcpServers: [{ name: 'sticky1', enabled: true, sticky: true }
 r = runCli(['read', 'hi'], mainRepo, env);
 assert.strictEqual(r.status, 5, r.stderr);
 assert.ok(r.stderr.includes('sticky1'), r.stderr);
+assert.deepStrictEqual([callRecords().at(-1).exit, callRecords().at(-1).ok], [5, false]);
 
 // 4d. MCP list unparseable
 setStubCfg(home, { mcpInvalid: true });
@@ -385,6 +394,16 @@ setStubCfg(home, { noTurnCompleted: true });
 r = runCli(['read', 'hi'], mainRepo, env);
 assert.strictEqual(r.status, 1, r.stderr);
 assert.ok(r.stderr.includes('boom'), r.stderr);
+assert.deepStrictEqual([callRecords().at(-1).exit, callRecords().at(-1).ok], [1, false]);
+
+// Logging failures do not alter the answer or status.
+const blockedHome = makeHome('blocked-home', STUB_CODE);
+fs.writeFileSync(path.join(blockedHome, '.claude'), 'not a directory');
+const blocked = runCli(['read', 'private marker'], mainRepo, makeEnv(blockedHome));
+assert.strictEqual(blocked.status, 0, blocked.stderr);
+assert.strictEqual(blocked.stdout, 'hello from stub\n');
+assert.match(blocked.stderr, /warning: could not record delegate call/);
+assert.ok(!fs.existsSync(path.join(home, '.claude', 'agent-calls', 'worker.jsonl')));
 
 setStubCfg(home, { emptyMessage: true });
 assert.strictEqual(runCli(['read', 'hi'], mainRepo, env).status, 1);
@@ -424,6 +443,7 @@ assert.strictEqual(typeof mod.quota, 'function');
   while (!fs.existsSync(pidFile) || !fs.readFileSync(pidFile, 'utf8')) await new Promise((done) => setTimeout(done, 50));
   job.kill('SIGTERM');
   assert.strictEqual(await code, 143);
+  assert.deepStrictEqual([callRecords().at(-1).exit, callRecords().at(-1).ok], [143, false]);
   assert.throws(() => process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 0), 'command left running');
   console.log('ok');
 })();

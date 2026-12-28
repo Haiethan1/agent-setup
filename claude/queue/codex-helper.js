@@ -1,6 +1,7 @@
 // Trusted queue process. The socket carries a mode and brief only.
 const fs = require('fs'), net = require('net'), path = require('path');
 const { run, quota } = require('../skills/codex/scripts/codex-run');
+const { record } = require('../skills/codex/scripts/call-log');
 
 const CODEX = { repos: ['ValorantApp', 'party-games'], write: true };
 const MAX_REQUEST = 200 * 1024;
@@ -47,15 +48,24 @@ function serve({ socket, folder, original, mainRepo, issue, audit, deny, readOnl
       catch { return { exitCode: 1, error: 'could not read Codex quota' }; }
     }
     if (mode === 'write' && !write) return { exitCode: 6, error: 'Codex writes are off for this repo' };
-    return run(mode, `Read the repo's AGENTS.md in the sandbox if present.\n\n${prompt}`, {
-      repo: { worktree: folder, mainRepo },
-      model: 'gpt-6.1-terra', effort: 'medium', timeout, minQuota: MIN_QUOTA,
-      quotaCwd, deny, readOnly, signal, checkWorktree,
-      beforeExec: mode === 'write' ? () => {
-        fs.mkdirSync(path.dirname(audit), { recursive: true, mode: 0o700 });
-        fs.appendFileSync(audit, JSON.stringify({ time: new Date().toISOString(), issue, mode }) + '\n', { mode: 0o600 });
-      } : undefined,
-    });
+    const time = new Date().toISOString(), model = 'gpt-6.1-terra';
+    let result;
+    try {
+      result = await run(mode, `Read the repo's AGENTS.md in the sandbox if present.\n\n${prompt}`, {
+        repo: { worktree: folder, mainRepo },
+        model, effort: 'medium', timeout, minQuota: MIN_QUOTA,
+        quotaCwd, deny, readOnly, signal, checkWorktree,
+        beforeExec: mode === 'write' ? () => {
+          fs.mkdirSync(path.dirname(audit), { recursive: true, mode: 0o700 });
+          fs.appendFileSync(audit, JSON.stringify({ time: new Date().toISOString(), issue, mode }) + '\n', { mode: 0o600 });
+        } : undefined,
+      });
+      return result;
+    } finally {
+      // Derive the calls path from audit, avoiding a new option in workers.js.
+      const file = path.join(path.dirname(audit), '..', 'calls', path.basename(audit));
+      record({ time, agent: 'codex', model, mode, session: null, worktree: folder, issue, exit: result?.exitCode ?? null, ok: !signal.aborted && result?.exitCode === 0 }, file);
+    }
   }
 
   const server = net.createServer(client => {

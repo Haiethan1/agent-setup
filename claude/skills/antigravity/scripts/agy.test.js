@@ -40,6 +40,9 @@ for (const mode of ['read', 'write']) {
   assert.strictEqual(r.status, 0, r.stderr);
   limited(got());
 }
+const attendedFile = path.join(home, '.claude', 'queue', 'calls', 'attended.jsonl');
+const lines = file => fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
+assert.deepStrictEqual(lines(attendedFile).map(x => [x.agent, x.mode, x.exit, x.ok]), [['gemini', 'read', 0, true], ['gemini', 'write', 0, true]]);
 
 // The tab: the token stays out of what herdr is given, and the tab's own command logs in.
 let r = sh('agy-tab.sh', ['n', tmp, 'hi']);
@@ -64,9 +67,23 @@ for (const extra of [{ STUB_TOKEN: '' }, { STUB_TOKEN: 'gho_other' }, { HOME: ba
 }
 
 // A queue worker keeps the login it was given and does not need the folder.
+const bareAttended = path.join(bare, '.claude', 'queue', 'calls', 'attended.jsonl');
+const bareBefore = fs.readFileSync(bareAttended, 'utf8');
 r = sh('agy-run.sh', ['write', 'hi'], { HOME: bare, QUEUE_WORKER: '1', GH_TOKEN: 'github_pat_worker' });
 assert.strictEqual(r.status, 0, r.stderr);
 assert.strictEqual(got().GH_TOKEN, 'github_pat_worker');
+const workerFile = path.join(bare, '.claude', 'agent-calls', 'worker.jsonl');
+assert.strictEqual(lines(workerFile).at(-1).issue, '1');
+assert.strictEqual(fs.readFileSync(bareAttended, 'utf8'), bareBefore);
+const before = lines(attendedFile).length;
+r = sh('agy-run.sh', ['read', 'private marker', '--model=gemini-helium-low'], { CLAUDE_CODE_SESSION_ID: 'session-1' });
+assert.strictEqual(r.status, 0, r.stderr);
+assert.strictEqual(lines(attendedFile).length, before + 1);
+assert.strictEqual(lines(attendedFile).at(-1).model, 'gemini-helium-low');
+assert.strictEqual(lines(attendedFile).at(-1).session, 'session-1');
+assert.ok(!fs.readFileSync(attendedFile, 'utf8').includes('private marker'));
+r = sh('agy-run.sh', ['read', 'hi'], { STUB_TOKEN: '' });
+assert.deepStrictEqual([r.status, lines(attendedFile).at(-1).exit, lines(attendedFile).at(-1).ok], [6, 6, false]);
 
 // One model check for both.
 for (const model of ['claude-x', 'Sonnet-5', 'OPUS', 'haiku', 'GPT-5', 'oss-120b', 'Llama-4', 'mistral', 'grok', 'deepseek', 'qwen']) {
@@ -123,6 +140,7 @@ assert.match(r.stderr, /warning/);
 r = sh('agy-run.sh', ['read', 'hi'], { STUB_OUTPUT: '', STUB_STDERR: 'quota exhausted\n', STUB_STATUS: '1' });
 assert.strictEqual(r.status, 4);
 assert.match(r.stderr, /quota exhausted/);
+assert.deepStrictEqual([lines(attendedFile).at(-1).exit, lines(attendedFile).at(-1).ok], [4, false]);
 r = sh('agy-run.sh', ['read', 'hi'], { STUB_OUTPUT: '', STUB_STDERR: 'not recognized as a known model\n', STUB_STATUS: '1' });
 assert.strictEqual(r.status, 3);
 assert.match(r.stderr, /not recognized as a known model/);
@@ -144,10 +162,11 @@ assert.ok(!fs.readdirSync(tmp).some(name => name.startsWith('agy-stderr.')));
 
 // hc does not pass the environment on, so agy-hc.sh must name what the wrapper needs.
 stub('hc', 'printf "%s\\n" "$@"');
-r = sh('agy-hc.sh', ['read', 'hi'], { AGY_ALLOW_OTHER_GEMINI: '1', AGY_FORMAT: 'text' });
+r = sh('agy-hc.sh', ['read', 'hi'], { AGY_ALLOW_OTHER_GEMINI: '1', AGY_FORMAT: 'text', CLAUDE_CODE_SESSION_ID: 'session-1' });
 assert.strictEqual(r.status, 0, r.stderr);
 assert.match(r.stdout, /^AGY_ALLOW_OTHER_GEMINI=1$/m);
 assert.match(r.stdout, /^AGY_FORMAT=text$/m);
+assert.match(r.stdout, /^CLAUDE_CODE_SESSION_ID=session-1$/m);
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('ok');

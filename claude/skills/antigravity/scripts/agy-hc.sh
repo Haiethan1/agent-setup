@@ -11,4 +11,5 @@ esac
 exec hc exec --timeout "${AGY_HC_TIMEOUT:-600}" \
   --env AGY_MODEL="${AGY_MODEL:-}" --env AGY_ALLOW_OTHER_GEMINI="${AGY_ALLOW_OTHER_GEMINI:-}" --env AGY_TIMEOUT="${AGY_TIMEOUT:-}" --env AGY_FORMAT="${AGY_FORMAT:-}" \
   --env AGY_MIN_QUOTA="${AGY_MIN_QUOTA:-}" --env AGY_WARN_QUOTA="${AGY_WARN_QUOTA:-}" \
+  --env CLAUDE_CODE_SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}" \
   --cwd "$cwd" -- "$sh" "$(dirname "$0")/agy-run.sh" "$@"
