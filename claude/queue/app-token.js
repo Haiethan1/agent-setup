@@ -68,7 +68,11 @@ async function renewIfDue(repo, dir, deps = {}) {
   try { expires = Number(fs.readFileSync(path.join(dir, 'expires'), 'utf8')); } catch { /* no login yet */ }
   if (expires - now > RENEW_AT) return false;
   try { await fresh(repo, dir, deps); return true; }
-  catch (e) { log?.({ command: 'app-token', result: 'error', reason: `${repo}: could not renew a worker's login: ${e.message}` }); return false; }
+  catch (e) {
+    try { log?.({ command: 'app-token', result: 'error', reason: `${repo}: could not renew a worker's login: ${e.message}` }); }
+    catch { /* a full disk must not end the renewer */ }
+    return false;
+  }
 }
 
 async function main([mode, repo, dir]) {

@@ -106,8 +106,8 @@ function highImpact(run, repo, pr, listed, linked) {
   // shortcut: a renamed label is not seen. If someone else with write access cannot be trusted, never accept Claude alone.
   const touched = e => (['renamed', 'disconnected'].includes(e.event) && e.actor?.login !== OWNER) || unlabelled(e);
   if (events(pr.number).some(touched)) return true;
-  const edits = query(run, name, `pullRequest(number:${pr.number}){userContentEdits(first:100){totalCount nodes{editor{login __typename}}}}`).pullRequest.userContentEdits;
-  if (edits.totalCount > edits.nodes.length || edits.nodes.some(n => n.editor?.login !== OWNER && !isBot(n.editor))) return true;
+  const edits = query(run, name, `pullRequest(number:${pr.number}){userContentEdits(first:100){totalCount nodes{editor{login}}}}`).pullRequest.userContentEdits;
+  if (edits.totalCount > edits.nodes.length || edits.nodes.some(n => n.editor?.login !== OWNER)) return true;
   // Only issue numbers of this repo can be read for their label.
   const named_elsewhere = [...`${pr.title}\n${pr.body || ''}`.matchAll(/(?:github\.com\/)?\b([\w.-]+\/[\w.-]+)(?:#|\/issues\/)\d+/g)]
     .some(m => m[1].toLowerCase() !== `${owner}/${name}`.toLowerCase());
@@ -255,7 +255,7 @@ function inspect(run, { repo, number, config }) {
   if (pr.base.ref !== 'develop') refuse(`it targets ${pr.base.ref}, not develop`);
   const labels = pr.labels.map(l => l.name).filter(l => OWNER_LABELS.includes(l));
   if (labels.length) refuse(`labelled ${labels.join(', ')}: it waits for the owner`);
-  if (!onlyOwnerPushed(run, repo, pr.head.ref, head, me)) refuse(`cannot show that only ${OWNER} pushed to ${pr.head.ref}`);
+  if (!onlyOwnerPushed(run, repo, pr.head.ref, head, me)) refuse(`cannot show that only ${OWNER} or the workers' bot pushed to ${pr.head.ref}`);
   const develop = api(run, `repos/${repo}/git/ref/heads/develop`).object.sha;
   const listed = checkFiles(run, repo, pr, develop);
   const closes = checkPeople(run, repo, number, head);

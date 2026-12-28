@@ -29,7 +29,7 @@ With `"app": true` in `~/.claude/queue/settings.json`, workers in the built-in r
 To set it up:
 
 1. Install the App on `ValorantApp` and `party-games` only, with the permissions in issue #114 and neither Administration nor Workflows.
-2. Add rulesets on both repos so the bot cannot change `main` or `master`, and check that it has no bypass on any ruleset.
+2. Add rulesets on both repos so the bot cannot change `main` or `master` and cannot push to `develop` without a pull request, and check that it has no bypass on any ruleset.
 3. With no worker running, add `"app": true` to `settings.json`. To go back, remove it.
 4. Start one issue. Check that its PR and "finished" comment come from the bot, and that it can still push after more than an hour.
 

@@ -194,7 +194,7 @@ function prReadiness({ run, repo, config, pr, full, check, validName, validNumbe
           if (verdict?.startsWith('DIFFERENT:')) facts.push(clean(verdict));
         }
         try {
-          if (!onlyOwnerPushed(run, repo, full.head.ref, sha, q.OWNER)) status.push(`cannot show that only ${q.OWNER} pushed to it`);
+          if (!onlyOwnerPushed(run, repo, full.head.ref, sha, q.OWNER)) status.push(`cannot show that only ${q.OWNER} or the workers' bot pushed to it`);
         } catch { status.push('push history could not be read'); missed(); }
       }
     } catch (e) {

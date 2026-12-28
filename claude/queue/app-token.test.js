@@ -72,6 +72,7 @@ async function main() {
   const logs = [];
   assert.strictEqual(await app.renewIfDue(repo, dir, { key, now: now + 93 * 60000, fetch: async () => { throw Error('offline'); }, log: e => logs.push(e) }), false);
   assert.ok(logs.length); readonlyCheck(token(3));
+  assert.strictEqual(await app.renewIfDue(repo, dir, { key, now: now + 93 * 60000, fetch: async () => { throw Error('offline'); }, log: () => { throw Error('disk full'); } }), false);
 
   const stub = path.join(home, 'fetch-stub.js');
   fs.writeFileSync(stub, `globalThis.fetch = async url => ({ok:true,json:async()=>url.endsWith('/installation')?{id:123}:{token:${JSON.stringify(token(4))},expires_at:new Date(Date.now()+3600000).toISOString()}});\n`);
@@ -139,13 +140,14 @@ async function main() {
   for (const name of Object.keys(q.REPOS)) { fs.mkdirSync(path.join(repos, name, '.git'), { recursive: true }); fs.mkdirSync(path.join(repos, `${name}-wt`, 'queue-11'), { recursive: true }); }
   fs.writeFileSync(path.join(state, 'settings.json'), JSON.stringify({ app: true, repos_dir: repos }));
   fs.writeFileSync(path.join(state, 'state.json'), JSON.stringify({ workers: { 'party-games#11': { name: 'test-worker', approved: '2026-01-01T00:00:00Z', runs: [] } } }));
-  const events = [], loginDir = path.join(state, 'logins', 'test-worker');
+  const events = [], dirs = [];
   const deps = { dir: state, sandbox: () => '(version 1)', login: () => ghRun(), log: () => {}, startHelper: () => ({ socket: 'unused', close: () => {} }),
-    mint: (r, d) => { assert.strictEqual(r, repo); assert.strictEqual(d, loginDir); events.push('mint'); },
+    mint: (r, d) => { assert.strictEqual(r, repo); assert.match(d, /logins[\\/]test-worker\.\d+$/); app.save(d, { token: token(9), expires: Date.now() }); dirs.push(d); events.push('mint'); },
     renew: () => { events.push('renew'); return { close: () => events.push('closed') }; },
-    spawn: (cmd, args, opts) => { events.push(cmd === 'claude' ? 'claude' : 'preflight'); if (cmd === 'claude') { assert.strictEqual(opts.env.GH_CONFIG_DIR, loginDir); assert.strictEqual(opts.env.GH_TOKEN, undefined); assert.strictEqual(opts.env.QUEUE_BOT, '1'); } return { status: 0, stdout: 'PREFLIGHT OK\n' }; } };
+    spawn: (cmd, args, opts) => { events.push(cmd === 'claude' ? 'claude' : 'preflight'); if (cmd === 'claude') { assert.strictEqual(opts.env.GH_CONFIG_DIR, dirs.at(-1)); assert.strictEqual(opts.env.GH_TOKEN, undefined); assert.strictEqual(opts.env.QUEUE_BOT, '1'); } return { status: 0, stdout: 'PREFLIGHT OK\n' }; } };
   assert.strictEqual(w.worker('party-games#11', deps), 0);
   assert.deepStrictEqual(events, ['mint', 'preflight', 'renew', 'claude', 'closed']);
+  assert.ok(!fs.existsSync(dirs[0]), 'the login goes with its run');
   events.length = 0;
   assert.throws(() => w.worker('party-games#11', { ...deps, mint: () => { events.push('mint'); throw Error('mint failed'); } }), /mint failed/);
   assert.deepStrictEqual(events, ['mint']);

@@ -63,6 +63,7 @@ function workerEnv(env = process.env, login = q.limitedLogin) {
 // With the GitHub App (#114) a worker is the bot: its login lasts an hour, so gh rereads it from a folder that the
 // queue keeps fresh, and no GH_TOKEN pins it.
 const loginDir = (dir, name) => path.join(dir, 'logins', name);
+// One folder per run: a process left over from an earlier run must not read a later run's login.
 const BOT_USER = 'sw-factory-worker[bot]', BOT_EMAIL = `374752588+${BOT_USER}@users.noreply.github.com`;
 const botLogin = folder => env => ({ ...q.ghEnv(env, folder), QUEUE_BOT: '1',
   GIT_AUTHOR_NAME: BOT_USER, GIT_AUTHOR_EMAIL: BOT_EMAIL, GIT_COMMITTER_NAME: BOT_USER, GIT_COMMITTER_EMAIL: BOT_EMAIL });
@@ -350,8 +351,9 @@ function worker(spec, deps = {}) {
   const settingsNow = q.readSettings(dir);
   const skip = settingsNow.permissions[repo] === 'skip';
   // The App is installed on the built-in repos only; one joined with "queue add" keeps the old login.
-  const bot = settingsNow.app === true && q.REPOS[repo].merge !== false ? loginDir(dir, record.name) : undefined;
+  const bot = settingsNow.app === true && q.REPOS[repo].merge !== false ? loginDir(dir, `${record.name}.${Date.now()}`) : undefined;
   const title = `${repo} #${number}`;
+  const dropLogin = () => { if (bot) fs.rmSync(bot, { recursive: true, force: true }); };
   const childEnv = { ...(bot ? env(process.env, botLogin(bot)) : env()), QUEUE_WORKER: key, QUEUE_SB: sb };
   const brief = briefPath(dir, record.name);
   delete childEnv.QUEUE_CODEX;
@@ -374,6 +376,9 @@ function worker(spec, deps = {}) {
     }
     if (bot) renewer = renew(repo, bot);
   } catch (e) {
+    helper?.close();
+    renewer?.close();
+    dropLogin();
     const reason = `${key} did not start: ${e instanceof q.Refused ? e.message : q.firstLine(e)}`;
     log({ command: 'workers', result: 'refused', reason }); // the terminal closes with the process
     q.refuse(reason);
@@ -388,6 +393,7 @@ function worker(spec, deps = {}) {
   } finally {
     helper?.close();
     renewer?.close();
+    dropLogin();
   }
 }
 
