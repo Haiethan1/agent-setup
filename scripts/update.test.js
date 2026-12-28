@@ -203,8 +203,124 @@ async function integration() {
   assert.strictEqual(JSON.parse(fs.readFileSync(queueState)).paused, true);
   fs.writeFileSync(queueState, JSON.stringify({ paused: false, streak: [] }));
   const finalJournal = JSON.parse(fs.readFileSync(journalFile));
-  finalJournal.previous = third; fs.writeFileSync(journalFile, JSON.stringify(finalJournal));
+  finalJournal.previous = [next, baseline, third].find(s => s !== path.basename(fs.realpathSync(current)) && fs.existsSync(path.join(live, s))); assert(finalJournal.previous); fs.writeFileSync(journalFile, JSON.stringify(finalJournal));
   fs.writeFileSync(queueState, JSON.stringify({ paused: false, streak: ['a', 'b', 'c'] }));
   assert.strictEqual(await main(['rollback'], d), 0, messages.join('\n'));
   assert.strictEqual(JSON.parse(fs.readFileSync(queueState)).paused, true);
+  await cleanup({ h, d, live, current, queueState, journalFile, baseline, next, third });
+}
+
+// Old copies are removed after a successful update, and nothing else ever is.
+async function cleanup({ h, d, live, current, queueState, journalFile, baseline, next, third }) {
+  const idleState = () => fs.writeFileSync(queueState, JSON.stringify({ paused: false, streak: [] }));
+  const outside = path.join(tmp, 'outside'), sentinel = path.join(outside, 'sentinel');
+  fs.mkdirSync(outside); fs.writeFileSync(sentinel, 'keep');
+  const stale = ['1'.repeat(40), '2'.repeat(40) + '.new', '3'.repeat(40) + '.baseline.new'];
+  const others = ['4'.repeat(39), '5'.repeat(41), 'A'.repeat(40), '6'.repeat(40) + '.old', 'notes'];
+  const links = ['7'.repeat(40), '8'.repeat(40) + '.new'], plain = '9'.repeat(40);
+  const plant = () => {
+    for (const name of [...stale, ...others]) fs.mkdirSync(path.join(live, name), { recursive: true });
+    for (const name of links) if (!fs.existsSync(path.join(live, name))) fs.symlinkSync(outside, path.join(live, name));
+    fs.writeFileSync(path.join(live, plain), '');
+    const inner = path.join(live, stale[0], 'link');
+    if (!fs.existsSync(inner)) fs.symlinkSync(outside, inner);
+  };
+  const there = name => fs.existsSync(path.join(live, name));
+  const kept = () => { for (const name of stale) assert(there(name), name); };
+  const at = () => path.basename(fs.realpathSync(current));
+  idleState(); plant();
+  const first = at(), [a, b] = [next, third, baseline].filter(s => s !== first);
+  // A failed update, before or after the switch, removes nothing.
+  assert.strictEqual(await main([a, '--fail-check'], d), 1);
+  kept();
+  assert.strictEqual(await main([a], { ...d, run: (cmd, args, opts) => cmd === 'gh' ? '{"workflow_runs":[]}' : d.run(cmd, args, opts) }), 1);
+  kept();
+  // A worker that appears once the switch is made: the update succeeds and everything stays.
+  const workers = path.join(h, 'workers.json');
+  const late = { ...d, fetch: async token => { fs.writeFileSync(workers, '["q-late"]'); return d.fetch(token); } };
+  assert.strictEqual(await main([a], late), 0, messages.join('\n'));
+  kept(); fs.writeFileSync(workers, '[]');
+  // A copy that cannot be removed does not fail the update or stop the others.
+  const stuck = path.join(live, '0'.repeat(40), 'stuck');
+  fs.mkdirSync(stuck, { recursive: true }); fs.writeFileSync(path.join(stuck, 'file'), ''); fs.chmodSync(stuck, 0o500);
+  const start = messages.length;
+  assert.strictEqual(await main([b], d), 0, messages.join('\n'));
+  if (process.getuid && process.getuid()) assert(messages.slice(start).some(m => m.startsWith(`Could not remove old copy ${'0'.repeat(40)}`)));
+  if (fs.existsSync(stuck)) fs.chmodSync(stuck, 0o700); // root removes it anyway
+  assert.strictEqual(JSON.parse(fs.readFileSync(queueState)).paused, false);
+  for (const name of stale) assert(!there(name), name);
+  for (const name of [a, b, ...others, ...links, plain]) assert(there(name), name);
+  assert(!there(first));
+  assert.strictEqual(fs.readFileSync(sentinel, 'utf8'), 'keep');
+  assert.strictEqual(JSON.parse(fs.readFileSync(journalFile)).previous, a);
+  // Rollback still has its copy, and removes nothing.
+  plant();
+  assert.strictEqual(await main(['rollback'], d), 0, messages.join('\n'));
+  assert.strictEqual(at(), a); kept();
+  // No rollback copy other than the current one (an interrupted first switch): nothing is removed.
+  const journal = JSON.parse(fs.readFileSync(journalFile));
+  delete journal.target;
+  fs.writeFileSync(journalFile, JSON.stringify(journal));
+  assert.strictEqual(await main([a], d), 0, messages.join('\n'));
+  kept(); assert(there(b));
+  // An old copy with edits, or with a process running from it, stays until that ends.
+  const edited = at(), [x, y] = [next, third, baseline].filter(s => s !== edited);
+  fs.writeFileSync(path.join(live, edited, 'local-edit'), 'mine');
+  assert.strictEqual(await main([x], d), 0, messages.join('\n'));
+  assert.strictEqual(await main([y], d), 0, messages.join('\n'));
+  assert(there(edited) && messages.includes(`Kept old copy ${edited}: it has local changes`));
+  const busy = { ...d, run: (cmd, args, opts) => cmd === 'ps' ? `node ${path.join(fs.realpathSync(live), stale[0], 'claude/queue/queue.js')} automerge\n` : d.run(cmd, args, opts) };
+  plant();
+  assert.strictEqual(await main([x], busy), 0, messages.join('\n'));
+  assert(there(stale[0]) && !there(stale[1]));
+
+  // Replacing a non-current copy preserves each local edit, even with untracked files hidden in Git config.
+  const gitEnv = { ...process.env, HOME: h, USERPROFILE: h };
+  execFileSync('git', ['config', '--global', 'status.showUntrackedFiles', 'no'], { env: gitEnv });
+  const dest = path.join(live, y), edit = path.join(dest, 'local-edit');
+  const keptCopies = () => fs.readdirSync(live).filter(name => name.startsWith(`${y}.kept-`));
+  const savedEdit = (name, expected) => assert.strictEqual(fs.readFileSync(path.join(live, name, 'local-edit'), 'utf8'), expected);
+  const saved = [];
+  for (const contents of ['first edit', 'second edit']) {
+    assert.strictEqual(at(), x);
+    fs.writeFileSync(edit, contents);
+    const start = messages.length;
+    assert.strictEqual(await main([y], d), 0, messages.join('\n'));
+    const added = keptCopies().filter(name => !saved.includes(name));
+    assert.strictEqual(added.length, 1, 'replacement must save the edited copy');
+    saved.push(added[0]);
+    savedEdit(added[0], contents);
+    assert(messages.slice(start).some(message => message.includes(added[0])));
+    assert.strictEqual(at(), y);
+    assert.strictEqual(execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: dest, env: gitEnv, encoding: 'utf8' }), '');
+    assert.strictEqual(await main(['rollback'], d), 0, messages.join('\n'));
+  }
+  savedEdit(saved[0], 'first edit');
+  savedEdit(saved[1], 'second edit');
+  assert.strictEqual(fs.readFileSync(path.join(live, edited, 'local-edit'), 'utf8'), 'mine');
+
+  // A status failure preserves the old copy and still installs the staged one.
+  const unchecked = { ...d, run: (cmd, args, opts) => {
+    if (cmd === 'git' && args[0] === 'status' && opts.cwd === dest) throw new Error('cannot check copy status');
+    return d.run(cmd, args, opts);
+  } };
+  const startUnchecked = messages.length;
+  assert.strictEqual(await main([y], unchecked), 0, messages.join('\n'));
+  assert.strictEqual(at(), y);
+  const uncheckedCopies = keptCopies().filter(name => !saved.includes(name));
+  assert.strictEqual(uncheckedCopies.length, 1, 'replacement must save the copy when status fails');
+  assert(messages.slice(startUnchecked).some(message => message.includes(uncheckedCopies[0])));
+
+  assert.strictEqual(await main([x], d), 0, messages.join('\n'));
+  assert.deepStrictEqual(keptCopies().sort(), [...saved, ...uncheckedCopies].sort());
+  savedEdit(saved[0], 'first edit');
+  savedEdit(saved[1], 'second edit');
+  assert.strictEqual(fs.readFileSync(path.join(live, edited, 'local-edit'), 'utf8'), 'mine');
+  // Stashed work leaves the status clean: it is kept too.
+  const stashed = path.join(live, y);
+  fs.appendFileSync(path.join(stashed, 'install.sh'), '# mine\n');
+  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'stash'], { cwd: stashed, env: gitEnv });
+  assert.strictEqual(await main([next === y ? third : next], d), 0, messages.join('\n'));
+  assert.strictEqual(await main([x], d), 0, messages.join('\n'));
+  assert(there(y) && messages.includes(`Kept old copy ${y}: it has local changes`));
 }

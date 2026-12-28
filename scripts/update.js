@@ -2,6 +2,7 @@
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
 const { execFileSync } = require('child_process');
 const SHA = /^[0-9a-f]{40}$/;
+const COPY = /^[0-9a-f]{40}((\.baseline)?\.new)?$/; // excludes copies renamed aside
 const WORKFLOW = '.github/workflows/test.yml';
 const read = file => fs.readFileSync(file, 'utf8');
 const exists = file => { try { fs.lstatSync(file); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; } };
@@ -116,6 +117,42 @@ async function main(args, deps = {}) {
     }
     throw new Error('queue page did not report the target version');
   };
+  // Skills and CLAUDE.md are edited through their links, which lands in a copy.
+  const hasLocalChanges = dir => exists(path.join(dir, '.git')) &&
+    (runAt('git', ['status', '--porcelain', '--untracked-files=all'], dir).trim() !== '' ||
+     runAt('git', ['rev-parse', 'HEAD'], dir).trim() !== path.basename(dir) || runAt('git', ['stash', 'list'], dir).trim() !== '');
+  const replaceCopy = (staged, dest) => {
+    let preserve;
+    try { preserve = hasLocalChanges(dest); } catch { preserve = true; }
+    if (preserve) {
+      let time = Date.now();
+      while (exists(`${dest}.kept-${time}`)) time++;
+      const kept = `${dest}.kept-${time}`;
+      fs.renameSync(dest, kept);
+      log(`Kept old copy as ${path.basename(kept)}`);
+    } else fs.rmSync(dest, { recursive: true, force: true });
+    fs.renameSync(staged, dest);
+  };
+  // Never throws: the switch is done, and an error here would roll a good update back.
+  const prune = () => {
+    try {
+      const keeping = [shaOfCurrent(), journal.previous];
+      // Without a rollback copy that is really there, or with workers about, nothing is removed.
+      if (keeping[0] !== journal.target || !SHA.test(keeping[1] || '') || keeping[0] === keeping[1] ||
+          !fs.lstatSync(path.join(live, keeping[1])).isDirectory() || !idle(current)) return log('Old copies were kept');
+      const commands = run('ps', ['-axww', '-o', 'command=']), real = fs.realpathSync(live); // node names its script by real path
+      for (const entry of fs.readdirSync(live, { withFileTypes: true })) { // a link is not a directory here
+        if (!entry.isDirectory() || !COPY.test(entry.name) || keeping.includes(entry.name)) continue;
+        const dir = path.join(live, entry.name);
+        try {
+          if (commands.includes(path.join(real, entry.name) + path.sep)) { log(`Kept old copy ${entry.name}: a process is running from it`); continue; }
+          if (SHA.test(entry.name) && hasLocalChanges(dir)) { log(`Kept old copy ${entry.name}: it has local changes`); continue; }
+          fs.rmSync(dir, { recursive: true, force: true }); log(`Removed old copy ${entry.name}`);
+        }
+        catch (e) { log(`Could not remove old copy ${entry.name}: ${e.message}`); }
+      }
+    } catch (e) { log(`Old copies were kept: ${e.message}`); }
+  };
   try {
     if (exists(live) && (!fs.lstatSync(live).isDirectory() || fs.lstatSync(live).isSymbolicLink())) throw new Error('live must be a directory');
     fs.mkdirSync(live, { recursive: true });
@@ -172,13 +209,13 @@ async function main(args, deps = {}) {
       if (old !== target) {
         const baseNew = `${baseline}.baseline.new`; fs.rmSync(baseNew, { recursive: true, force: true });
         runAt('git', ['clone', oldRoot, baseNew]); runAt('git', ['checkout', '--detach', old], baseNew);
-        fs.rmSync(baseline, { recursive: true, force: true }); fs.renameSync(baseNew, baseline);
+        replaceCopy(baseNew, baseline);
       }
       journal.oldRoot = oldRoot; save();
-      if (old === target) { fs.rmSync(dest, { recursive: true, force: true }); fs.renameSync(staged, dest); }
+      if (old === target) replaceCopy(staged, dest);
       point(old); firstCurrent = true;
     } else oldRoot = journal.oldRoot || '';
-    if (old !== target) { fs.rmSync(dest, { recursive: true, force: true }); fs.renameSync(staged, dest); }
+    if (old !== target) replaceCopy(staged, dest);
     else fs.rmSync(staged, { recursive: true, force: true });
     keep(__filename);
     await drain();
@@ -189,7 +226,7 @@ async function main(args, deps = {}) {
     if (failCheck) throw new Error('simulated post-switch failure');
     await page(target);
     if (exists(path.join(current, 'scripts/update.js'))) keep(path.join(current, 'scripts/update.js'));
-    journal.inProgress = false; save(); resume();
+    journal.inProgress = false; save(); prune(); resume();
     log(`Updated to ${target}`); return 0;
   } catch (e) {
     log(`Update failed: ${e.message}`);
