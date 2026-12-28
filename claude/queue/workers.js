@@ -525,6 +525,7 @@ function ingestLeftovers(state, { leftovers = leftoversPath, repos } = {}, save,
     }
     if (raw === null) continue;
     const parsed = parseFindings(raw);
+    for (const item of parsed) read.add(`${item.title}\0${item.body}`);
     if (!parsed.length) {
       if (raw.trim() && !isNoneOnly(raw) && w.leftoversNotice !== 'unparsed') {
         w.leftoversNotice = 'unparsed';
@@ -535,7 +536,6 @@ function ingestLeftovers(state, { leftovers = leftoversPath, repos } = {}, save,
       }
       continue;
     }
-    read.add(key);
     if (w.leftoversNotice) delete w.leftoversNotice;
     const existing = w.findings || [];
     const seen = new Map(existing.map(f => [`${f.title}\0${f.body}`, f]));
@@ -1432,7 +1432,7 @@ const file = (spec, num, deps) => locked({ ...PATIENT, ...deps }, async (d, stat
   if (item.issue) q.refuse(`${key} finding ${num} was already filed as ${repo}#${item.issue}`);
   if (item.filing) q.refuse(`${key} finding ${num} may already exist on GitHub (a previous "queue file" attempt did not finish); check the repo before filing manually`);
   // The stored tag may be out of date: the worker can have made it private since.
-  if (!read.has(key)) q.refuse([...unread, `${key} finding ${num} was not filed: the leftovers file could not be read again, so its current tag is unknown`].join('; '));
+  if (!read.has(`${item.title}\0${item.body}`)) q.refuse([...unread, `${key} finding ${num} was not filed: the leftovers file could not be read again, or no longer lists it as recorded, so its current tag is unknown`].join('; '));
   const run = d.login();
   const me = q.api(run, 'user').login;
   if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);

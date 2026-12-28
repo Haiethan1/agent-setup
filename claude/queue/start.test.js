@@ -2717,7 +2717,9 @@ async function main() {
     const before = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
     const n = before.workers['party-games#11'].findings.findIndex(f => !f.issue && f.private === false) + 1;
     assert.ok(n > 0, 'the fixture needs an unfiled ordinary finding');
-    for (const spoil of [() => {}, () => fs.writeFileSync(leftoversFile, ''), () => fs.writeFileSync(leftoversFile, 'x'.repeat(70000))]) {
+    const stored = before.workers['party-games#11'].findings[n - 1];
+    for (const spoil of [() => {}, () => fs.writeFileSync(leftoversFile, ''), () => fs.writeFileSync(leftoversFile, 'x'.repeat(70000)),
+      () => fs.writeFileSync(leftoversFile, `- [security] ${stored.title} — reworded with more detail\n`), () => fs.writeFileSync(leftoversFile, '- [bug] Something else — y\n')]) {
       fs.rmSync(leftoversFile, { force: true });
       spoil();
       const refused = await w.file('party-games#11', String(n), { ...m.deps, login: () => () => assert.fail('GitHub was called') });
