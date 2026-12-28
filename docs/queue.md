@@ -36,6 +36,8 @@ When Codex has at least 30% left in each window, new workers in these repos are 
 
 A worker is given only the approved title and body and the owner's own unedited comments, in `~/.claude/queue/workers/q-<repo>-<number>.issue.md`, written as it starts. Everything else is untrusted data to it, so to add an instruction, post a new comment (an edited one is left out).
 
+A worker posts with your login, so comments posted while one of the issue's workers ran or in the minute after, and comments starting with the queue's own marker (`<!-- queue-done`, `<!-- queue-handoff` or `<!-- queue-status`), are left out of later briefs too. That includes your own comments from that time. When the next worker starts, the queue sends you links to the ones without a marker. If one is yours, run `queue stop <repo>#<number>`, wait a minute, post it again, then `queue start <repo>#<number>`.
+
 If an issue's title or body changes after `agent:ready` was added, it is held until `agent:ready` is removed and added again, after the owner approves the new text.
 
 ### Roadmap issue format

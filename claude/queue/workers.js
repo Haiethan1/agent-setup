@@ -305,7 +305,7 @@ function worker(spec, deps = {}) {
     const check = spawn(path.join(__dirname, 'worker-shell'), [`bash ${JSON.stringify(path.join(__dirname, 'preflight.sh'))}`], { env: childEnv, encoding: 'utf8', timeout: 60000 });
     const said = `${check.stdout || ''}${check.stderr || ''}`.trim();
     if (check.status !== 0 || !said.split('\n').includes('PREFLIGHT OK')) q.refuse(said || check.error?.message || 'preflight printed nothing');
-    fs.writeFileSync(brief, briefText(key, q.approvedIssue(login(), repo, number, record.approved)), { mode: 0o600 });
+    fs.writeFileSync(brief, briefText(key, q.approvedIssue(login(), repo, number, record.approved, record.runs)), { mode: 0o600 });
     if (socket) {
       helper = startHelper({ repo, number, key, dir, name: record.name, paths, socket });
       childEnv.QUEUE_CODEX = helper.socket;
@@ -989,6 +989,10 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
   const unread = new Set();
   const closed = closeFinished(run, state, running, d, save, { tell, unread });
   if (!auto || state.on) closed.push(...d.tidy(run, state, running, d, save, tell));
+  // Died, or was closed by hand: its run is over too.
+  const gone = Object.values(state.workers).filter(w => !w.finished && !w.ended && !running.has(w.name));
+  for (const w of gone) w.ended = new Date().toISOString();
+  if (gone.length) save();
   if (auto) watch(d, state, running, save, tell);
   if (auto && !state.on) return [...skippedLines(skippedRepos), ...closed];
 
@@ -1098,8 +1102,10 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     if (slots.filter(n => ofRepo(repo).test(n)).length >= (q.REPOS[repo].cap ?? max)) { lines.push(`${key} waits: ${repo} is at its limit`); continue; }
     tried.add(key);
     const aside = startOver || before?.aside; // still owed if an earlier try failed before it was done
+    const runs = before && [...(before.runs || []), [before.started, before.ended || new Date().toISOString()]];
     // Recorded before anything starts, so a crash from here on can never lead to a second worker on its own.
     state.workers[key] = { name, approved, started: new Date().toISOString(), tries: again.has(key) ? before.tries + (before.free ? 0 : 1) : 1,
+      ...(runs && { runs, unlisted: before.unlisted || before.started }), // unlisted: the owner is still owed the list of comments left out since then
       ...(!only && !q.reapproved(before, approved) && before?.worked && { worked: before.worked }),
       ...(low.length && { solo: true }), ...(useCodex && { codex: true }), ...(aside && { aside: true }), ...(before?.fix && (!before.finished || before.reportedBlocked) && !startOver && { fix: true }), ...((aside || (again.has(key) && before.fresh)) && { fresh: true }) };
     state.lastRepo = repo;
@@ -1108,7 +1114,15 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
       run('api', `repos/${q.OWNER}/${repo}/issues/${number}/labels`, '-f', 'labels[]=agent:developing');
       fs.rmSync(handoffFlag(dir, name), { force: true });
       if (aside) { setAside(repo, number); delete state.workers[key].aside; save(); }
+      const left = !runs ? [] : q.approvedIssue(run, repo, number, approved, runs).left.filter(c => Date.parse(c.created_at) >= Date.parse(state.workers[key].unlisted) - 1000);
       launch({ name, key, repo, cwd: worktree(repo, number) });
+      if (left.length) {
+        const text = `${key}: comments posted while its worker ran are not in the new brief: ${left.map(c => c.html_url).join(' ')} . If one is yours: "queue stop ${key}", wait a minute, post it again, "queue start ${key}"`;
+        lines.push(text);
+        tell(text);
+      }
+      delete state.workers[key].unlisted;
+      save();
     } catch (e) {
       try { q.api(run, 'user'); } catch { state.workers[key].free = true; save(); } // the network, not the issue
       // Stop here: whatever failed (Herdr, GitHub, git) would fail for the next issue too and mark it as started.
@@ -1157,6 +1171,7 @@ function end(keys, { live, kill }, state, save) {
   return keys.map(key => {
     if (!running.has(workerName(key))) return `${key} has no worker`;
     try { kill(workerName(key)); } catch (e) { return `could not stop ${key}: ${q.firstLine(e)}`; }
+    if (state.workers[key]) { state.workers[key].ended = new Date().toISOString(); save(); }
     return `stopped ${key}`;
   });
 }

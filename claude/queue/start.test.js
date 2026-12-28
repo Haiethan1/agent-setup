@@ -821,6 +821,53 @@ async function main() {
     await step(2, 'Developing', 'one approval, one run, also when this clock is behind GitHub');
     put({ ended: '2026-12-05T10:00:00Z' });
   });
+  // The brief leaves out what was posted while a worker ran, and what starts with a queue marker.
+  await withDir(async dir => {
+    const q = require('./queue'), key = 'party-games#11', ago = m => new Date(Date.now() - m * 60000).toISOString();
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    const gh = fakeGh(world), said = [];
+    const post = (body, at) => said.push({ user: { login: OWNER }, body, created_at: at, updated_at: at, html_url: `https://x/${body}` });
+    const { deps, running, pings } = makeDeps(world, dir, { login: () => (...args) => (/\/comments\?per_page/.test(args[1]) ? JSON.stringify([said]) : gh(...args)) });
+    const put = over => {
+      const state = q.readState(dir);
+      Object.assign(state.workers[key], over);
+      fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
+      running.clear();
+    };
+    const brief = () => {
+      const { approved, runs } = q.readState(dir).workers[key];
+      return q.approvedIssue(deps.login(), 'party-games', 11, approved, runs).comments.map(c => c.body);
+    };
+    post('before', ago(90));
+    await w.start(undefined, deps);
+    assert.deepStrictEqual(brief(), ['before']);
+    put({ started: ago(80), ended: ago(60), finished: true });
+    post('unmarked', ago(70));
+    post('<!-- queue-done: ready --> late', ago(50));
+    post('> <!-- queue-done: ready --> quoted by the owner', ago(50));
+    post('answer', ago(50));
+    const kept = ['before', '> <!-- queue-done: ready --> quoted by the owner', 'answer'];
+    post('<!-- queue-note --> mine', ago(50));
+    post('just after the end', ago(59.5));
+    kept.push('<!-- queue-note --> mine');
+    const failed = await w.start(key, { ...deps, launch: () => { throw new Error('Herdr is down'); } });
+    assert.ok(!failed.text.includes('unmarked'), failed.text);
+    const second = await w.start(key, deps);
+    assert.deepStrictEqual(brief(), kept);
+    assert.match(second.text, /https:\/\/x\/unmarked https:\/\/x\/just after the end \./, 'also after a failed start');
+    assert.strictEqual(pings.filter(p => p.includes('unmarked')).length, 1);
+    await w.stop(key, deps);
+    assert.ok(q.readState(dir).workers[key].ended, 'a stopped run has an end');
+    put({ started: ago(40), ended: ago(30) });
+    post('unmarked too', ago(35));
+    await w.start(key, deps);
+    assert.deepStrictEqual(brief(), kept, 'the first run still counts');
+    assert.strictEqual(pings.filter(p => p.includes('unmarked')).length, 2, 'each comment is listed once');
+    // A worker that died: its run ends when the timer sees it gone.
+    running.clear();
+    await w.start(undefined, { ...deps, usage: () => null });
+    assert.ok(q.readState(dir).workers[key].ended);
+  });
   // A fix round: the finished issue starts once more with its reviews, though its PR is open, under the usual gates.
   await withDir(async dir => {
     const q = require('./queue');
@@ -833,11 +880,12 @@ async function main() {
       const state = q.readState(dir);
       fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ ...state, ...over, workers: { 'party-games#11': { ...state.workers['party-games#11'], ...over.worker } } }));
     };
-    change({ worker: { finished: true, worked: 7e6 } });
+    change({ worker: { finished: true, ended: T2, worked: 7e6 } });
     await w.start(undefined, deps);
     assert.strictEqual(launched.length, 1, 'finished: not started again');
     const sent = await w.fixRound('party-games#11', 'party-games#111', 'Claude: a bug', { dir, log: () => {} });
     assert.ok(sent.ok, sent.text);
+    assert.strictEqual(q.readState(dir).workers['party-games#11'].ended, T2, 'the earlier run keeps its end');
     const file = w.findingsPath(dir, 'q-party-games-11');
     assert.match(fs.readFileSync(file, 'utf8'), /a bug/);
     assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
