@@ -36,9 +36,15 @@ test('planted secrets are removed and ordinary text is kept', () => {
   assert.equal(redact(ordinary), ordinary);
 });
 
+test('a quoted secret with an escaped or cut-off quote is removed whole', () => {
+  for (const text of ['export DB_PASSWORD="demo\\"phrase"', "password: 'demo\\'phrase'", 'x '.repeat(9985) + 'DB_PASSWORD="demo phrase remainder"', 'curl -d "{\\"password\\":\\"demo-phrase\\"}"']) {
+    assert.doesNotMatch(redact(text), /phrase|demo/);
+  }
+});
+
 test('hostile input cannot hang it', () => {
   const from = Date.now();
-  for (const text of ['a.'.repeat(1e6), 'token'.repeat(1e5), 'eyJaaaaa-'.repeat(1e5), 'x '.repeat(1e6)]) redact(text);
+  for (const text of ['a.'.repeat(1e6), 'token'.repeat(1e5), 'eyJaaaaa-'.repeat(1e5), 'x '.repeat(1e6), 'a'.repeat(19000) + ' ' + 'b'.repeat(1e6), 'password="' + '\\'.repeat(1e5)]) redact(text);
   assert.ok(Date.now() - from < 5000);
 });
 
@@ -72,6 +78,17 @@ test('shows what was said and run, without secrets, results or written files, af
   assert.ok(!out.includes(SECRETS.github.slice(0, 10)), 'no half of a secret at the cut');
   assert.match(out, /cat > \.env/);
   assert.equal(result.lines.length, 4);
+});
+
+test('a huge log is read quickly and only its newest lines are kept', () => {
+  const { dir, line, read } = setup();
+  const block = { type: 'text', text: 'a'.repeat(19999) + ' ' + 'b'.repeat(100) };
+  fs.writeFileSync(path.join(dir, name(1)), line([{ type: 'text', text: 'oldest' }]) + line(Array(100).fill(block)).repeat(6) + line([{ type: 'text', text: 'newest' }]));
+  const from = Date.now(), result = read();
+  assert.ok(Date.now() - from < 5000);
+  assert.equal(result.cut, true);
+  assert.ok(result.lines.length <= 500);
+  assert.equal(result.lines[0].text, 'newest');
 });
 
 test('links, hard links and other file names are not read', () => {

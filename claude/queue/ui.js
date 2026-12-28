@@ -138,6 +138,7 @@ const inThread = workerData => new Promise((done, fail) => new Worker(__filename
 const rowsInThread = state => inThread({ rows: state });
 const boardInThread = state => inThread({ board: state });
 const countInThread = () => inThread({ count: true });
+const logInThread = log => inThread({ log });
 
 // One run at a time, and the answer is kept for a while: each one asks GitHub.
 function cached(ms, read) {
@@ -173,9 +174,9 @@ function issueQuery(query) {
   return Object.hasOwn(q.REPOS, repo) && /^[1-9]\d{0,8}$/.test(number) ? { repo, number: Number(number), key: repo + '#' + number } : null;
 }
 
-function server({ secret, dir = q.STATE_DIR, home = os.homedir(), run = cli, rows = rowsInThread, limits = readLimits, liveCount = countInThread, board = boardInThread, page = path.join(__dirname, 'ui.html') }) {
+function server({ secret, dir = q.STATE_DIR, home = os.homedir(), run = cli, rows = rowsInThread, limits = readLimits, liveCount = countInThread, board = boardInThread, logThread = logInThread, page = path.join(__dirname, 'ui.html') }) {
   const expected = digest(`Bearer ${secret}`);
-  const issueCache = new Map();
+  const issueCache = new Map(), logReads = new Map();
   const status = cached(5 * 60000, () => run(['status']));
   const workers = cached(60000, () => rows(q.readState(dir)));
   const usage = background(limits, error => [{ name: 'Limits', error }]);
@@ -225,7 +226,7 @@ function server({ secret, dir = q.STATE_DIR, home = os.homedir(), run = cli, row
         if (!issue) return send(res, 400, { error: 'not an issue of a queue repo' });
         const fresh = new URLSearchParams(query).has('fresh');
         let cachedIssue = issueCache.get(issue.key);
-        if (fresh || !cachedIssue || Date.now() - cachedIssue.at > 60000) {
+        if (!cachedIssue || Date.now() - cachedIssue.at > (fresh ? 10000 : 60000)) {
           const value = inThread({ issue, state: q.readState(dir), dir, known: [secret] });
           cachedIssue = { at: Date.now(), value };
           issueCache.delete(issue.key); issueCache.set(issue.key, cachedIssue);
@@ -238,7 +239,13 @@ function server({ secret, dir = q.STATE_DIR, home = os.homedir(), run = cli, row
         if (!issueLog.isLoopback(req)) return send(res, 403, { error: 'Logs open only on the Mac, at http://127.0.0.1:47620/' });
         const issue = issueQuery(query);
         if (!issue) return send(res, 400, { error: 'not an issue of a queue repo' });
-        return send(res, 200, issueLog.readLog({ ...issue, repos: w.reposDir(dir), home, known: [secret] }));
+        // In a thread like the rest, so a huge log never delays "Stop all". Polls share a read that is still running.
+        let read = logReads.get(issue.key);
+        if (!read) {
+          read = logThread({ ...issue, repos: w.reposDir(dir), home, known: [secret] }).finally(() => logReads.delete(issue.key));
+          logReads.set(issue.key, read);
+        }
+        return send(res, 200, await read);
       }
       if (req.method === 'POST' && url === '/api/command') {
         let body = '';
@@ -268,6 +275,7 @@ function oldWorkers(names, dir = q.STATE_DIR, port = w.UI_PORT) {
 module.exports = { token, stage, workerRows, branchOf, server, oldWorkers, problem };
 
 if (!isMainThread && workerData?.issue) parentPort.postMessage(require('./issue').readIssue(workerData.state, workerData.issue, { dir: workerData.dir, known: workerData.known }));
+if (!isMainThread && workerData?.log) parentPort.postMessage(issueLog.readLog(workerData.log));
 if (!isMainThread && workerData?.rows) parentPort.postMessage(workerRows(workerData.rows));
 if (!isMainThread && workerData?.board) parentPort.postMessage(require('./board').readBoard(workerData.board));
 if (!isMainThread && workerData?.count) parentPort.postMessage(w.slotNames(w.liveNames()).length);

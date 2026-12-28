@@ -6,7 +6,8 @@ const fs = require('fs'), os = require('os'), path = require('path');
 const GONE = '[secret removed]';
 // Name of a setting or flag whose value is secret.
 const NAME = '[\\w.-]{0,60}(?:token|secret|passw(?:or)?d|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|credential|cookie|webhook|authorization)[\\w.-]{0,60}';
-const VALUE = '(?:"[^"\\n]*"|\'[^\'\\n]*\'|[^\\s"\',;&|]+)';
+// A quoted value may hold escaped quotes, or lack its end: then the rest of the line goes.
+const VALUE = '(?:"(?:\\\\.|[^"\\\\\\n])*"?|\'(?:\\\\.|[^\'\\\\\\n])*\'?|[^\\s"\',;&|]+)';
 const PATTERNS = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
   /\b(?:gh[pousr]_|github_pat_|sk-|sk_live_|sk_test_|rk_live_|glpat-|npm_|hf_|xox[abposr]-)[\w-]{8,}/g,
@@ -20,7 +21,7 @@ const KEPT = [
   /\b((?:bearer|basic)\s+)[\w.+\/=~-]{8,}/gi,
   /(authorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token)\s+)?)(?!(?:bearer|basic|token)\b)[^\s"'[]+/gi,
   /(\b[a-z][a-z0-9+.-]{0,30}:\/\/)[^\s\/"'[]+(?=@)/gi,
-  new RegExp('(' + NAME + '["\']?\\s*(?::=|=>|[:=])\\s*)(?!\\[secret|(?:bearer|basic)\\b)' + VALUE, 'gi'),
+  new RegExp('(' + NAME + '(?:\\\\{0,8}["\'])?\\s*(?::=|=>|[:=])\\s*(?:\\\\{1,8}["\'])?)(?!\\[secret|(?:bearer|basic)\\b)' + VALUE, 'gi'),
   new RegExp('(--?' + NAME + '\\s+)' + VALUE, 'gi'),
   /(\s(?:-u|--user)[\s=]+["']?[^\s:"']+:)[^\s"']+/g,
 ];
@@ -29,7 +30,12 @@ const RANDOM = /[A-Za-z0-9_+=-]{32,}/g;
 
 // A worker can write the log, and a huge one must not hang the page. Cut at a space, so no secret is halved.
 const MOST = 20000;
-const capped = text => text.length > MOST ? text.slice(0, MOST).replace(/\S*$/, '') : text;
+function capped(text) {
+  if (text.length <= MOST) return text;
+  let end = MOST;
+  while (end && !/\s/.test(text[end - 1])) end--;
+  return text.slice(0, end);
+}
 
 // Control and invisible characters first: one inside a token would hide it from the patterns.
 function redact(text, known = []) {
@@ -86,6 +92,7 @@ function readLog({ repo, number, repos, home = os.homedir(), known = [] }) {
   } catch (e) { if (e.code === 'ENOENT') return none; throw e; }
   const files = names.map(n => path.join(dir, n)).map(file => { try { return { file, at: fs.lstatSync(file).mtimeMs }; } catch { return null; } })
     .filter(Boolean).sort((a, b) => b.at - a.at);
+  // A folder swapped for a link after the check above gains nothing: only entries that ran in this worktree are shown.
   const lines = [];
   let left = TOTAL, cut = false;
   for (const { file } of files) {
@@ -94,14 +101,17 @@ function readLog({ repo, number, repos, home = os.homedir(), known = [] }) {
     if (!read) continue;
     left -= read.size;
     cut ||= read.cut;
-    for (const raw of read.text.split('\n')) {
+    // Newest first, and no further than the page shows.
+    const enough = lines.length + LINES;
+    for (const raw of read.text.split('\n').reverse()) {
+      if (lines.length >= enough) { cut = true; break; }
       if (!raw.includes('"assistant"')) continue;
       let entry;
       try { entry = JSON.parse(raw); } catch { continue; }
       // The folder name is lossy (queue.1 and queue-1 share one), so each entry says where it ran.
       if (entry?.type !== 'assistant' || (entry.cwd !== folder && !String(entry.cwd).startsWith(folder + '/'))) continue;
       const time = Date.parse(entry.timestamp) || 0;
-      for (const block of Array.isArray(entry.message?.content) ? entry.message.content : []) {
+      for (const block of Array.isArray(entry.message?.content) ? [...entry.message.content].reverse() : []) {
         // Removed before anything is cut: half a secret would not match.
         if (block?.type === 'text') {
           const text = redact(block.text, known).trim();

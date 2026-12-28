@@ -23,7 +23,7 @@ function readIssue(state, { repo, number }, { dir = q.STATE_DIR, login = q.DEPS.
     const query = `query { repository(owner: "${q.OWNER}", name: "${repo}") { issue(number: ${Number(number)}) {
       title url state labels(first:100){nodes{name}} timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name updatedAt}}}}
       comments(last:100){nodes{body createdAt viewerDidAuthor includesCreatedEdit}}
-      closedByPullRequestsReferences(first:100,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number url state createdAt mergedAt}} } } }`;
+      closedByPullRequestsReferences(first:100,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number url state createdAt mergedAt repository{nameWithOwner}}} } } }`;
     const issue = q.api(run, 'graphql', '-f', `query=${query}`).data.repository.issue;
     if (!issue) throw new Error('Issue not found');
     Object.assign(result, { title: issue.title, url: issue.url, state: issue.state });
@@ -31,7 +31,9 @@ function readIssue(state, { repo, number }, { dir = q.STATE_DIR, login = q.DEPS.
     for (const c of issue.comments?.nodes || []) if (c.viewerDidAuthor && !c.includesCreatedEdit && /^<!-- queue-(handoff|done:)/.test(c.body))
       add(c.createdAt, 'handoff', c.body.startsWith('<!-- queue-handoff') ? 'Handed off' : 'Work finished', c.body);
     if (issue.closedByPullRequestsReferences?.pageInfo?.hasNextPage) result.errors.push('GitHub: more than 100 pull requests; history is incomplete');
-    for (const reference of issue.closedByPullRequestsReferences?.nodes || []) {
+    // A PR of another repo can close this issue; its number would read the wrong PR here.
+    const own = (issue.closedByPullRequestsReferences?.nodes || []).filter(p => (p.repository?.nameWithOwner ?? `${q.OWNER}/${repo}`) === `${q.OWNER}/${repo}`);
+    for (const reference of own) {
       let pr = reference;
       add(pr.createdAt, 'pr', `PR #${pr.number} opened`);
       try {
@@ -68,7 +70,7 @@ function readIssue(state, { repo, number }, { dir = q.STATE_DIR, login = q.DEPS.
   } catch (e) { result.errors.push('GitHub: ' + q.firstLine(e)); }
   result.events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   // Redact before truncating bodies and before returning any data.
-  const clean = value => typeof value === 'string' ? redact(value, known) : Array.isArray(value) ? value.map(clean) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k,v]) => [k, clean(v)])) : value;
+  const clean = value => typeof value === 'string' ? redact(value, known) : Array.isArray(value) ? value.map(clean) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k,v]) => [k, k === 'url' && String(v).startsWith('https://github.com/') ? v : clean(v)])) : value;
   const safe = clean(result);
   for (const pr of safe.prs) for (const review of pr.reviews) review.body = review.body.slice(0, 4000);
   for (const event of safe.events) event.detail = event.detail.slice(0, 4000);

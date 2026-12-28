@@ -370,7 +370,7 @@ async function refreshLog() {
 function routeIssue() {
   if(typeof location==='undefined')return;
   const match=/^#issue\/([\w.-]+)\/([1-9]\d*)$/.exec(location.hash);
-  if(!match) { if(activeIssue) { activeIssue=''; issueVersion++; $('issue-view').hidden=true; $('board-view').hidden=false } return }
+  if(!match) { if(activeIssue) { activeIssue=''; issueVersion++; $('issue-view').hidden=true; $('board-view').hidden=$('nav-settings').classList.contains('selected') } return }
   const key=match[1]+'#'+match[2]; $('board-view').hidden=true; $('settings-view').hidden=true; $('issue-view').hidden=false;
   if(activeIssue===key)return;
   activeIssue=key; issueVersion++; $('issue-title').textContent='Reading issue…'; $('issue-state').textContent=key; $('issue-errors').textContent='';
@@ -468,6 +468,7 @@ function card(i) {
   }
   [i.column]));
   if(why.textContent.length>200)why.textContent=why.textContent.slice(0,200)+'…';
+  issueText(why,why.textContent,current?.repos||[]);
   why.className='reason';
   const bottom=el('div');
   bottom.className='card-bottom meta';
