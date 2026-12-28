@@ -12,13 +12,13 @@ assert(marker > 0);
 const tail = installer.slice(marker);
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-'));
 fs.mkdirSync(path.join(home, '.claude'));
-const run = (settings, env = {}) => {
+const run = (settings, env = {}, status = 0) => {
   const file = path.join(home, '.claude', 'settings.json');
   fs.rmSync(file, { force: true });
   if (settings !== undefined) fs.writeFileSync(file, typeof settings === 'string' ? settings : JSON.stringify(settings));
   const r = spawnSync('/bin/bash', ['-c', `set -eu\nrepo="$1"\n${tail}`, 'bash', repo],
     { env: { ...process.env, HOME: home, USERPROFILE: home, ...env }, encoding: 'utf8' });
-  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.status, status, r.stderr);
   return r.stderr;
 };
 const example = () => structuredClone(require('../settings.hooks.json'));
@@ -36,10 +36,10 @@ for (const [name, settings] of Object.entries({
   'wrong matcher': changed(gate => { gate.matcher = 'Write'; }),
   'wrong event': { hooks: { PostToolUse: example().hooks.PreToolUse } },
   disabled: { ...example(), disableAllHooks: true },
-})) assert.match(run(settings), /WARNING: HOOKS ARE NOT SET UP/, name);
-const noNudge = run(changed((gate, nudge) => { nudge.hooks = []; }));
+})) assert.match(run(settings, {}, 1), /WARNING: HOOKS ARE NOT SET UP/, name);
+const noNudge = run(changed((gate, nudge) => { nudge.hooks = []; }), {}, 1);
 assert.match(noNudge, /agy-nudge\.js is not registered/);
 assert.doesNotMatch(noNudge, /merge-gate\.js is not/);
-assert.match(run(example(), { PATH: '/bin' }), /WARNING/, 'node missing'); // /bin has cat but no node
+assert.match(run(example(), { PATH: '/bin' }, 1), /WARNING/, 'node missing'); // /bin has cat but no node
 fs.rmSync(home, { recursive: true });
 console.log('ok');

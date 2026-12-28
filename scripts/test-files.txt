@@ -20,3 +20,4 @@ claude/skills/antigravity/scripts/agy.test.js
 claude/skills/codex/scripts/codex.test.js
 claude/skills/limits/scripts/limits.test.js
 claude/skills/review-pr/review.test.js
+scripts/install.test.js
