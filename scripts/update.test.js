@@ -181,6 +181,17 @@ async function integration() {
   fs.copyFileSync(path.join(__dirname, 'update.js'), stable);
   assert.strictEqual(await require(stable).main([next], d), 0, messages.join('\n'));
   assert(fs.statSync(stable).size > 1000);
+  // Stopped while it waited: the run again really switches, and a pause made since is left alone.
+  const stopped = JSON.parse(fs.readFileSync(journalFile));
+  delete stopped.target; delete stopped.previous;
+  Object.assign(stopped, { inProgress: false, pausedByUpdate: true });
+  fs.writeFileSync(journalFile, JSON.stringify(stopped));
+  fs.writeFileSync(queueState, JSON.stringify({ paused: true, streak: [] }));
+  const where = path.basename(fs.realpathSync(current)), switches = messages.length;
+  assert.strictEqual(await main([where], d), 0, messages.join('\n'));
+  assert(messages.slice(switches).includes(`Updated to ${where}`));
+  assert.strictEqual(JSON.parse(fs.readFileSync(queueState)).paused, true);
+  fs.writeFileSync(queueState, JSON.stringify({ paused: false, streak: [] }));
   const finalJournal = JSON.parse(fs.readFileSync(journalFile));
   finalJournal.previous = third; fs.writeFileSync(journalFile, JSON.stringify(finalJournal));
   fs.writeFileSync(queueState, JSON.stringify({ paused: false, streak: ['a', 'b', 'c'] }));

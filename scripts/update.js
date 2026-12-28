@@ -14,7 +14,7 @@ const request = token => new Promise((resolve, reject) => {
   const req = http.get('http://127.0.0.1:47620/api/version', { headers: { Authorization: `Bearer ${token}` }, timeout: 2000 }, res => {
     let body = ''; res.on('data', chunk => { body += chunk; }); res.on('end', () => resolve({ status: res.statusCode, body }));
   });
-  req.on('timeout', () => req.destroy()); req.on('error', reject);
+  req.on('timeout', () => req.destroy(new Error('timeout'))); // without an error it would never settle req.on('error', reject);
 });
 async function main(args, deps = {}) {
   const log = deps.log || console.log, run = deps.run || defaultRun, sleep = deps.sleep || (ms => new Promise(r => setTimeout(r, ms)));
@@ -28,7 +28,7 @@ async function main(args, deps = {}) {
     log('usage: node update.js <40-hex sha> [--fail-check] | rollback'); return 1;
   }
   if (platform !== 'darwin') { log('macOS only'); return 1; }
-  let locked = false, journal = {}, switched = false, firstCurrent = false, oldRoot = '', rollbackTarget, priorPrevious;
+  let locked = false, journal = {}, switched = false, firstCurrent = false, oldRoot = '', rollbackTarget, priorPrevious, drained;
   const save = () => atomic(journalFile, JSON.stringify(journal, null, 2) + '\n');
   const runAt = (cmd, argv, cwd, opts) => run(cmd, argv, { cwd, env: { ...process.env, HOME: home, USERPROFILE: home }, ...opts });
   const state = () => JSON.parse(read(path.join(queue, 'state.json')));
@@ -49,12 +49,13 @@ async function main(args, deps = {}) {
   const pause = (action, root = current) => runAt(process.execPath, [path.join(root, 'claude/queue/queue.js'), action], root);
   const restore = () => {
     if (journal.pausedByUpdate) {
-      if ((state().streak || []).length < 3) pause('resume'); else log('Queue stays paused: failure streak has at least 3 entries');
+      if ((state().streak || []).length < 3) pause('resume', switched ? current : drained); else log('Queue stays paused: failure streak has at least 3 entries');
       journal.pausedByUpdate = false; save();
     }
   };
   const idle = root => state().paused && !names(root).length;
   const drain = async (root = current) => {
+    drained = root;
     names(root);
     if (!state().paused) { journal.pausedByUpdate = true; save(); pause('pause', root); }
     for (let elapsed = 0; ; elapsed += 30000) {
@@ -77,7 +78,7 @@ async function main(args, deps = {}) {
   // Always unloaded and loaded again: only that makes launchd read a plist the installer rewrote, even one it half-finished.
   const restart = async () => {
     if (!journal.uiLoaded) { log('Queue page is not running; skipping page check'); return; }
-    if (isLoaded()) launch('bootout', job);
+    if (isLoaded()) try { launch('bootout', job); } catch {} // if it is still loaded, the bootstrap below fails
     let error;
     for (let i = 0; i < 30; i++) { try { launch('bootstrap', domain, uiPlist); return; } catch (e) { error = e; await sleep(1000); } } // bootout finishes later
     throw error;
@@ -127,6 +128,11 @@ async function main(args, deps = {}) {
     locked = true;
     if (exists(journalFile)) journal = JSON.parse(read(journalFile));
     let old = shaOfCurrent();
+    // Left by a run stopped while it waited: the pause may be yours by now, so it is not lifted for you.
+    if (journal.pausedByUpdate && !journal.inProgress) {
+      journal.pausedByUpdate = false; save();
+      if (state().paused) log('The queue is already paused (an interrupted update may have done it) and stays paused: "queue resume"');
+    }
     if (args[0] === 'rollback') {
       const target = journal.inProgress ? journal.recover : journal.previous;
       if (!old || !SHA.test(target || '') || !fs.existsSync(path.join(live, target))) throw new Error('no previous live copy');
@@ -142,7 +148,8 @@ async function main(args, deps = {}) {
     }
     const target = args[0];
     if (journal.inProgress) throw new Error('unfinished switch: run rollback first');
-    if (old === target) { log('Already current'); return 0; }
+    // Without a journalled switch, "current" was only prepared: nothing reads it yet.
+    if (old === target && journal.target) { log('Already current'); return 0; }
     const ci = JSON.parse(runAt('gh', ['api', `repos/Haiethan1/agent-setup/actions/runs?head_sha=${target}&event=push&branch=main&per_page=100`]));
     const runs = ci.workflow_runs.filter(r => r.path === WORKFLOW).sort ( (a, b) => (b.run_number || 0) - (a.run_number || 0));
     if (!runs.length || runs[0].status !== 'completed' || runs[0].conclusion !== 'success') throw new Error('CI is not green');
@@ -171,6 +178,7 @@ async function main(args, deps = {}) {
       point(old); firstCurrent = true;
     } else oldRoot = journal.oldRoot || '';
     if (old !== target) { fs.rmSync(dest, { recursive: true, force: true }); fs.renameSync(staged, dest); }
+    else fs.rmSync(staged, { recursive: true, force: true });
     keep(__filename);
     await drain();
     journal.uiLoaded = isLoaded(); save();
