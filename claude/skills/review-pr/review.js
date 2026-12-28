@@ -20,6 +20,7 @@ const RECORD_RULE = [
   '- Already there before this PR, an ordinary bug: does not block. Put these after the rest of the review, under a line that is exactly ALREADY-THERE.',
   '- Already there, a security or data-loss problem: does not block and must never be posted by you or any agent (only the owner may file it, on a private repo). Put these last, under a line that is exactly PRIVATE-FINDING.',
   'Do not write either of those two marker words for any other reason.',
+  'Leave out any section that has nothing to put in it.',
 ].join('\n');
 
 // gh is called directly, not through a shell, so no output filter can condense a diff.
@@ -142,18 +143,34 @@ function verdictEvent(review, partial) {
 }
 
 // What of a review may be posted: everything above the first marker, plus the closing line. `secret`: it flags an
-// old security or data-loss problem, so nothing of it may be posted unread. Any mention counts.
+// old security or data-loss problem, so nothing of it may be posted unread. Only a single empty section is exempt.
 function publicPart(review) {
   const lines = review.split(lineBreak);
   const bare = line => withoutControls(line.normalize('NFKC')).replace(/[*_`~\\]/g, '');
   // Near misses count (other dashes, "_", a space): when in doubt it is not posted.
   const loose = /private[^\p{L}\p{N}]{0,3}finding/iu; // as typed, and without its decoration
   const flags = line => loose.test(line.normalize('NFKC')) || loose.test(bare(line));
-  const old = line => /^[\W\d_]*already[\W_]*there\b/i.test(bare(line));
-  const at = lines.findIndex(line => flags(line) || old(line));
-  const secret = lines.some(flags);
+  const old = line => {
+    if (!/^[\W\d_]*already[\W_]*there\b/i.test(bare(line))) return false;
+    const prose = /^[ \t]*(?:-[ \t]+)?(already[ \t]+there)[ \t]+[\p{L}\p{N}][^*_`~\\<>\[\]]*[.!?][ \t]*$/iu.exec(line);
+    return !prose || prose[1] === prose[1].toUpperCase() || line !== withoutControls(line);
+  };
+  const closingLine = /^VERDICT: (ok|changes needed)$/;
+  const privateAt = lines.findIndex(flags);
+  let secret = privateAt >= 0;
+  if (secret) {
+    const marker = lines[privateAt];
+    const rest = lines.slice(privateAt + 1);
+    const markerOnly = /^[ \t]*(?:(?:[>#+-]+|\d+[.)])[ \t]+)*private[\p{Dash} \t]{0,3}finding[ \t]*:?[ \t]*$/iu;
+    const blankOrNone = /^[ \t]*(?:(?:[-+*][ \t]+)?none\.?)?[ \t]*$/i;
+    if (!rest.some(flags) && marker === withoutControls(marker) && markerOnly.test(bare(marker)) &&
+        rest.some(line => closingLine.test(line)) && rest.every(line => blankOrNone.test(line) || closingLine.test(line))) {
+      secret = false;
+    }
+  }
+  const at = lines.findIndex((line, index) => (secret && index === privateAt) || old(line));
   if (at < 0) return { secret, text: review };
-  const closing = lines.slice(at).filter(line => /^VERDICT: (ok|changes needed)$/.test(line.trim())).pop();
+  const closing = lines.slice(at).filter(line => closingLine.test(line.trim())).pop();
   return { secret, text: [...lines.slice(0, at), ...(closing ? [closing] : [])].join('\n') };
 }
 
