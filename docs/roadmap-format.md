@@ -60,7 +60,7 @@ Agents create most issues, so each repo's `AGENTS.md` carries the planning rules
 - Search open and closed issues first.
 - Write the problem, then `## Done when`. Where the owner must decide something, make that an item.
 - The owner asked for the work: add it to the release they name (the active one only if they say so). If they named none, propose an upcoming one and ask.
-- Found by the agent (follow-up, bug, idea). Unattended workers write findings only to the local leftovers file named in the run message. Attended agents tell the owner in the session. Agents never post or file security or data-loss findings on GitHub. For other findings, suggest a release for the backlog.
+- Found by the agent (follow-up, bug, idea). Unattended workers write findings only to the local leftovers file named in the run message. Attended agents tell the owner in the session. Agents never post or file security or data-loss findings on GitHub. Leave other findings in the backlog and say which release they would fit.
 - If it looks like an urgent prod bug, say so at once and ask the owner to label it.
 - A new release (next minor version, listed on the umbrella) only when the owner agrees. Closing a release is the owner's.
 - Agents never add `urgent`. They add `agent:ready` only through the owner's `ready-release` skill, after the owner approves the list.

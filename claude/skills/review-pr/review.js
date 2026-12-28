@@ -152,8 +152,9 @@ function publicPart(review) {
   const flags = line => loose.test(line.normalize('NFKC')) || loose.test(bare(line));
   const old = line => {
     if (!/^[\W\d_]*already[\W_]*there\b/i.test(bare(line))) return false;
-    const prose = /^[ \t]*(?:-[ \t]+)?(already[ \t]+there)[ \t]+[\p{L}\p{N}][^*_`~\\<>\[\]]*[.!?][ \t]*$/iu.exec(line);
-    return !prose || prose[1] === prose[1].toUpperCase() || line !== withoutControls(line);
+    // Only "Already there is/are a|an|no …": anything looser also reads as a label over old findings.
+    const prose = /^[ \t]*(?:-[ \t]+)?(already[ \t]+there)[ \t]+(?:is|are)[ \t]+(?:a|an|no)[ \t][^:*_`~\\<>\[\]]*[.!?][ \t]*$/i.exec(line);
+    return !prose || prose[1] === prose[1].toUpperCase() || /before this PR/i.test(line) || line !== withoutControls(line);
   };
   const closingLine = /^VERDICT: (ok|changes needed)$/;
   const privateAt = lines.findIndex(flags);
@@ -164,7 +165,7 @@ function publicPart(review) {
     const markerOnly = /^[ \t]*(?:(?:[>#+-]+|\d+[.)])[ \t]+)*private[\p{Dash} \t]{0,3}finding[ \t]*:?[ \t]*$/iu;
     const blankOrNone = /^[ \t]*(?:(?:[-+*][ \t]+)?none\.?)?[ \t]*$/i;
     if (!rest.some(flags) && marker === withoutControls(marker) && markerOnly.test(bare(marker)) &&
-        rest.some(line => closingLine.test(line)) && rest.every(line => blankOrNone.test(line) || closingLine.test(line))) {
+        rest.some(line => /none/i.test(line)) && rest.some(line => closingLine.test(line)) && rest.every(line => blankOrNone.test(line) || closingLine.test(line))) {
       secret = false;
     }
   }
