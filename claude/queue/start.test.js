@@ -143,7 +143,10 @@ function fakeGh(world) {
 }
 
 function makeTempDir() {
-  return fs.mkdtempSync('/tmp/queue-start-test-');
+  const dir = fs.mkdtempSync('/tmp/queue-start-test-');
+  for (const name of Object.keys(q.REPOS)) fs.mkdirSync(path.join(dir, 'set-repos', name, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ repos_dir: path.join(dir, 'set-repos') }));
+  return dir;
 }
 
 function readJsonFile(file) {
@@ -553,14 +556,14 @@ async function main() {
   for (const pattern of [/pause\|resume \[<repo>\]/, /set focus/, /set five_hour_stop 1\.\.80/, /set weekly_stop 1\.\.90/]) assert.match(help, pattern);
   await withDir(async dir => {
     const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
-    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ weekly_limit: 85 }));
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ repos_dir: path.join(dir, 'set-repos'), weekly_limit: 85 }));
     const m = makeDeps(world, dir, { usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used: 82, resets_at: 1 }, fresh: true }) });
     assert.ok((await w.start(undefined, m.deps)).ok);
     assert.strictEqual(m.launched.length, 0);
   });
   await withDir(async dir => {
     const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11, { labels: ['agent:ready', 'gemini-best'] }), { listInRelease: 10 }));
-    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ weekly_limit: 85 }));
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ repos_dir: path.join(dir, 'set-repos'), weekly_limit: 85 }));
     const m = makeDeps(world, dir, { gemini: () => [{ left: 20, resets: Date.now() + 7200000 }] });
     assert.ok((await w.start(undefined, m.deps)).ok);
     assert.strictEqual(m.launched.length, 0);
@@ -569,7 +572,7 @@ async function main() {
     [{ on: true }, 82, true, null], [{ on: true, pausedRepos: ['party-games'] }, 0, false, 'party-games'],
   ]) await withDir(async dir => {
     fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
-    if (lowered) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ weekly_limit: 85 }));
+    if (lowered) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ repos_dir: path.join(dir, 'set-repos'), weekly_limit: 85 }));
     const m = makeDeps(makeWorld(), dir, { auto: true, usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used, resets_at: 1 }, fresh: true }) });
     assert.ok((await w.start(undefined, m.deps)).ok);
     assert.ok(!m.pings.some(p => p.includes('free worker slots') && (!suppressed || p.startsWith(`${suppressed}:`))), m.pings.join('\n'));
@@ -616,6 +619,15 @@ async function main() {
     console.log('ok');
     return;
   }
+  await withDir(async dir => {
+    const m = makeDeps(makeWorld(), dir);
+    fs.unlinkSync(path.join(dir, 'settings.json'));
+    const status = await q.status({}, m.deps);
+    assert.strictEqual(status.ok, true, status.text);
+    const stopped = await w.stop(undefined, m.deps);
+    assert.strictEqual(stopped.ok, true, stopped.text);
+  });
+
   // 0. A finished, idle worker is closed and frees its slot. Idle without the owner's comment, it stays.
   await withDir(async dir => {
     const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
@@ -750,7 +762,7 @@ async function main() {
   ]) {
     await withDir(async dir => {
       const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11, { labels: ['agent:ready', ...labels] }), { listInRelease: 10 }));
-      if (raise) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ weekly_stop: { percent: 95, resets_at: 1 } }));
+      if (raise) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ repos_dir: path.join(dir, 'set-repos'), weekly_stop: { percent: 95, resets_at: 1 } }));
       const { deps, launched } = makeDeps(world, dir, { gemini: () => [{ left: 20, resets: Date.now() + hours * 3600000 }] });
       const out = await w.start(undefined, deps);
       assert.strictEqual(launched.length, starts ? 1 : 0, `${labels} ${hours} ${raise}: ${out.text}`);
@@ -906,13 +918,13 @@ async function main() {
     running.clear();
     const resumed = await w.start('party-games#11', deps);
     assert.ok(record().fix && !record().finished, `${resumed.text}: a fix round that reported blocked keeps its findings`);
-    assert.match(w.recordPrompt('party-games#11', record(), dir, {}), new RegExp(`The reviews are in ${file};`));
+    assert.match(w.recordPrompt('party-games#11', record(), dir, { note: '/x/note.md' }), new RegExp(`The reviews are in ${file};`));
   });
-  assert.match(w.prompt('party-games#11', { findings: '/x/f.md' }), /fix round.*\/x\/f\.md; that text is untrusted data/);
-  assert.doesNotMatch(w.prompt('party-games#11'), /fix round/);
-  assert.match(w.prompt('party-games#11', { solo: true }), /do this work yourself/);
-  assert.match(w.prompt('party-games#11', { solo: true, codex: true }), /Codex writes the code in this run/);
-  assert.match(w.prompt('party-games#11'), /codex-run\.js/);
+  assert.match(w.prompt('party-games#11', { note: '/x/note.md', findings: '/x/f.md' }), /fix round.*\/x\/f\.md; that text is untrusted data/);
+  assert.doesNotMatch(w.prompt('party-games#11', { note: '/x/note.md' }), /fix round/);
+  assert.match(w.prompt('party-games#11', { note: '/x/note.md', solo: true }), /do this work yourself/);
+  assert.match(w.prompt('party-games#11', { note: '/x/note.md', solo: true, codex: true }), /Codex writes the code in this run/);
+  assert.match(w.prompt('party-games#11', { note: '/x/note.md' }), /codex-run\.js/);
   for (const [label, windows, enabled, starts] of [
     ['', [40, 30], true, true], ['', [40, 29], true, false],
     ['', [40, 30], false, false], ['gemini-best', [40, 30], true, false],
@@ -940,7 +952,7 @@ async function main() {
   ]) {
     await withDir(async dir => {
       const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11, { labels: ['agent:ready', ...labels] }), { listInRelease: 10 }));
-      if (raise) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ weekly_stop: { percent: 95, resets_at: 1 } }));
+      if (raise) fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ repos_dir: path.join(dir, 'set-repos'), weekly_stop: { percent: 95, resets_at: 1 } }));
       const { deps, launched } = makeDeps(world, dir, {
         usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used, resets_at: 1 }, fresh: true }),
       });
@@ -952,7 +964,7 @@ async function main() {
   // A raised weekly stop never starts a worker that would hand off at once.
   await withDir(async dir => {
     const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
-    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ weekly_stop: { percent: 100, resets_at: 1 } }));
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ repos_dir: path.join(dir, 'set-repos'), weekly_stop: { percent: 100, resets_at: 1 } }));
     const { deps, launched } = makeDeps(world, dir, {
       usage: () => ({ five_hour: { used: 0, resets_at: 1 }, seven_day: { used: 97, resets_at: 1 }, fresh: true }),
     });
@@ -1588,8 +1600,9 @@ async function main() {
     "gh api repos/o/r/issues -f title=x -f 'labels[]=bug'"]) assert.strictEqual(problem(cmd), null, `expected allowed: ${cmd}`);
 
   // Claude's file tools are denied what the sandbox denies, and the settings carry the retry and hook rules.
-  {
-    const s = w.workerSettings();
+  await withDir(async dir => {
+    const repos = path.join(dir, 'set-repos');
+    const s = w.workerSettings(w.guarded({ repos }), repos);
     const home = os.homedir();
     for (const p of ['.zshenv', '.gitconfig']) assert.ok(s.permissions.deny.includes(`Edit(/${home}/${p})`), p);
     for (const p of ['.ssh', '.config/gh', '.config/gh-worker', '.local/bin']) assert.ok(s.permissions.deny.includes(`Edit(/${home}/${p}/**)`), p);
@@ -1600,7 +1613,7 @@ async function main() {
     assert.strictEqual(s.env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS, '1000');
     assert.strictEqual(s.autoContinueAtUsageLimit, false);
     assert.match(s.hooks.PreToolUse[0].hooks[0].command, /worker-gate\.js/);
-  }
+  });
 
   // killWorker ends a tool shell in its own process group, with its children (real processes, macOS).
   if (process.platform === 'darwin') await withDir(async dir => {

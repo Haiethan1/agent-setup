@@ -13,6 +13,11 @@ const secret = path.join(process.env.HOME, '.config', 'gh-worker', 'hosts.yml');
 fs.mkdirSync(path.dirname(secret), { recursive: true });
 fs.writeFileSync(secret, 'token');
 const { together } = require('./together');
+const repos = path.join(tmp, 'repos');
+for (const name of Object.keys(require('./queue').REPOS)) fs.mkdirSync(path.join(repos, name, '.git'), { recursive: true });
+const state = path.join(process.env.HOME, '.claude', 'queue');
+fs.mkdirSync(state, { recursive: true });
+fs.writeFileSync(path.join(state, 'settings.json'), JSON.stringify({ repos_dir: repos }));
 
 const repo = path.join(tmp, 'repo');
 const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };

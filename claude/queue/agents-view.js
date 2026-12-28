@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Report what instruction files, skills, and MODEL settings each agent sees on disk.
 // Usage: node claude/queue/agents-view.js [--json]
-const { execFileSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { REPOS } = require('./queue');
 
@@ -15,14 +14,11 @@ function isEnvFile(p) {
 // Only these are opened to look for more imports; an extensionless file could be a private key.
 const isText = p => ['.md', '.markdown', '.txt'].includes(path.extname(p).toLowerCase());
 
-function defaultRepos(root = ROOT) {
-  let base;
+function defaultRepos(root = ROOT, home = os.homedir()) {
   try {
-    const common = execFileSync('git', ['-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    base = path.dirname(path.dirname(common));
-  } catch { base = path.dirname(root); }
-  return [...new Set([root, ...Object.keys(REPOS).map(name => path.join(base, name))])];
+    const base = require('./workers').reposDir(path.join(home, '.claude', 'queue'));
+    return [...new Set([root, ...Object.keys(REPOS).map(name => path.join(base, name))])];
+  } catch { return [root]; }
 }
 
 function checkFile(file, { noSymlink = false } = {}) {
@@ -167,7 +163,7 @@ function readWrapperModel(file, re) {
   }
 }
 
-function agentsView(home = os.homedir(), repos = defaultRepos(), { root = ROOT } = {}) {
+function agentsView(home = os.homedir(), repos = defaultRepos(ROOT, home), { root = ROOT } = {}) {
   const flags = [];
   const flag = (kind, message) => flags.push({ kind, message: clean(message) });
   const checkAgy = (label, model) => {

@@ -4,6 +4,13 @@ const assert = require('assert');
 const { execFileSync } = require('child_process');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { REPOS, Refused, limitedLogin, globs, quickCheck, lock, merge } = require('./queue');
+const fixtureRepos = path.join(process.env.HOME, 'repos');
+for (const name of Object.keys(REPOS)) fs.mkdirSync(path.join(fixtureRepos, name, '.git'), { recursive: true });
+const fixtureState = path.join(process.env.HOME, '.claude', 'queue'), fixtureSettings = path.join(fixtureState, 'settings.json');
+fs.mkdirSync(fixtureState, { recursive: true });
+fs.writeFileSync(fixtureSettings, JSON.stringify({ repos_dir: fixtureRepos }));
+// Ahead of test-home's check; rmdir fails on anything else left behind, so that is still caught.
+process.prependListener('exit', () => { try { fs.unlinkSync(fixtureSettings); fs.rmdirSync(fixtureState); } catch { /* reported by test-home */ } });
 const { runGemini, runCodex, agySync, asksOwner, secondReviewers, reviewHead, recordFile, readRecord } = require('./reviews');
 const { runReviewer } = require('../skills/review-pr/review');
 
