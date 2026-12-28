@@ -176,6 +176,26 @@ function issueQuery(query) {
   return Object.hasOwn(q.REPOS, repo) && /^[1-9]\d{0,8}$/.test(number) ? { repo, number: Number(number), key: repo + '#' + number } : null;
 }
 
+function parseStatus(status) {
+  const text = typeof status?.text === 'string' ? status.text : '';
+  if (status?.ok === false || !/^Focus: .*; paused repos: .*$/m.test(text) || !/^Limits: 5-hour .*; weekly .*$/m.test(text) || !/^(?:Would run, in this order, .*|Nothing would run\.)$/m.test(text)) return { error: text || 'Status report unavailable.' };
+  const result = { releases: [], wouldRun: [], notRunning: [], messages: [] };
+  let section = '';
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let m;
+    if ((m = /^Focus: (.*); paused repos: (.*)$/.exec(line))) { result.focus = m[1]; result.pausedRepos = m[2]; }
+    else if ((m = /^Limits: 5-hour (.*); weekly (.*)$/.exec(line))) { result.fiveHour = m[1]; result.weekly = m[2]; }
+    else if ((m = /^Would run, in this order, (\d+) at a time \(nothing is started\):$/.exec(line))) { result.workers = Number(m[1]); section = 'wouldRun'; }
+    else if (line === 'Nothing would run.') { result.nothing = true; section = ''; }
+    else if (line === 'Not running:') section = 'notRunning';
+    else if ((m = /^  (?:\d+\. )?([\w.-]+#[1-9]\d*)  (.*?)  \| (.*)$/.exec(line)) && section) result[section].push({ key: m[1], reason: m[2], title: m[3] });
+    else if (/^[\w.-]+: (?:active release #\d+ .*|no open release)$/.test(line)) result.releases.push(line);
+    else result.messages.push(line);
+  }
+  return result;
+}
+
 function server({ secret, dir = q.STATE_DIR, home = os.homedir(), run = cli, rows = rowsInThread, limits = readLimits, liveCount = countInThread, board = boardInThread, logThread = logInThread, page = path.join(__dirname, 'ui.html') }) {
   const expected = digest(`Bearer ${secret}`);
   const issueCache = new Map(), logReads = new Map();
@@ -222,7 +242,7 @@ function server({ secret, dir = q.STATE_DIR, home = os.homedir(), run = cli, row
           count == null && 'Limit state unknown: could not read running workers'].filter(Boolean).join('. ') || null;
         // A browser on this Mac must not keep the token: workers can read its files.
         const local = req.socket.remoteAddress === req.socket.localAddress;
-        return send(res, 200, { version: VERSION, local, on: Boolean(state.on), paused: Boolean(state.paused), settings, repos: Object.keys(q.REPOS), workers: list, status: plan, limits: readings, limitGate: gate, board: boardRows, reading: usage.busy() || releases.busy() });
+        return send(res, 200, { version: VERSION, local, on: Boolean(state.on), paused: Boolean(state.paused), settings, repos: Object.keys(q.REPOS), workers: list, status: plan, statusReport: parseStatus(plan), mergeEnabled: Object.fromEntries(Object.entries(q.REPOS).map(([name, repo]) => [name, repo.merge !== false])), limits: readings, limitGate: gate, board: boardRows, reading: usage.busy() || releases.busy() });
       }
       if (req.method === 'GET' && url === '/api/issue') {
         const issue = issueQuery(query);
@@ -275,7 +295,7 @@ function oldWorkers(names, dir = q.STATE_DIR, port = w.UI_PORT) {
   });
 }
 
-module.exports = { token, stage, workerRows, branchOf, server, oldWorkers, problem };
+module.exports = { token, stage, workerRows, branchOf, server, oldWorkers, problem, parseStatus };
 
 if (!isMainThread && workerData?.issue) parentPort.postMessage(require('./issue').readIssue(workerData.state, workerData.issue, { dir: workerData.dir, known: workerData.known }));
 if (!isMainThread && workerData?.log) parentPort.postMessage(issueLog.readLog(workerData.log));

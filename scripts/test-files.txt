@@ -17,6 +17,7 @@ claude/queue/tidy.test.js
 claude/queue/together.test.js
 claude/queue/issue.test.js
 claude/queue/ui-limits.test.js
+claude/queue/ui-pages.test.js
 claude/queue/ui.test.js
 claude/queue/waiting.test.js
 claude/skills/antigravity/scripts/agy.test.js
