@@ -22,12 +22,13 @@ function presentation(issue, worker, live, readiness, queue = {}) {
   if (readiness) {
     if (worker && !worker.finished) return { column: 'in review', reason: 'Waiting for the worker to finish', agent, since };
     const info = text => text === 'already sent back once for an automatic fix round' || text === 'queue merge refuses this repo';
-    const facts = (readiness.facts || []).filter(text => !info(text) && text !== 'protected files: could not check' && text !== 'opened by unknown');
+    const facts = (readiness.facts || []).filter(text => !info(text) && text !== 'draft' && text !== 'protected files: could not check' && text !== 'opened by unknown');
     if (facts.length || readiness.owner || readiness.asked) return { column: 'waiting on the owner', reason: [...facts, readiness.owner, readiness.asked].filter(Boolean).join('; '), action: 'pr', agent, since };
     const statuses = readiness.status || [];
-    const unknown = text => /could not (?:be read|read|check|be verified)|has not worked out whether it merges|cannot show that only/.test(text);
-    const problems = statuses.filter(text => !unknown(text) && text !== 'PR is not eligible for queue merge');
+    const unknown = text => /could not (?:be read|read|check|be verified)|has not worked out whether it merges|cannot show that only/.test(text) || /^CI is not green: .+ is (?:in_progress|queued|pending|waiting|requested)$/.test(text) || text.startsWith('CI has no successful run of:');
+    const problems = statuses.filter(text => !unknown(text) && text !== 'PR is not eligible for queue merge' && text !== 'Draft PR');
     if (problems.length) return { column: 'waiting on the owner', reason: problems.join('; '), action: 'pr', agent, since };
+    if (statuses.includes('Draft PR')) return { column: 'in review', reason: 'Draft PR', agent, since };
     if (!Array.isArray(readiness.status) || !Array.isArray(readiness.facts) || !Array.isArray(readiness.recorded) || statuses.some(unknown)) return { column: 'in review', reason: statuses.join('; ') || 'PR readiness could not be read', agent, since };
     const reviewed = readiness.recorded.some(([who, record]) => who === 'Claude' && record?.ok) && readiness.recorded.some(([who, record]) => ['Gemini', 'Codex'].includes(who) && record?.ok) && !readiness.recorded.some(([, record]) => !record?.ok);
     if (!reviewed) return queue.scheduled ? { column: 'in review', reason: 'Waiting for both recorded reviews', agent, since } : { column: 'waiting on the owner', reason: 'No queue merge is scheduled: check its reviews, then merge it' + (statuses.length ? '; ' + statuses.join('; ') : ''), action: 'pr', agent, since };
@@ -121,7 +122,8 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
         } else {
           const reasons = prs.flatMap(pr => [...waiting.whyFacts(run, `${q.OWNER}/${name}`, config, pr), ...waiting.extractSections(pr.body).needs]).filter(r => r.trim() && !/^\s*(?:[-*+]\s*)?(?:none|n\/a|nothing)\.?\s*$/i.test(r) && r !== 'already sent back once for an automatic fix round' && r !== 'queue merge refuses this repo');
           unknown = reasons.filter(r => r === 'protected files: could not check' || r === 'opened by unknown');
-          const ownerReasons = reasons.filter(r => !unknown.includes(r));
+          const ownerReasons = reasons.filter(r => !unknown.includes(r) && r !== 'draft');
+          if (ownerReasons.length && reasons.includes('draft')) ownerReasons.unshift('draft');
           if (ownerReasons.length && (!worker || worker.finished)) { facts.waiting = true; reason = [issue.why, ...ownerReasons, ...unknown].filter(Boolean).join('; '); }
           facts.working = issue.status === 'Reviewing';
         }
@@ -135,7 +137,10 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
             const check = result.data?.repository?.[`p${pr.number}`];
             if (!check?.latestOpinionatedReviews?.pageInfo || check.latestOpinionatedReviews.pageInfo.hasNextPage || !Array.isArray(check.latestOpinionatedReviews.nodes)) throw Error('reviews could not be read');
             readiness = waiting.prReadiness({ run, repo: `${q.OWNER}/${name}`, config, pr, full, check, validName: /^[A-Za-z0-9_.-]+$/.test(name), validNumber: n => Number.isSafeInteger(n) && n > 0, readRecord, reviewDir });
-            if (full.draft || config.merge === false || full.user?.login !== q.OWNER || full.head?.repo?.full_name !== `${q.OWNER}/${name}` || full.base?.ref !== 'develop') readiness.status.push('PR is not eligible for queue merge');
+            if (full.user?.login !== q.OWNER) readiness.status.push(`opened by ${full.user?.login || 'unknown'}`);
+            if (full.head?.repo?.full_name !== `${q.OWNER}/${name}`) readiness.status.push('from a fork');
+            if (full.base?.ref !== 'develop') readiness.status.push(`base ${full.base?.ref || 'unknown'}, not develop`);
+            if (full.draft) readiness.status.push('Draft PR');
           } catch { readiness = { facts: [], status: ['PR readiness could not be read'], recorded: [] }; }
         }
         let scheduled = false;
@@ -143,13 +148,15 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
           try { scheduled = workerPr(run, name, issue.number)?.number === pr.number; } catch { /* eligibility unknown */ }
         }
         const last = seen?.[issue.key];
-        if (pr && last && last.head === pr.head?.sha && ['refused', 'unknown'].includes(last.result)) {
+        const lastBlocks = pr && last && last.head === pr.head?.sha && ['refused', 'unknown'].includes(last.result) && (!worker || (worker.finished && !worker.handedOff && !worker.stopped && !worker.failed && !worker.reportedBlocked));
+        if (lastBlocks) {
           facts.waiting = true; reason = last.text; readiness = null;
         }
         const labels = source.labels?.nodes || [];
         const approved = source.timelineItems?.nodes?.filter(e => e.label?.name === 'agent:ready').at(-1)?.createdAt;
+        if (worker?.fix && !worker.finished && !worker.stopped && !worker.failed && !worker.reportedBlocked) { facts = { working: true }; readiness = null; reason = ''; }
         const extra = presentation({ key: issue.key, status: issue.status, why: issue.why, gemini: labels.some(l => l.name === 'gemini-best'), held: Object.hasOwn(state.held || {}, issue.key) ? state.held[issue.key] || 'awaiting your action' : null, since: pr?.created_at || approved }, worker, null, readiness, { on: state.on, paused: state.paused, merge: config.merge, automerge: settings.automerge?.[name], scheduled });
-        if (facts.waiting && (prs.length > 1 || (last && last.head === pr?.head?.sha && ['refused', 'unknown'].includes(last.result)))) { extra.column = null; extra.action = 'pr'; }
+        if (facts.waiting && (prs.length > 1 || lastBlocks)) { extra.column = null; extra.action = 'pr'; }
         if (!['merged', 'released'].includes(column(issue, facts)) && extra.column) { if (extra.reason && (extra.reason.startsWith('Held:') || !reason.includes('queue start'))) reason = extra.reason; facts = {}; }
         const col = extra.column && !['merged', 'released'].includes(column(issue, facts)) ? extra.column : column(issue, facts);
         return { key: issue.key, title: issue.title, column: col, reapproved: issue.status === 'Ready' && !issue.why, reason, agent: extra.agent, since: extra.since, action: extra.action || (Object.hasOwn(state.held || {}, issue.key) ? (pr ? 'pr' : 'issue') : halted(worker, issue.status) ? 'start' : col === 'waiting on the owner' ? (pr ? 'pr' : 'issue') : null), pr: pr && { number: pr.number, url: pr.html_url }, issueUrl: `https://github.com/${q.OWNER}/${name}/issues/${issue.number}`, notStarted: labels.some(l => l.name === 'needs-owner') && !worker && !pr };
@@ -168,6 +175,7 @@ function mergeWorkers(board, rows, state) {
     const worker = state.workers?.[row.key];
     const item = repo.items?.find(i => i.key === row.key);
     if (!item || ['merged', 'released'].includes(item.column)) continue;
+    if (!item.pr && row.pr) item.pr = row.pr;
     const extra = presentation({ key: row.key, status: item.reapproved ? 'Ready' : undefined, held: Object.hasOwn(state.held || {}, row.key) ? state.held[row.key] || 'awaiting your action' : null }, worker, { status: row.liveStatus }, null);
     if (extra.column) {
       item.column = extra.column; item.reason = extra.reason; item.action = extra.action || (item.pr ? 'pr' : 'issue');
@@ -176,7 +184,6 @@ function mergeWorkers(board, rows, state) {
     } else if (worker && !worker.finished && row.liveStatus && item.column === 'queued') {
       item.column = 'working';
     }
-    if (!item.pr && row.pr) item.pr = row.pr;
     if (!item.agent && extra.agent) item.agent = extra.agent;
     if (!item.since && extra.since) item.since = extra.since;
   }

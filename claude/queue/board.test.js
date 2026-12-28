@@ -222,7 +222,17 @@ assert.strictEqual(typeof require('./waiting').whyFacts, 'function');
     assert.doesNotMatch(check(baseState, () => { throw Error('offline'); }).reason, /queue merges it next/);
     q.REPOS[repoName].merge = false;
     assert.doesNotMatch(check().reason, /queue merges it next/);
+    assert.equal(check().column, 'ready to merge');
     delete q.REPOS[repoName].merge;
+    pull.draft = true;
+    assert.deepStrictEqual([check().column, check().reason], ['in review', 'Draft PR']);
+    delete pull.draft;
+    for (const [target, key, value, reason] of [[pull.user, 'login', 'other', /opened by other/], [pull.head.repo, 'full_name', 'other/fork', /from a fork/], [pull.base, 'ref', 'main', /base main, not develop/]]) {
+      const original = target[key]; target[key] = value;
+      assert.equal(check().column, 'waiting on the owner');
+      assert.match(check().reason, reason);
+      target[key] = original;
+    }
     q.readSettings = () => ({ automerge: { [repoName]: false } });
     assert.doesNotMatch(check().reason, /queue merges it next/);
     q.readSettings = () => ({});
@@ -234,6 +244,16 @@ assert.strictEqual(typeof require('./waiting').whyFacts, 'function');
       for (const result of ['refused', 'unknown']) {
         fs.writeFileSync(file, JSON.stringify({ seen: { [`${repoName}#9`]: { head: sha, result, text: 'merge refused' } } }));
         assert.deepStrictEqual([check().column, check().reason, check().action], ['waiting on the owner', 'merge refused', 'pr']);
+        const unlisted = q.readRepo; q.readRepo = () => ({ issues: [issue], release: null });
+        assert.equal(check({ ...baseState, workers: {} }).reason, 'merge refused'); // no worker: the listed issue still shows the refusal
+        q.readRepo = unlisted;
+        for (const worker of [{ handedOff: true, fix: true }, { fix: true }, { finished: true, handedOff: true }]) assert.notEqual(check(state(worker)).reason, 'merge refused');
+        assert.equal(check(state({ handedOff: true, fix: true })).column, 'working');
+        for (const [flag, reason] of [['stopped', 'Stopped; start again'], ['failed', 'Worker failed; start again']]) {
+          const item = check(state({ finished: true, [flag]: true }));
+          assert.deepStrictEqual([item.column, item.action], ['waiting on the owner', 'start']);
+          assert.ok(item.reason === reason || item.reason.includes('queue start'), item.reason);
+        }
       }
       fs.writeFileSync(file, JSON.stringify({ seen: { [`${repoName}#9`]: { head: 'old', result: 'refused', text: 'old' } } }));
       assert.match(check().reason, /queue merges it next/);
@@ -311,4 +331,21 @@ assert.strictEqual(typeof require('./waiting').whyFacts, 'function');
   assert.deepStrictEqual([gone.column, gone.reason, gone.action], ['waiting on the owner', 'Its worker is gone and the queue is off', 'start']);
   assert.equal(mergeWorkers(board, [{ key: 'repo#1', stage: 'no terminal', error: 'offline' }], { on: false, workers })[0].items[0].column, 'queued');
   assert.equal(mergeWorkers(board, [{ key: 'repo#1', stage: 'no terminal' }], { on: true, workers })[0].items[0].column, 'queued');
+}
+
+// Pending CI is informational; completed failures need the owner.
+{
+  const { presentation, mergeWorkers } = require('./board');
+  const pass = { facts: [], status: [], recorded: [['Claude', { ok: true }], ['Codex', { ok: true }]] };
+  for (const status of ['in_progress', 'queued', 'pending', 'waiting', 'requested']) {
+    const reason = `CI is not green: build.yml is ${status}`;
+    const item = presentation({}, { finished: true }, null, { ...pass, status: [reason] });
+    assert.deepStrictEqual([item.column, item.reason], ['in review', reason]);
+  }
+  const missing = 'CI has no successful run of: build';
+  assert.deepStrictEqual([presentation({}, null, null, { ...pass, status: [missing] }).column, presentation({}, null, null, { ...pass, status: [missing] }).reason], ['in review', missing]);
+  for (const status of ['failure', 'cancelled', 'timed_out']) assert.equal(presentation({}, null, null, { ...pass, status: [`CI is not green: build.yml is ${status}`] }).column, 'waiting on the owner');
+  const item = mergeWorkers([{ name: 'repo', items: [{ key: 'repo#1', column: 'working' }] }], [{ key: 'repo#1', pr: { number: 5 }, liveStatus: 'blocked' }], { workers: { 'repo#1': {} } })[0].items[0];
+  assert.equal(item.action, 'pr');
+  assert.equal(item.pr.number, 5);
 }
