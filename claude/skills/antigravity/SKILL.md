@@ -44,8 +44,8 @@ Run from the directory the agent should work in:
   to a scratchpad file (`... > "$S/job.json"`). Never background with a trailing `&` inside a script (you lose the
   completion notification). An empty file means still running (`pgrep agy` or `git status`). Wait for the notification;
   don't poll or sleep, then read the JSON and `git diff --stat` and review. Give parallel write jobs their own git worktree (`git worktree add <scratchpad>/wt-x -b <branch>`).
-- **Timeouts:** jobs that build or run `dotnet test` can pass 10 minutes — use the `hc run --bg` form with
-  `AGY_TIMEOUT=1800s`, tell the agent to run tests once at the end and never wait on background tasks, and limit parallel build/test jobs to 2–3.
+- **Timeouts:** jobs that build or run `dotnet test` can pass 10 minutes — use the "Longer" form with
+  `AGY_TIMEOUT=1800s` (a queue worker has no `hc`: see above), tell the agent to run tests once at the end and never wait on background tasks, and limit parallel build/test jobs to 2–3.
   A "print timeout" exits 3 and looks like a model error but isn't: check the worktree, then resume with `--conversation <id>` and a longer timeout.
 - `--conversation <id>` (from JSON output) continues a prior agy conversation cheaply.
 
@@ -75,7 +75,8 @@ If you can't confirm a new model name is Google's, ask the user.
 **Gemini (agy) side.** `agy usage` reports a **5-hour** and a **weekly** window as % remaining plus reset time.
 
 - Wrapper checks quota before each run (~2s): refuses below `AGY_MIN_QUOTA`% (exit 4, `AGY_QUOTA_LOW`), warns below `AGY_WARN_QUOTA`% (`AGY_QUOTA_WARN`).
-- Spend-cap or weekly errors exit 4 (`AGY_QUOTA_EXHAUSTED`). Run `agy-hc.sh quota` before a large fan-out and scale the plan to what's left.
+- Spend-cap or weekly errors exit 4 (`AGY_QUOTA_EXHAUSTED`). agy itself retries short per-minute rate limits (up to ~4 min), so give a quiet run time.
+  Run `agy-hc.sh quota` before a large fan-out or a big write task and scale the plan to what's left.
 - Don't use `/swarm` or multi-agent features inside agy. Prefer `low`/`medium`; save `high`/`xhigh` for harder tasks.
 
 **Claude side.** Everything agy returns enters this context: ask for concise, structured results (`file:line` findings,

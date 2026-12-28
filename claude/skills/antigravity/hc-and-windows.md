@@ -34,4 +34,4 @@ hc kill <t>; hc rm <t>                       # clean up once results are reviewe
 - For `hc run --bg` long jobs on Windows, give Git's bash by full path (`C:\Program Files\Git\bin\bash.exe`), as `agy-hc.sh` does.
 - To check if a background run is still active on Windows, use `tasklist | grep agy` (instead of `pgrep agy`).
 - If agy's background auto-updater opens visible console popups, ensure `AGY_CLI_DISABLE_AUTO_UPDATE=true` is set in the
-  user environment (then run `agy update` by hand occasionally).
+  user environment (restart processes started before that change, and run `agy update` by hand occasionally).

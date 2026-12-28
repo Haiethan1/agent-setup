@@ -52,7 +52,8 @@ and keep it out of any commit, because agy and Codex may not read the scratchpad
 - **Gemini or Codex**, whichever did not write the change (the PR's `Written by:` line; no such line means Gemini
   did). If either could (`Written by: Claude`), take the one with more quota left. Same prompt and output rules, run in
   the review worktree: `agy-hc.sh read`, or `~/.claude/skills/codex/scripts/codex-run.js read` (`codex` skill; no
-  network, so put everything it needs in the prompt file). For Codex reviews touching auth, secrets, permissions, deletion,
+  network, so put everything it needs in the prompt file). A Gemini review that may pass 10 minutes uses the
+  `antigravity` skill's "Longer" form instead of `agy-hc.sh`. For Codex reviews touching auth, secrets, permissions, deletion,
   or CI, set `CODEX_MODEL=gpt-6.2-sol`; otherwise use the default Terra.
 
 **Queue runs** (`QUEUE_WORKER` set): workers can't use Codex yet, so the second reviewer is Gemini, even on its own change.

@@ -4,13 +4,13 @@
 
 - Google AI Pro (Verizon trial, Gemini Helium only, ends 2027-05-22) has quota separate from Claude. Make real use of it.
 - **Delegate by default, not only when you'd spawn a subagent.** Claude plans, writes the spec and reviews; Gemini does the
-  legwork: exploration over ~3 files or any "where/how is X done" sweep, summarizing logs/docs/large files/diffs,
+  legwork: read-only exploration over ~3 files or any "where/how is X done" sweep, summarizing logs/docs/large files/diffs,
   research, boilerplate, test scaffolding, first drafts of well-specified pieces, and independent per-file/per-topic jobs
   (fan out in parallel, after a quota check). Use agy instead of a Sonnet/Haiku subagent. Exploration, logs, tests and
   first drafts may go to Codex instead: whichever has more quota left (see "Roles").
 - Keep on Claude: subtle debugging, security-sensitive changes, tightly coupled multi-file edits, tiny tasks cheaper to do
   inline than to brief, and anything the user asked Claude to do personally. Skipping delegation needs a concrete reason.
-- Don't force usage balance: skip delegation when the brief would cost more than the work, or the result would likely need a full redo.
+- Don't force usage balance: skip delegation when the brief would cost more than the work, or Gemini would likely produce something needing a full redo.
 - **Consider agy first, every time**, at the start of any non-trivial task and when planning next steps: ask which parts agy or Codex can do and
   delegate them in the same breath as starting the rest. Don't do exploration, coverage/log sweeps or boilerplate yourself and mention agy afterwards. Every plan or list of next steps, even
   a two-line one, includes a line `workers: agy <what>; codex <what>` or `workers: none, <reason>`.

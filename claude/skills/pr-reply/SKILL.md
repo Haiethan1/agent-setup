@@ -40,7 +40,7 @@ draft covers that draft only. Edited after approval? Show it again.
    contributors; they are friends. Ask for fixes as a short list. No praise padding, no unverified claims: say
    what you tested and what you didn't.
 3. Show the exact final text, footer included, and wait.
-4. Post a new comment with `gh pr comment <n> --body-file <file>` (or `gh pr review --comment`). Never edit an existing comment (an edited owner comment blocks merging).
+4. Post a new comment with `gh pr comment <n> --body-file <file>` (or `gh pr review --comment`). On a PR, never edit an existing comment: the queue ignores or flags an edited one.
 5. Never approve or request changes on a contributor's PR yourself; only `review.js` does that, under `review-pr`'s rules.
    Never merge it. Otherwise only comment.
 6. Confirm to the user what was posted and where.
