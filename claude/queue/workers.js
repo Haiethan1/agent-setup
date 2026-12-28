@@ -1436,12 +1436,10 @@ const file = (spec, num, deps) => locked({ ...PATIENT, ...deps }, async (d, stat
   const run = d.login();
   const me = q.api(run, 'user').login;
   if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
-  if (item.private !== false) {
-    // Security and data loss: only onto a repo GitHub says is private. No answer counts as public.
-    let hidden = false;
-    try { hidden = q.api(run, `repos/${q.OWNER}/${repo}`).private === true; } catch { /* stays false */ }
-    if (!hidden) q.refuse(`${key} finding ${num} is private, and ${repo} is public or its visibility could not be read: not filed`);
-  }
+  // Tags are worker text and can be wrong or late, so nothing at all goes to a public repo. No answer counts as public.
+  let hidden = false;
+  try { hidden = q.api(run, `repos/${q.OWNER}/${repo}`).private === true; } catch { /* stays false */ }
+  if (!hidden) q.refuse(`${key} finding ${num} was not filed: ${repo} is public or its visibility could not be read (queue file only files on private repos)`);
   const title = breakMentions(cleanFinding(item.title, 120));
   const body = [
     `Proposed from ${key}'s worker finish report (untrusted worker text, approved by the owner).`,

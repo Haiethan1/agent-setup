@@ -2683,6 +2683,10 @@ async function main() {
 
     // Ordinary finding files with labels[]=found-by-agent and never agent:ready.
     assert.strictEqual((await w.file('party-games#11', '9', m.deps)).ok, false);
+    // Nothing goes to a public repo, an ordinary bug included: a tag is worker text and can be wrong.
+    assert.match((await w.file('party-games#11', '1', m.deps)).text, /is public or its visibility could not be read/);
+    assert.strictEqual(created.length, 0);
+    repoPrivate = true;
     const filed = await w.file('party-games#11', '1', m.deps);
     assert.strictEqual(filed.ok, true, filed.text);
     assert.match(filed.text, /filed party-games#99 from party-games#11 finding 1/);
@@ -2693,6 +2697,7 @@ async function main() {
     assert.strictEqual((await w.file('party-games#11', '1', m.deps)).ok, false);
 
     // Private finding refused when repo is public and when visibility read throws (no POST).
+    repoPrivate = false;
     const pubRefused = await w.file('party-games#11', '3', m.deps);
     assert.strictEqual(pubRefused.ok, false);
     assert.strictEqual(created.length, 1);
@@ -2898,6 +2903,7 @@ async function main() {
           created.push(args);
           return JSON.stringify({ number: 100, html_url: `https://github.com/${OWNER}/party-games/issues/100`, labels: [{ name: 'found-by-agent' }] });
         }
+        if (args[1] === `repos/${OWNER}/party-games`) return JSON.stringify({ private: true });
         return gh(...args);
       },
     });
