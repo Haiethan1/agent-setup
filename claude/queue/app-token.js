@@ -23,14 +23,19 @@ async function mint(repo, { key = fs.readFileSync(KEY(), 'utf8'), fetch = global
   const auth = jwt(key, now);
   const call = async (url, options = {}) => {
     const r = await fetch(`https://api.github.com/${url}`, { ...options, signal: AbortSignal.timeout(30000),
-      headers: { authorization: `Bearer ${auth}`, accept: 'application/vnd.github+json', 'user-agent': 'agent-queue' } });
+      headers: { authorization: `Bearer ${auth}`, accept: 'application/vnd.github+json', 'user-agent': 'agent-queue',
+        ...(options.body && { 'content-type': 'application/json' }) } });
     // Only the status: a body could repeat what was sent.
     if (!r.ok) throw new Error(`GitHub refused ${url}: HTTP ${r.status}`);
     return r.json();
   };
   const { id } = await call(`repos/${OWNER}/${repo}/installation`);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`GitHub sent no installation for ${repo}`);
   const made = await call(`app/installations/${id}/access_tokens`, { method: 'POST', body: JSON.stringify({ repositories: [repo] }) });
   if (!/^ghs_[\w.-]+$/.test(made.token) || !Number.isFinite(Date.parse(made.expires_at))) throw new Error('GitHub sent no usable token');
+  // A token for more than this repo must never reach a worker.
+  const scope = Array.isArray(made.repositories) ? made.repositories.map(r => String(r?.full_name).toLowerCase()) : [];
+  if (scope.length !== 1 || scope[0] !== `${OWNER}/${repo}`.toLowerCase()) throw new Error(`GitHub's token is not limited to ${repo}`);
   return { token: made.token, expires: Date.parse(made.expires_at) };
 }
 

@@ -102,18 +102,31 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
   assert.strictEqual(classify(stub(failing), REPO, 7).mine, false);
 }
 
-// A worker on the bot's login cannot ask who it is (#114): the repo's owner counts, and so does the bot.
+// A worker on the bot's login cannot ask who it is (#114): the owner counts, and so does the bot, in the owner's repos only.
 {
-  const run = stub([
-    ['user', () => { throw httpError(403, 'Resource not accessible by integration'); }],
-    [`repos/${REPO}/pulls/7`, prObj({ user: { login: 'sw-factory-worker[bot]' } })],
-    [`repos/${REPO}/activity?ref=refs%2Fheads%2Ffeat&per_page=100`, [[ev('branch_creation', 'sw-factory-worker[bot]', BASE), ev('push', 'sw-factory-worker[bot]', HEAD)]]],
+  const bot = 'sw-factory-worker[bot]';
+  const run = (repo, user, extra = {}) => stub([
+    ['user', user],
+    [`repos/${repo}/pulls/7`, prObj({ user: { login: bot }, head: { sha: HEAD, ref: 'feat', repo: { full_name: repo } }, base: { sha: BASE, repo: { full_name: repo } }, ...extra })],
+    [`repos/${repo}/issues/7/timeline?per_page=100`, [[]]],
+    [`repos/${repo}/activity?ref=refs%2Fheads%2Ffeat&per_page=100`, [[ev('branch_creation', bot, BASE), ev('push', bot, HEAD)]]],
   ]);
+  const own = 'Haiethan1/app', noUser = () => { throw httpError(403, 'Resource not accessible by integration'); };
   const before = process.env.QUEUE_BOT;
-  process.env.QUEUE_BOT = '1';
-  const info = classify(run, REPO, 7);
-  if (before === undefined) delete process.env.QUEUE_BOT; else process.env.QUEUE_BOT = before;
-  assert.deepStrictEqual([info.mine, info.me], [true, REPO.split('/')[0]]);
+  try {
+    process.env.QUEUE_BOT = '1';
+    const info = classify(run(own, noUser), own, 7);
+    assert.deepStrictEqual([info.mine, info.me], [true, 'Haiethan1']);
+    assert.throws(() => classify(run(REPO, noUser), REPO, 7), /only Haiethan1's repos/);
+    process.env.QUEUE_BOT = '0';
+    assert.throws(() => classify(run(own, noUser), own, 7), /Resource not accessible/);
+    delete process.env.QUEUE_BOT;
+    // Another owner's repo: the bot is nobody there, neither as author nor as pusher.
+    assert.throws(() => classify(run(REPO, { login: ME }), REPO, 7), /refused/);
+    assert.strictEqual(classify(run(REPO, { login: ME }, { assignees: [{ login: ME }] }), REPO, 7).mine, false);
+    assert.strictEqual(onlyOwnerPushed(run(REPO, noUser), REPO, 'feat', HEAD, ME), false);
+    assert.strictEqual(onlyOwnerPushed(run(own, noUser), own, 'feat', HEAD, ME), true);
+  } finally { if (before !== undefined) process.env.QUEUE_BOT = before; else delete process.env.QUEUE_BOT; }
 }
 
 // rules

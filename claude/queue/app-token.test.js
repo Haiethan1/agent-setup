@@ -15,9 +15,10 @@ fs.mkdirSync(state);
 const repo = 'party-games', now = Date.parse('2026-01-01T00:00:00Z');
 const token = n => `ghs_test.token-${n}.abcdefghijklmnopqrstuvwxyz`;
 const response = data => ({ ok: true, json: async () => data });
+const only = [{ full_name: `Haiethan1/${repo}` }];
 const fakeFetch = (n, clock, calls = []) => async (url, options) => {
   calls.push({ url, options });
-  return response(url.endsWith('/installation') ? { id: 123 } : { token: token(n), expires_at: new Date(clock + 3600000).toISOString() });
+  return response(url.endsWith('/installation') ? { id: 123 } : { token: token(n), expires_at: new Date(clock + 3600000).toISOString(), repositories: only });
 };
 const ghAvailable = spawnSync('gh', ['--version'], { stdio: 'ignore' }).status === 0;
 const cleanEnv = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1' };
@@ -51,7 +52,13 @@ async function main() {
   assert.strictEqual(calls[1].url, 'https://api.github.com/app/installations/123/access_tokens');
   assert.strictEqual(calls[1].options.method, 'POST');
   assert.deepStrictEqual(JSON.parse(calls[1].options.body), { repositories: [repo] });
-  await assert.rejects(app.mint(repo, { key, now, fetch: async url => response(url.endsWith('/installation') ? { id: 123 } : { token: 'wrong', expires_at: new Date(now + 3600000).toISOString() }) }), /usable token/);
+  await assert.rejects(app.mint(repo, { key, now, fetch: async url => response(url.endsWith('/installation') ? { id: 123 } : { token: 'wrong', expires_at: new Date(now + 3600000).toISOString(), repositories: only }) }), /usable token/);
+  assert.strictEqual(calls[1].options.headers['content-type'], 'application/json');
+  for (const id of [undefined, 0, '123']) await assert.rejects(app.mint(repo, { key, now, fetch: async url => response(url.endsWith('/installation') ? { id } : assert.fail('asked for a token')) }), /no installation/);
+  const other = { full_name: 'Haiethan1/other' };
+  for (const repositories of [undefined, [], [other], [...only, other], [{ full_name: `outsider/${repo}` }]]) {
+    await assert.rejects(app.mint(repo, { key, now, fetch: async url => response(url.endsWith('/installation') ? { id: 123 } : { token: token(1), expires_at: new Date(now + 3600000).toISOString(), repositories }) }), /not limited/, JSON.stringify(repositories));
+  }
   await assert.rejects(app.mint(repo, { key, now, fetch: async () => ({ ok: false, status: 403, json: async () => ({ message: 'response-body-secret' }) }) }), e => {
     assert.match(e.message, /403/); assert.ok(!e.message.includes(jwt)); assert.ok(!e.message.includes('response-body-secret')); return true;
   });
@@ -75,7 +82,7 @@ async function main() {
   assert.strictEqual(await app.renewIfDue(repo, dir, { key, now: now + 93 * 60000, fetch: async () => { throw Error('offline'); }, log: () => { throw Error('disk full'); } }), false);
 
   const stub = path.join(home, 'fetch-stub.js');
-  fs.writeFileSync(stub, `globalThis.fetch = async url => ({ok:true,json:async()=>url.endsWith('/installation')?{id:123}:{token:${JSON.stringify(token(4))},expires_at:new Date(Date.now()+3600000).toISOString()}});\n`);
+  fs.writeFileSync(stub, `globalThis.fetch = async url => ({ok:true,json:async()=>url.endsWith('/installation')?{id:123}:{token:${JSON.stringify(token(4))},expires_at:new Date(Date.now()+3600000).toISOString(),repositories:${JSON.stringify(only)}}});\n`);
   const childDir = path.join(home, 'child-login');
   const child = spawn(process.execPath, ['-r', stub, path.join(__dirname, 'app-token.js'), 'renew', repo, childDir], { env: cleanEnv, stdio: ['pipe', 'ignore', 'pipe'] });
   let stderr = ''; child.stderr.on('data', x => { stderr += x; });
@@ -113,6 +120,8 @@ async function main() {
       assert.match(good.stdout, /^PREFLIGHT OK$/m, good.stdout + good.stderr);
       assert.match(preflight(withLogin, { QUEUE_BOT: '1', GH_TOKEN: token(5) }).stdout, /GH_TOKEN is set/);
       assert.match(preflight(withLogin, {}).stdout, /not using the limited token/);
+      fs.rmSync(old); // a readable folder is enough: the token need not be in hosts.yml
+      assert.match(preflight(noLogin, { QUEUE_BOT: '1' }).stdout, /old login is readable/);
     }
   }
 

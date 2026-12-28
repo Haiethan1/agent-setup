@@ -40,6 +40,8 @@ function parsePr(spec, currentRepo) {
 // called. GraphQL calls it "<name>", so there it also has to say it is a Bot.
 const BOT = 'sw-factory-worker';
 const isBot = u => u?.login === `${BOT}[bot]` || (u?.login === BOT && u?.__typename === 'Bot');
+const OWNER = 'Haiethan1'; // not from queue.js, which requires this file
+const ownersRepo = repo => repo.split('/')[0].toLowerCase() === OWNER.toLowerCase();
 
 // True only if every push to the branch was the owner's or their bot's and the history covers its whole life.
 // Commit authors are not used: anyone who can push can forge them. queue merge (#5) shares this.
@@ -47,16 +49,18 @@ function onlyOwnerPushed(run, repo, branch, head, me) {
   const log = pages(run, `repos/${repo}/activity?ref=${encodeURIComponent('refs/heads/' + branch)}&per_page=100`);
   return log.some(e => e.activity_type === 'branch_creation')
     && log.some(e => e.after === head)
-    && log.every(e => e.actor?.login === me || isBot(e.actor));
+    && log.every(e => e.actor?.login === me || (ownersRepo(repo) && isBot(e.actor)));
 }
 
 function classify(run, repo, number, wanted) {
   // The bot's login cannot ask who it is. A worker with that login works in the owner's repos only.
-  const me = process.env.QUEUE_BOT ? repo.split('/')[0] : api(run, 'user').login;
+  const bot = process.env.QUEUE_BOT === '1';
+  if (bot && !ownersRepo(repo)) throw new Error(`refused: a bot worker reviews only ${OWNER}'s repos, not ${repo}`);
+  const me = bot ? OWNER : api(run, 'user').login;
   const pr = api(run, `repos/${repo}/pulls/${number}`);
   const head = wanted ?? pr.head.sha;
   if (!/^[0-9a-f]{40}$/.test(head)) throw new Error('--head needs the full 40-character commit sha');
-  const is = u => u?.login === me || isBot(u);
+  const is = u => u?.login === me || (ownersRepo(repo) && isBot(u));
   const opened = is(pr.user);
   const involved = opened || pr.assignees.some(is) || pr.requested_reviewers.some(is)
     // GitHub drops you from requested_reviewers once you review; the timeline keeps the request.

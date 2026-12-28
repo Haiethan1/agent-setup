@@ -228,7 +228,7 @@ Set `"repos_dir"` in `settings.json` to the absolute folder containing all queue
 - **Outages are not tested live:** the tests fake them. Turning Wi-Fi off for 1 and 15 minutes is part of the supervised trial (#13).
 - **Admin flag on `party-games`:** `queue merge` passes `--admin` only to skip the required approval; on a PR the bot opened you could give it instead.
 - **Usage gating:** `queue start` refuses when Claude usage is unknown, runs at most 1 worker if the 5-hour reading is not fresh (older than 30 minutes or after a reset), stops at 80% 5-hour (reserving 7% per running worker), and stops at 90% weekly unless raised with `weekly_stop`.
-- **Merge scope:** `queue merge` only merges owner PRs targeting `develop` and refuses forks, drafts, and owner-wait labels. On exit `2` (unknown), inspect the PR before retrying.
+- **Merge scope:** `queue merge` only merges owner or bot PRs targeting `develop` and refuses forks, drafts, and owner-wait labels. On exit `2` (unknown), inspect the PR before retrying.
 - **GitHub API caps:** fails if a repo has more than 100 `agent:ready` issues or if `labels`, `assignees`, `blockedBy`, or `closedByPullRequestsReferences` paginate.
 
 Run all tracked tests locally with `node scripts/test.js`; update `scripts/test-files.txt` when adding or removing test files. CI runs the suite and installs twice in an empty home on macOS for every PR and push to main.
