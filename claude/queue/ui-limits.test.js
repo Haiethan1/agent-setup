@@ -73,7 +73,7 @@ test('board rendering shows unreadable repos and blocked worker actions safely',
   context.render({ on: true, paused: false, repos: ['bad', 'good'], workers: [], settings: {}, status: { text: '' }, limits: [],
     board: [{ name: 'bad', error: 'offline' }, { name: 'good', items: [{ key: 'good#1', title: '<script>unsafe</script>', column: 'waiting on the owner', reason: 'Waiting at its terminal on the Mac', action: 'start' }] }] });
   assert.equal(element('headline').textContent, '1 thing needs you');
-  assert.equal(element('running').textContent, 'Queue is on. 0 workers running. Updated just now');
+  assert.equal(element('running').textContent, 'Queue is on. 0 workers running.');
   assert.match(element('errors').children[0].children[0].textContent, /Couldn't read bad/);
   const needs = element('board').children[1];
   assert.equal(needs.children[1].children[1].textContent, '<script>unsafe</script>');

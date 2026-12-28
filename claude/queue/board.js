@@ -7,7 +7,7 @@ function column(issue, facts) {
   if (facts.reviewing) return 'in review';
   if (facts.working) return 'working';
   if (issue.status === 'Not approved') return 'not approved';
-  if (issue.status === 'Blocked' || (issue.status === 'Ready' && !issue.why)) return 'queued'; // approved, and waits for another issue
+  if (issue.status === 'Paused' || issue.status === 'Blocked' || (issue.status === 'Ready' && !issue.why)) return 'queued'; // approved, and waits for another issue
   return 'waiting on the owner';
 }
 
@@ -15,17 +15,24 @@ function column(issue, facts) {
 function presentation(issue, worker, live, readiness, queue = {}) {
   const agent = !worker ? null : worker.codex ? 'Codex' : issue.gemini ? 'Gemini' : 'Claude';
   const since = worker && (worker.ended || worker.started || worker.approved) || issue.since || null;
-  if (worker?.reportedBlocked) return { column: 'waiting on the owner', reason: 'Worker reported blocked: answer on GitHub, then start again', action: 'answer', agent, since };
+  if (worker?.reportedBlocked && !(issue.status === 'Ready' && !issue.why)) return { column: 'waiting on the owner', reason: 'Worker reported blocked: answer on GitHub, then start again', action: 'answer', agent, since };
   if (issue.held) return { column: 'waiting on the owner', reason: `Held: ${issue.held}. Run \"queue retry ${issue.key}\" on the Mac`, agent, since };
   if (live?.status === 'blocked') return { column: 'waiting on the owner', reason: 'Waiting at its terminal on the Mac', agent, since };
   if (worker?.failed || worker?.stopped) return { column: 'waiting on the owner', reason: worker.failed ? 'Worker failed; start again' : 'Stopped; start again', action: 'start', agent, since };
   if (readiness) {
-    if (readiness.facts?.length || readiness.owner || readiness.asked) return { column: 'waiting on the owner', reason: [...(readiness.facts || []), readiness.owner, readiness.asked].filter(Boolean).join('; '), action: 'pr', agent, since };
-    const hold = readiness.status?.find(text => text.startsWith('labelled '));
-    if (hold) return { column: 'waiting on the owner', reason: `Held: ${hold}; review the PR`, action: 'pr', agent, since };
-    if (!Array.isArray(readiness.status) || !Array.isArray(readiness.facts) || !Array.isArray(readiness.recorded) || readiness.status.length || !readiness.recorded.some(([who, record]) => who === 'Claude' && record?.ok) || !readiness.recorded.some(([who, record]) => ['Gemini', 'Codex'].includes(who) && record?.ok) || readiness.recorded.some(([, record]) => !record?.ok)) return { column: 'in review', reason: readiness.status?.join('; ') || 'Waiting for both recorded reviews', agent, since };
-    if (worker?.finished && !worker.reportedBlocked && !worker.handedOff && !worker.cleaned && queue.on && !queue.paused && queue.merge !== false && queue.automerge !== false) return { column: 'ready to merge', reason: 'CI and both reviews passed. The queue merges it next', agent, since };
-    const next = queue.on === false ? 'turn on the queue' : queue.paused ? 'resume the queue' : queue.merge === false || queue.automerge === false ? 'enable automatic merging for this repo' : !worker?.finished ? 'wait for the worker to finish or merge manually' : 'waiting for the queue to confirm merge eligibility';
+    if (worker && !worker.finished) return { column: 'in review', reason: 'Waiting for the worker to finish', agent, since };
+    const info = text => text === 'already sent back once for an automatic fix round' || text === 'queue merge refuses this repo';
+    const facts = (readiness.facts || []).filter(text => !info(text) && text !== 'protected files: could not check' && text !== 'opened by unknown');
+    if (facts.length || readiness.owner || readiness.asked) return { column: 'waiting on the owner', reason: [...facts, readiness.owner, readiness.asked].filter(Boolean).join('; '), action: 'pr', agent, since };
+    const statuses = readiness.status || [];
+    const unknown = text => /could not (?:be read|read|check|be verified)|has not worked out whether it merges|cannot show that only/.test(text);
+    const problems = statuses.filter(text => !unknown(text) && text !== 'PR is not eligible for queue merge');
+    if (problems.length) return { column: 'waiting on the owner', reason: problems.join('; '), action: 'pr', agent, since };
+    if (!Array.isArray(readiness.status) || !Array.isArray(readiness.facts) || !Array.isArray(readiness.recorded) || statuses.some(unknown)) return { column: 'in review', reason: statuses.join('; ') || 'PR readiness could not be read', agent, since };
+    const reviewed = readiness.recorded.some(([who, record]) => who === 'Claude' && record?.ok) && readiness.recorded.some(([who, record]) => ['Gemini', 'Codex'].includes(who) && record?.ok) && !readiness.recorded.some(([, record]) => !record?.ok);
+    if (!reviewed) return queue.scheduled ? { column: 'in review', reason: 'Waiting for both recorded reviews', agent, since } : { column: 'waiting on the owner', reason: 'No queue merge is scheduled: check its reviews, then merge it' + (statuses.length ? '; ' + statuses.join('; ') : ''), action: 'pr', agent, since };
+    if (queue.scheduled) return { column: 'ready to merge', reason: 'CI and both reviews passed. The queue merges it next', agent, since };
+    const next = queue.on === false ? 'turn on the queue' : queue.paused ? 'resume the queue' : queue.merge === false || queue.automerge === false ? 'enable automatic merging for this repo' : 'waiting for the queue to confirm merge eligibility';
     return { column: 'ready to merge', reason: `CI and both reviews passed; ${next}`, agent, since };
   }
   return { agent, since };
@@ -44,9 +51,11 @@ function halted(worker, status) {
   return Boolean(worker.stopped || (worker.finished && status === 'Developing') || (!worker.finished && worker.handedOff && worker.parked));
 }
 
-function readBoard(state, { q = require('./queue'), waiting = require('./waiting'), login = q.DEPS.login, readRecord = require('./reviews').readRecord, reviewDir = require('path').join(q.STATE_DIR || '', 'reviews') } = {}) {
+function readBoard(state, { q = require('./queue'), waiting = require('./waiting'), login = q.DEPS.login, readRecord = require('./reviews').readRecord, reviewDir = require('path').join(q.STATE_DIR || '', 'reviews'), workerPr = require('./automerge').workerPr } = {}) {
   let run;
   const settings = q.readSettings ? q.readSettings(q.STATE_DIR) : {};
+  let seen = {};
+  try { seen = JSON.parse(require('fs').readFileSync(require('path').join(q.STATE_DIR, 'automerge.json'), 'utf8')).seen || {}; } catch { /* missing or unreadable */ }
   return Object.entries(q.REPOS).map(([name, config]) => {
     try {
       run ||= login();
@@ -102,16 +111,18 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
           facts = releaseState(closing[`i${issue.number}`].closedByPullRequestsReferences.nodes
             .map(p => p.repository?.nameWithOwner === `${q.OWNER}/${name}` ? p : { ...p, baseRefName: null }), commits);
           reason = facts.reason || '';
+        } else if (prs.length > 1) {
+          facts.waiting = true; reason = 'more than one open PR; the queue will not merge';
         } else if (halted(state.workers?.[issue.key], issue.status)) {
           facts.waiting = true; // whatever its labels say, nothing runs until the owner starts it again
           reason = `stopped: "queue start ${issue.key}" continues it`;
         } else if (['Developing', 'Ready'].includes(issue.status) || (issue.status === 'Blocked' && Object.hasOwn(state.handoff, issue.key))) { // its PR is not the owner's yet
           facts.working = issue.status === 'Developing';
         } else {
-          const reasons = prs.flatMap(pr => [...waiting.whyFacts(run, `${q.OWNER}/${name}`, config, pr), ...waiting.extractSections(pr.body).needs]).filter(r => r.trim());
+          const reasons = prs.flatMap(pr => [...waiting.whyFacts(run, `${q.OWNER}/${name}`, config, pr), ...waiting.extractSections(pr.body).needs]).filter(r => r.trim() && !/^\s*(?:[-*+]\s*)?(?:none|n\/a|nothing)\.?\s*$/i.test(r) && r !== 'already sent back once for an automatic fix round' && r !== 'queue merge refuses this repo');
           unknown = reasons.filter(r => r === 'protected files: could not check' || r === 'opened by unknown');
           const ownerReasons = reasons.filter(r => !unknown.includes(r));
-          if (ownerReasons.length) { facts.waiting = true; reason = [issue.why, ...ownerReasons, ...unknown].filter(Boolean).join('; '); }
+          if (ownerReasons.length && (!worker || worker.finished)) { facts.waiting = true; reason = [issue.why, ...ownerReasons, ...unknown].filter(Boolean).join('; '); }
           facts.working = issue.status === 'Reviewing';
         }
         let readiness;
@@ -127,12 +138,21 @@ function readBoard(state, { q = require('./queue'), waiting = require('./waiting
             if (full.draft || config.merge === false || full.user?.login !== q.OWNER || full.head?.repo?.full_name !== `${q.OWNER}/${name}` || full.base?.ref !== 'develop') readiness.status.push('PR is not eligible for queue merge');
           } catch { readiness = { facts: [], status: ['PR readiness could not be read'], recorded: [] }; }
         }
+        let scheduled = false;
+        if (pr && prs.length === 1 && state.on && !state.paused && config.merge !== false && settings.automerge?.[name] !== false && worker?.finished && !worker.cleaned && !worker.handedOff && !worker.reportedBlocked && !(state.taken || []).includes(issue.key) && !state.held?.[issue.key]) {
+          try { scheduled = workerPr(run, name, issue.number)?.number === pr.number; } catch { /* eligibility unknown */ }
+        }
+        const last = seen?.[issue.key];
+        if (pr && last && last.head === pr.head?.sha && ['refused', 'unknown'].includes(last.result)) {
+          facts.waiting = true; reason = last.text; readiness = null;
+        }
         const labels = source.labels?.nodes || [];
         const approved = source.timelineItems?.nodes?.filter(e => e.label?.name === 'agent:ready').at(-1)?.createdAt;
-        const extra = presentation({ key: issue.key, gemini: labels.some(l => l.name === 'gemini-best'), held: Object.hasOwn(state.held || {}, issue.key) ? state.held[issue.key] || 'awaiting your action' : null, since: pr?.created_at || approved }, worker, null, readiness, { on: state.on, paused: state.paused, merge: config.merge, automerge: settings.automerge?.[name] });
+        const extra = presentation({ key: issue.key, status: issue.status, why: issue.why, gemini: labels.some(l => l.name === 'gemini-best'), held: Object.hasOwn(state.held || {}, issue.key) ? state.held[issue.key] || 'awaiting your action' : null, since: pr?.created_at || approved }, worker, null, readiness, { on: state.on, paused: state.paused, merge: config.merge, automerge: settings.automerge?.[name], scheduled });
+        if (facts.waiting && (prs.length > 1 || (last && last.head === pr?.head?.sha && ['refused', 'unknown'].includes(last.result)))) { extra.column = null; extra.action = 'pr'; }
         if (!['merged', 'released'].includes(column(issue, facts)) && extra.column) { if (extra.reason && (extra.reason.startsWith('Held:') || !reason.includes('queue start'))) reason = extra.reason; facts = {}; }
         const col = extra.column && !['merged', 'released'].includes(column(issue, facts)) ? extra.column : column(issue, facts);
-        return { key: issue.key, title: issue.title, column: col, reason, agent: extra.agent, since: extra.since, action: extra.action || (Object.hasOwn(state.held || {}, issue.key) ? (pr ? 'pr' : 'issue') : halted(worker, issue.status) ? 'start' : col === 'waiting on the owner' ? (pr ? 'pr' : 'issue') : null), pr: pr && { number: pr.number, url: pr.html_url }, issueUrl: `https://github.com/${q.OWNER}/${name}/issues/${issue.number}`, notStarted: labels.some(l => l.name === 'needs-owner') && !worker && !pr };
+        return { key: issue.key, title: issue.title, column: col, reapproved: issue.status === 'Ready' && !issue.why, reason, agent: extra.agent, since: extra.since, action: extra.action || (Object.hasOwn(state.held || {}, issue.key) ? (pr ? 'pr' : 'issue') : halted(worker, issue.status) ? 'start' : col === 'waiting on the owner' ? (pr ? 'pr' : 'issue') : null), pr: pr && { number: pr.number, url: pr.html_url }, issueUrl: `https://github.com/${q.OWNER}/${name}/issues/${issue.number}`, notStarted: labels.some(l => l.name === 'needs-owner') && !worker && !pr };
       });
       return { name, partial: !commits, release: repo.release, ahead, lastRelease, items };
     } catch (e) { return { name, error: q.firstLine(e) || 'reading failed' }; }
@@ -146,13 +166,17 @@ function mergeWorkers(board, rows, state) {
     const repo = copies.find(r => r.name === row.key.split('#')[0]);
     if (!repo || repo.error) continue;
     const worker = state.workers?.[row.key];
-    let item = repo.items.find(i => i.key === row.key);
-    const extra = presentation({ key: row.key, held: Object.hasOwn(state.held || {}, row.key) ? state.held[row.key] || 'awaiting your action' : null }, worker, { status: row.liveStatus }, null);
-    if (!item && worker?.finished && !extra.column) continue;
-    if (!item) { item = { key: row.key, title: row.key, column: 'working', reason: row.stage, issueUrl: `https://github.com/${require('./queue').OWNER}/${row.key.replace('#', '/issues/')}` }; repo.items.push(item); }
-    if (extra.column && !['merged', 'released'].includes(item.column)) { const agent = item.agent; delete item.action; Object.assign(item, extra); if (agent) item.agent = agent; }
+    const item = repo.items?.find(i => i.key === row.key);
+    if (!item || ['merged', 'released'].includes(item.column)) continue;
+    const extra = presentation({ key: row.key, status: item.reapproved ? 'Ready' : undefined, held: Object.hasOwn(state.held || {}, row.key) ? state.held[row.key] || 'awaiting your action' : null }, worker, { status: row.liveStatus }, null);
+    if (extra.column) {
+      item.column = extra.column; item.reason = extra.reason; item.action = extra.action || (item.pr ? 'pr' : 'issue');
+    } else if (worker && !worker.finished && !row.error && row.stage === 'no terminal' && state.on === false) {
+      item.column = 'waiting on the owner'; item.reason = 'Its worker is gone and the queue is off'; item.action = 'start';
+    } else if (worker && !worker.finished && row.liveStatus && item.column === 'queued') {
+      item.column = 'working';
+    }
     if (!item.pr && row.pr) item.pr = row.pr;
-    if (item.column === 'waiting on the owner' && !item.action) item.action = item.pr ? 'pr' : 'issue';
     if (!item.agent && extra.agent) item.agent = extra.agent;
     if (!item.since && extra.since) item.since = extra.since;
   }

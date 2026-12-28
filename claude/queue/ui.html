@@ -64,7 +64,7 @@
   aside { padding:12px 16px }
   aside h2 { display:none }
   nav { flex-direction:row }
-  aside .filters,aside .usage { display:none }
+  aside .repo-filters,aside .usage { display:none }
   main { padding:20px 16px }
   .mobile-filters { display:flex;overflow:auto;gap:8px;margin-top:16px }
   .lanes { display:flex;flex-direction:column }
@@ -83,7 +83,7 @@
       <button id="nav-board" class="selected">Board</button>
       <button id="nav-settings">Settings</button>
     </nav>
-    <div>
+    <div class="repo-filters">
       <h3>Repos</h3>
       <div id="filters" class="filters"></div>
     </div>
@@ -256,6 +256,7 @@ function card(i) {
     working:'Work in progress',queued:'Waiting to start','not approved':'Needs approval',merged:'Waiting for a release',released:'Released','in review':'Waiting for review','ready to merge':'Ready to merge','waiting on the owner':'Needs your attention'
   }
   [i.column]));
+  if(why.textContent.length>200)why.textContent=why.textContent.slice(0,200)+'…';
   why.className='reason';
   const bottom=el('div');
   bottom.className='card-bottom meta';
@@ -309,7 +310,7 @@ function render(s) {
   }));
   const needs=items.filter(i=>i.column==='waiting on the owner'&&!i.notStarted);
   $('headline').textContent=!s.board?'Reading':needs.length?needs.length+(needs.length===1?' thing needs you':' things need you'):errors.length?'Some repos could not be read':'Nothing needs you';
-  $('running').textContent='Queue is '+(s.on?'on':'off')+(s.paused?', paused':'')+'. '+s.workers.filter(w=>w.liveStatus).length+' workers running. Updated just now';
+  $('running').textContent='Queue is '+(s.on?'on':'off')+(s.paused?', paused':'')+'.'+(s.workers.some(w=>w.error)?'':' '+s.workers.filter(w=>w.liveStatus).length+' workers running.');
   $('pause').textContent=s.paused?'Resume':'Pause';
   $('pause').onclick=()=>run([s.paused?'resume':'pause']);
   $('limit-gate').hidden=!s.limitGate;
