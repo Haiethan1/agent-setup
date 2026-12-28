@@ -79,7 +79,9 @@ async function main([mode, repo, dir]) {
   if (!['once', 'renew'].includes(mode) || !repo || !dir) throw new Error('usage: app-token.js once|renew <repo> <dir>');
   if (mode === 'once') return fresh(repo, dir);
   const { writeLog } = require('./queue');
-  process.stdin.on('end', () => process.exit()).on('error', () => process.exit()).resume();
+  // The login goes with its worker, also one that was killed. Removed here, so no renewal can put it back.
+  const done = () => { fs.rmSync(dir, { recursive: true, force: true }); process.exit(); };
+  process.stdin.on('end', done).on('error', done).resume();
   for (;;) {
     await renewIfDue(repo, dir, { log: writeLog });
     await new Promise(r => setTimeout(r, EVERY));

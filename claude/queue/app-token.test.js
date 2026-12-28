@@ -141,7 +141,7 @@ async function main() {
   fs.writeFileSync(path.join(state, 'settings.json'), JSON.stringify({ app: true, repos_dir: repos }));
   fs.writeFileSync(path.join(state, 'state.json'), JSON.stringify({ workers: { 'party-games#11': { name: 'test-worker', approved: '2026-01-01T00:00:00Z', runs: [] } } }));
   const events = [], dirs = [];
-  const deps = { dir: state, sandbox: () => '(version 1)', login: () => ghRun(), log: () => {}, startHelper: () => ({ socket: 'unused', close: () => {} }),
+  const deps = { dir: state, sandbox: o => { if (o.login) assert.ok(fs.existsSync(o.login), 'the profile resolves links in a folder that exists'); return '(version 1)'; }, login: () => ghRun(), log: () => {}, startHelper: () => ({ socket: 'unused', close: () => {} }),
     mint: (r, d) => { assert.strictEqual(r, repo); assert.match(d, /logins[\\/]test-worker\.\d+$/); app.save(d, { token: token(9), expires: Date.now() }); dirs.push(d); events.push('mint'); },
     renew: () => { events.push('renew'); return { close: () => events.push('closed') }; },
     spawn: (cmd, args, opts) => { events.push(cmd === 'claude' ? 'claude' : 'preflight'); if (cmd === 'claude') { assert.strictEqual(opts.env.GH_CONFIG_DIR, dirs.at(-1)); assert.strictEqual(opts.env.GH_TOKEN, undefined); assert.strictEqual(opts.env.QUEUE_BOT, '1'); } return { status: 0, stdout: 'PREFLIGHT OK\n' }; } };
@@ -151,6 +151,12 @@ async function main() {
   events.length = 0;
   assert.throws(() => w.worker('party-games#11', { ...deps, mint: () => { events.push('mint'); throw Error('mint failed'); } }), /mint failed/);
   assert.deepStrictEqual(events, ['mint']);
+  // A killed worker only closes the renewer's input.
+  const left = path.join(state, 'logins', 'killed');
+  app.save(left, { token: token(8), expires: Date.now() + 3600000 });
+  const gone = spawnSync(process.execPath, [path.join(__dirname, 'app-token.js'), 'renew', repo, left], { input: '', encoding: 'utf8', timeout: 30000 });
+  assert.strictEqual(gone.status, 0, gone.stderr);
+  assert.ok(!fs.existsSync(left), 'the renewer removes the login when its input closes');
   console.log(`ok${ghAvailable ? '' : ' (gh unavailable; gh checks skipped)'}${process.platform === 'darwin' && process.env.SKIP_SANDBOX_TESTS ? ' (sandbox checks skipped)' : ''}`);
 }
 main().catch(e => { console.error(e); process.exitCode = 1; });

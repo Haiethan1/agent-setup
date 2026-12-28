@@ -363,6 +363,7 @@ function worker(spec, deps = {}) {
     const paths = guarded({ repos, app: Boolean(bot) });
     fs.writeFileSync(settings, JSON.stringify(workerSettings(paths, repos)));
     const socket = CODEX.repos.includes(repo) ? socketPath(dir, record.name) : undefined;
+    if (bot) fs.mkdirSync(bot, { recursive: true, mode: 0o700 }); // before the profile, which resolves links
     fs.writeFileSync(sb, sandbox({ stateDir: dir, codexSocket: socket, repos, ...(bot && { login: bot }) }));
     if (bot) mint(repo, bot);
     // The script's own run, since a model can skip or misread the one in its prompt.
