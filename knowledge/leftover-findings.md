@@ -1,4 +1,4 @@
-# List leftover findings in the finish report
+# Keep leftover findings off GitHub
 
 **What happened:** Bugs found but not fixed lived only in PR text, and became issues only because the owner asked.
 

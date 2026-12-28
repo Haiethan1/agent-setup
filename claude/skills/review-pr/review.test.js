@@ -660,6 +660,28 @@ if (mode === 'clean' || mode === 'sonnet') {
       assert.ok(!require('./review').publicPart(`ok\n${marker}\nOLD\nVERDICT: ok`).text.includes('OLD'), marker);
     assert.ok(!require('./review').publicPart('ok\n## Already-there (ordinary)\nOLD\nVERDICT: ok').text.includes('OLD'));
 
+    const { publicPart } = require('./review');
+    for (const section of ['PRIVATE-FINDING\n\nNone\nVERDICT: ok', '## **Private-Finding:**\r\n- None.\r\nVERDICT: changes needed']) {
+      const review = `ok\n${section}`;
+      assert.deepStrictEqual(publicPart(review), { secret: false, text: review });
+    }
+    assert.deepStrictEqual(publicPart('ok\nALREADY-THERE\nOLD\nPRIVATE-FINDING\nNone\nVERDICT: ok'),
+      { secret: false, text: 'ok\nVERDICT: ok' });
+    for (const review of [
+      'ok\nPRIVATE-FINDING: details\nVERDICT: ok',
+      'ok\nPRIVATE-FINDING\nVERDICT: ok\nDetails',
+      'ok\nMention of PRIVATE-FINDING\nPRIVATE-FINDING\nNone\nVERDICT: ok',
+      'ok\nPRIVATE-FINDING\n<!-- details -->\nVERDICT: ok',
+      'ok\nPRIVATE-FINDING\nNone\u200b\nVERDICT: ok',
+      'ok\nPRIVATE-FINDING\nNone',
+      'ok\na.js:1 leaks.\nPRIVATE-FINDING\n\nVERDICT: ok',
+      'ok\nPRIVATE-FINDING\nNone\n VERDICT: ok',
+    ]) {
+      const part = publicPart(review);
+      assert.strictEqual(part.secret, true, review);
+      assert.notStrictEqual(part.text, review);
+    }
+
     // (i) start: mine:true with autoPost (claude must never be spawned, nothing posted)
     fs.rmSync(marker, { force: true });
     const myPr = prObj({ additions: 10, deletions: 5 });
