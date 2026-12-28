@@ -14,8 +14,8 @@ try {
   const claude = path.join(home, '.claude'), skills = path.join(claude, 'skills');
   fs.mkdirSync(claude);
   fs.copyFileSync(path.join(repo, 'claude/settings.hooks.json'), path.join(claude, 'settings.json'));
-  const run = () => spawnSync('/bin/bash', [path.join(repo, 'install.sh')], {
-    encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home, PATH: process.env.PATH },
+  const run = (pathPrefix = '') => spawnSync('/bin/bash', [path.join(repo, 'install.sh')], {
+    encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home, PATH: pathPrefix ? `${pathPrefix}${path.delimiter}${process.env.PATH}` : process.env.PATH },
   });
   const list = path.join(claude, 'agent-setup-links');
   let r = run(); assert.strictEqual(r.status, 0, r.stderr);
@@ -24,6 +24,22 @@ try {
   r = run(); assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(fs.readFileSync(list, 'utf8'), first);
   assert(!fs.existsSync(path.join(claude, 'agent-setup-backup')));
+  if (process.platform !== 'win32') {
+    const bin = path.join(root, 'bin'), stamp = '20261228-123456';
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'date'), `#!/bin/sh\nif [ "$1" = '+%Y%m%d-%H%M%S' ]; then echo ${stamp}; else exec /bin/date "$@"; fi\n`, { mode: 0o755 });
+    const reply = path.join(skills, 'pr-reply');
+    for (const content of ['one', 'two']) {
+      fs.unlinkSync(reply); fs.writeFileSync(reply, content);
+      r = run(bin); assert.strictEqual(r.status, 0, r.stderr);
+      assert(fs.lstatSync(reply).isSymbolicLink());
+    }
+    const backups = path.join(claude, 'agent-setup-backup');
+    const folders = fs.readdirSync(backups);
+    assert.strictEqual(folders.length, 2);
+    assert(folders.every(folder => folder.startsWith(stamp)));
+    assert.deepStrictEqual(folders.map(folder => fs.readFileSync(path.join(backups, folder, 'claude-pr-reply'), 'utf8')).sort(), ['one', 'two']);
+  }
   const untrackedTarget = path.join(repo, 'claude/skills/install-untracked-test');
   fs.mkdirSync(untrackedTarget);
   const untracked = path.join(skills, 'install-untracked-test');

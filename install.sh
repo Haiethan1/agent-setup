@@ -2,7 +2,7 @@
 # Links this repo (and ~/.agents/skills) into the Claude and Antigravity config folders. Safe to re-run.
 set -eu
 repo="$(cd "$(dirname "$0")" && pwd)"
-backup="$HOME/.claude/agent-setup-backup/$(date +%Y%m%d-%H%M%S)"
+backup=
 case "$(uname -s)" in
   MINGW*|MSYS*) win=1; repo_md="$(cygpath -m "$repo")"; machine="Windows 11. Bash (Git Bash) and PowerShell both available." ;;
   *) win=; repo_md="$repo"; machine="macOS on Apple silicon. Shell is zsh; /bin/bash is 3.2." ;;
@@ -28,7 +28,10 @@ record_link() {
 }
 
 keep() { # move what is at $1 into the backup folder, under the name $2
-  mkdir -p "$backup"
+  if [ -z "$backup" ]; then
+    mkdir -p "$HOME/.claude/agent-setup-backup"
+    backup="$(mktemp -d "$HOME/.claude/agent-setup-backup/$(date +%Y%m%d-%H%M%S).XXXXXX")"
+  fi
   mv "$1" "$backup/$2"
 }
 
