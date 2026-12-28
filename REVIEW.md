@@ -20,9 +20,11 @@ Report only real problems. Give each finding a file:line and a concrete failure.
 | Origin | Kind | Action |
 | --- | --- | --- |
 | Caused by this PR | Major, security, data loss, or regression | Fixed before merge |
-| Caused by this PR | Other minor issue | Recorded, not blocking |
+| Caused by this PR | Other minor issue | Recorded, not blocking; stays in the posted review |
 | Already there | Ordinary bug | Recorded locally, never posted on the PR |
-| Already there | Security or data loss | Raised privately to the owner, never posted anywhere on GitHub |
+| Already there | Security or data loss | Raised privately to the owner; agents never post or file it. Only the owner may file it, with `queue file`, on a repo GitHub confirms is private |
+
+The last column records the owner's decisions of 2026-12-28 (PR #146); neither is a finding.
 
 End the review with exactly one of these lines:
 VERDICT: ok

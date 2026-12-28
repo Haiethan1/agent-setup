@@ -171,6 +171,53 @@ function formatPr(run, name, config, { pr, after }, facts, status, clash) {
   return lines.join('\n');
 }
 
+function prReadiness({ run, repo, config, pr, full, check, validName, validNumber, readRecord, reviewDir, missed = () => {} }) {
+  const status = [];
+  const facts = whyFacts(run, repo, config, full || pr, full || null, () => { status.push('protected files: could not check'); missed(); });
+  const sha = pr.head?.sha;
+  if (!full) { status.push('could not read PR'); missed(); }
+  else {
+    if (full.mergeable === null || full.mergeable === undefined) status.push('GitHub has not worked out whether it merges');
+    else if (full.mergeable !== true) status.push('GitHub says it cannot merge');
+    if (full.head?.sha !== sha) status.push('head moved');
+    if (full.state === 'closed') status.push('no longer open');
+  }
+  if (!validName || !validNumber(pr.number) || !/^[0-9a-f]{40}$/.test(sha || '')) status.push('invalid repo, number or head');
+  else if (check?.headRefOid !== sha) status.push('head or reviews could not be verified');
+  else if (full && !full.draft && config.merge !== false) {
+    // The queue's own CI rules. What its guard and replay found is yours to judge, so that is shown and not refused.
+    try {
+      const jobs = q.checkCi(run, repo, full, sha, { ...config, results: false, guard: false });
+      if (full.base?.ref === 'develop') {
+        if (config.results || config.guard) {
+          const verdict = q.checkResults(run, repo, jobs, full.body, config, text => facts.push(clean(text)));
+          if (verdict?.startsWith('DIFFERENT:')) facts.push(clean(verdict));
+        }
+        try {
+          if (!onlyOwnerPushed(run, repo, full.head.ref, sha, q.OWNER)) status.push(`cannot show that only ${q.OWNER} pushed to it`);
+        } catch { status.push('push history could not be read'); missed(); }
+      }
+    } catch (e) {
+      if (e instanceof q.Refused) status.push(clean(e.message));
+      else { status.push('CI could not be read'); missed(); }
+    }
+  }
+  const against = (check?.latestOpinionatedReviews?.nodes || []).filter(r => r.state === 'CHANGES_REQUESTED').map(r => clean(r.author?.login || 'unknown'));
+  if (against.length) status.push(`changes requested by ${against.join(', ')}`);
+  const holds = ((full || pr).labels || []).map(l => l.name).filter(n => q.HOLD_LABELS.includes(n) && !q.OWNER_LABELS.includes(n));
+  if (holds.length) status.push(`labelled ${holds.map(clean).join(', ')}`);
+  let recorded = [];
+  if (/^[0-9a-f]{40}$/.test(sha || '') && validName) {
+    try { recorded = Object.entries(readRecord(reviews.recordFile(reviewDir, repo, sha))).filter(([, r]) => r && r.pr === pr.number); }
+    catch { status.push('recorded reviews could not be read'); missed(); }
+  }
+  if (recorded.some(entry => requestsChanges(said(entry)) || (!entry[1].ok && !(reviews.asksOwner(said(entry)) && verdictEvent(said(entry), false) === 'approve')))) status.push('recorded review needs changes');
+  const asked = recorded.some(r => reviews.asksOwner(said(r))) ? `a recorded review leaves the merge to you (MERGE: owner): read it in ${reviews.recordFile('reviews', repo, sha)} under ~/.claude/queue` : '';
+  const missingReview = !recorded.length ? "no recorded review of this head: read the PR's review comments first"
+    : recorded.length === 1 ? `only ${recorded[0][0]} has a recorded review of this head` : '';
+  return { status, facts, sha, recorded, asked, missingReview };
+}
+
 async function waiting(deps = {}) {
   const login = deps.login || q.DEPS.login;
   try {
@@ -231,50 +278,7 @@ async function waiting(deps = {}) {
       const missed = () => { ok = false; if (!unread.includes(name)) unread.push(name); };
       const lines = ordered.map((item, i) => {
         const { pr } = item, full = fulls[i];
-        const status = [];
-        const facts = whyFacts(run, repo, config, full || pr, full || null, () => { status.push('protected files: could not check'); missed(); });
-        const sha = pr.head?.sha;
-        const check = checks[`p${pr.number}`];
-        if (!full) { status.push('could not read PR'); missed(); }
-        else {
-          if (full.mergeable === null || full.mergeable === undefined) status.push('GitHub has not worked out whether it merges');
-          else if (full.mergeable !== true) status.push('GitHub says it cannot merge');
-          if (full.head?.sha !== sha) status.push('head moved');
-          if (full.state === 'closed') status.push('no longer open');
-        }
-        if (!validName || !validNumber(pr.number) || !/^[0-9a-f]{40}$/.test(sha || '')) status.push('invalid repo, number or head');
-        else if (check?.headRefOid !== sha) status.push('head or reviews could not be verified');
-        else if (full && !full.draft && config.merge !== false) {
-          // The queue's own CI rules. What its guard and replay found is yours to judge, so that is shown and not refused.
-          try {
-            const jobs = q.checkCi(run, repo, full, sha, { ...config, results: false, guard: false });
-            if (full.base?.ref === 'develop') {
-              if (config.results || config.guard) {
-                const verdict = q.checkResults(run, repo, jobs, full.body, config, text => facts.push(clean(text)));
-                if (verdict?.startsWith('DIFFERENT:')) facts.push(clean(verdict));
-              }
-              try {
-                if (!onlyOwnerPushed(run, repo, full.head.ref, sha, q.OWNER)) status.push(`cannot show that only ${q.OWNER} pushed to it`);
-              } catch { status.push('push history could not be read'); missed(); }
-            }
-          } catch (e) {
-            if (e instanceof q.Refused) status.push(clean(e.message));
-            else { status.push('CI could not be read'); missed(); }
-          }
-        }
-        const against = (check?.latestOpinionatedReviews?.nodes || []).filter(r => r.state === 'CHANGES_REQUESTED').map(r => clean(r.author?.login || 'unknown'));
-        if (against.length) status.push(`changes requested by ${against.join(', ')}`);
-        const holds = ((full || pr).labels || []).map(l => l.name).filter(n => q.HOLD_LABELS.includes(n) && !q.OWNER_LABELS.includes(n));
-        if (holds.length) status.push(`labelled ${holds.map(clean).join(', ')}`);
-        let recorded = [];
-        if (/^[0-9a-f]{40}$/.test(sha || '') && validName) {
-          try { recorded = Object.entries(readRecord(reviews.recordFile(reviewDir, repo, sha))).filter(([, r]) => r && r.pr === pr.number); }
-          catch { status.push('recorded reviews could not be read'); missed(); }
-        }
-        if (recorded.some(entry => requestsChanges(said(entry)) || (!entry[1].ok && !(reviews.asksOwner(said(entry)) && verdictEvent(said(entry), false) === 'approve')))) status.push('recorded review needs changes');
-        const asked = recorded.some(r => reviews.asksOwner(said(r))) ? `a recorded review leaves the merge to you (MERGE: owner): read it in ${reviews.recordFile('reviews', repo, sha)} under ~/.claude/queue` : '';
-        const missingReview = !recorded.length ? "no recorded review of this head: read the PR's review comments first"
-          : recorded.length === 1 ? `only ${recorded[0][0]} has a recorded review of this head` : '';
+        const { status, facts, sha, asked, missingReview } = prReadiness({ run, repo, config, pr, full, check: checks[`p${pr.number}`], validName, validNumber, readRecord, reviewDir, missed });
         if (full && !status.length && config.merge !== false && full.user?.login === q.OWNER && full.head?.repo?.full_name === repo && !full.draft && full.base?.ref === 'develop' && full.mergeable === true && pr.user?.login === q.OWNER && pr.head?.repo?.full_name === repo && !pr.draft && pr.base?.ref === 'develop')
           ready.push({ name, pr, sha, admin: config.admin, facts, asked, missingReview, needs: extractSections(full.body || pr.body || '').needs.some(l => l.trim()) ? 'read its "Needs the owner" above first' : '' });
         return formatPr(run, name, config, { ...item, pr: { ...pr, body: full?.body ?? pr.body } }, facts, status, clashes[name]);
@@ -299,4 +303,4 @@ async function waiting(deps = {}) {
   }
 }
 
-module.exports = { waiting, orderPrs, extractSections, whyFacts };
+module.exports = { waiting, orderPrs, extractSections, whyFacts, prReadiness };

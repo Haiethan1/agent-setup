@@ -56,6 +56,31 @@ test('a failed limits poll schedules another poll', async () => {
   assert.equal(calls, 3);
 });
 
+test('board rendering shows unreadable repos and blocked worker actions safely', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'ui.html'), 'utf8');
+  const script = html.match(/<script nonce="NONCE">([\s\S]*?)<\/script>/)[1];
+  class Element {
+    constructor(tag = 'div') { this.tagName = tag.toUpperCase(); this.children = []; this.options = []; this.dataset = {}; this.classList = { add() {}, remove() {} }; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; if (this.tagName === 'SELECT') this.options = children; }
+    setAttribute() {}
+  }
+  const nodes = new Map();
+  const element = id => { if (!nodes.has(id)) nodes.set(id, new Element(id === 'repo' ? 'select' : 'div')); return nodes.get(id); };
+  const context = { document: { getElementById: element, createElement: tag => new Element(tag), querySelectorAll: () => [] },
+    localStorage: { getItem: () => null }, setTimeout() {}, clearTimeout() {}, setInterval() {}, console };
+  vm.runInNewContext(script, context);
+  context.render({ on: true, paused: false, repos: ['bad', 'good'], workers: [], settings: {}, status: { text: '' }, limits: [],
+    board: [{ name: 'bad', error: 'offline' }, { name: 'good', items: [{ key: 'good#1', title: '<script>unsafe</script>', column: 'waiting on the owner', reason: 'Waiting at its terminal on the Mac', action: 'start' }] }] });
+  assert.equal(element('headline').textContent, '1 thing needs you');
+  assert.equal(element('running').textContent, 'Queue is on. 0 workers running.');
+  assert.match(element('errors').children[0].children[0].textContent, /Couldn't read bad/);
+  const needs = element('board').children[1];
+  assert.equal(needs.children[1].children[1].textContent, '<script>unsafe</script>');
+  assert.equal(needs.children[1].children.at(-1).textContent, 'Start again');
+  assert.doesNotMatch(html, /\binnerHTML\b|\sstyle=/);
+});
+
 test('the real limits subprocess returns JSON readings through the page', async () => {
   const home = os.homedir(), base = path.join(home, 'dashboard'), bin = path.join(home, 'bin');
   fs.mkdirSync(path.join(base, 'claude-limits'), { recursive: true });

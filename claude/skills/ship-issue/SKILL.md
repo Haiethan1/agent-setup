@@ -58,9 +58,9 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
 6. **Review** with the `review-pr` skill, passing the pushed head commit: two fresh reviewers, both posted on the PR.
    If it says the PR isn't the owner's alone, it saves a draft instead: hand off, the run can't merge it.
 7. **Fix.** Fix or answer on the PR only what this PR caused: major problems, security or data-loss problems, and
-   regressions must be fixed before merge. Other minor issues and anything already there are recorded, not posted:
+   regressions must be fixed before merge. Other minor issues this PR causes stay in the posted review. Unfixed ones, and anything already there, are recorded, not posted elsewhere:
    in queue runs write them to the leftovers file named in the run message; in attended runs tell the owner in the
-   session. Security or data-loss problems that were already there are never posted anywhere on GitHub (not in the PR
+   session. Agents never post or file security or data-loss problems that were already there (only the owner may, with `queue file` on a private repo): not anywhere on GitHub (not in the PR
    body, `## Known limits`, issue comments, Report or `Lesson:` lines). A verdict covers only the commit it read, so a
    push needs a new review. A missing verdict counts as changes needed. A third round needs no approval.
    No agreement after 3 rounds: stop and ask the owner.

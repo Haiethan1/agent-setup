@@ -8,6 +8,18 @@ case "$(uname -s)" in
   *) win=; repo_md="$repo"; machine="macOS on Apple silicon. Shell is zsh; /bin/bash is 3.2." ;;
 esac
 
+links="$HOME/.claude/agent-setup-links"
+mkdir -p "$HOME/.claude"
+
+record_link() {
+  tmp="$(mktemp "$HOME/.claude/agent-setup-links.XXXXXX")"
+  if [ -f "$links" ]; then
+    awk -F '\t' -v path="$2" '$1 != path { print }' "$links" > "$tmp"
+  fi
+  printf '%s\t%s\n' "$2" "$1" >> "$tmp"
+  mv -f "$tmp" "$links"
+}
+
 keep() { # move what is at $1 into the backup folder, under the name $2
   mkdir -p "$backup"
   mv "$1" "$backup/$2"
@@ -21,6 +33,7 @@ link() { # link <real dir> <path> <backup name>
   else
     ln -s "$1" "$2"
   fi
+  record_link "$1" "$2"
 }
 
 mkdir -p "$HOME/.claude/skills" "$HOME/.gemini/config/skills"
@@ -100,11 +113,35 @@ if [ -d "$HOME/.config/herdr-app" ]; then
   [ -e "$HOME/.config/herdr-app/layouts/cozy.json" ] || cp "$repo/herdr/layouts/cozy.json" "$HOME/.config/herdr-app/layouts/cozy.json"
 fi
 
-echo "OK"
+# Only prune links whose exact recorded target belongs to an available source tree.
+if [ -f "$links" ]; then
+  tmp="$(mktemp "$HOME/.claude/agent-setup-links.XXXXXX")"
+  tab="$(printf '\t')"
+  while IFS="$tab" read -r path target || [ -n "$path" ]; do
+    [ -n "$path" ] && [ -n "$target" ] || continue
+    if [ ! -L "$path" ] || [ "$(readlink "$path")" != "$target" ]; then continue; fi
+    prune=
+    case "$target" in
+      "$repo"/*) [ -d "$repo/claude/skills" ] && prune=1 ;;
+      "$HOME/.agents/skills/"*) [ -d "$HOME/.agents/skills" ] && prune=1 ;;
+    esac
+    if [ -n "$prune" ] && [ ! -e "$target" ]; then
+      rm "$path"
+    else
+      printf '%s\t%s\n' "$path" "$target" >> "$tmp"
+    fi
+  done < "$links"
+  mv -f "$tmp" "$links"
+fi
+for path in "$HOME"/.claude/skills/* "$HOME"/.gemini/config/skills/*; do
+  [ -L "$path" ] && [ ! -e "$path" ] || continue
+  echo "Left dangling link alone: $path"
+done
 if [ -d "$backup" ]; then echo "Replaced files are in $backup"; fi
 
 # Hooks check: keep this last so it is not missed. check-registered.test.js runs from this line to the end.
-node "$repo/claude/hooks/check-registered.js" || cat >&2 <<EOF
+if ! node "$repo/claude/hooks/check-registered.js"; then
+  cat >&2 <<EOF
 
 !!!!!!!!!!  WARNING: HOOKS ARE NOT SET UP  !!!!!!!!!!
 The hook files are linked, but Claude Code only runs hooks listed in ~/.claude/settings.json.
@@ -112,3 +149,6 @@ Until the merge gate is listed there, direct merges and pushes to main are NOT b
 Add the entries in this file to it (keep the hooks it already has), then run install.sh again:
   $repo/claude/settings.hooks.json
 EOF
+  exit 1
+fi
+echo "OK"

@@ -16,9 +16,9 @@ const VERDICT_RULE = 'Follow the output format in the review rules. End with one
 const RECORD_RULE = [
   'What blocks a merge and what is only recorded (this wins over the review rules above):',
   '- Caused by this PR: a major problem, a security or data-loss problem, or something that used to work: must be fixed before merge.',
-  '- Caused by this PR: any other minor issue: list it; it does not block.',
+  '- Caused by this PR: any other minor issue: list it; it does not block and stays in the posted review.',
   '- Already there before this PR, an ordinary bug: does not block. Put these after the rest of the review, under a line that is exactly ALREADY-THERE.',
-  '- Already there, a security or data-loss problem: does not block and must never be posted. Put these last, under a line that is exactly PRIVATE-FINDING.',
+  '- Already there, a security or data-loss problem: does not block and must never be posted by you or any agent (only the owner may file it, on a private repo). Put these last, under a line that is exactly PRIVATE-FINDING.',
   'Do not write either of those two marker words for any other reason.',
 ].join('\n');
 

@@ -141,7 +141,7 @@ After each timer run, `queue tick` starts `queue automerge` as its own process. 
 - **Plain HTTP:** anyone who can read your network's traffic can take the token and control the queue. Use it only on a network you trust, until Tailscale. Never forward the port on the router.
 - **Workers:** their sandbox cannot read the token or the clipboard, connect to the port or listen on it, so they cannot imitate the page either. It also blocks port `9229`, where Node opens a debugger for any of your programs a worker signals; a program you gave another debugger port is not covered. The same limits as below apply (a local daemon such as Docker is outside the sandbox). The page refuses to start beside a worker whose sandbox is older than this rule; a worker started by an older copy of the queue while the page runs is not noticed.
 - **Stages** are worked out from the worker's branch, PR and review comments: reading the issue, developing (verifying looks the same), in review, fixing review findings, both reviews ok, then finished, handed off, held or stopped.
-- The release board shows each active release issue, why it waits, develop commits ahead of main, and the last release. Unknown release state is shown when comparison is incomplete.
+- The home board groups work into Working, Needs you, In review and Ready to merge, with queued, not approved, merged and released work below. It includes worker issues outside the active release; a failed repository read is shown as an error. Ready to merge requires current recorded reviews and the queue's PR checks. Release information and the existing controls are in Settings.
 - `status` and the release board ask GitHub and are kept for 5 minutes, workers for 1. "Refresh" reads again; the board and the limits load in the background, and a failed read is tried again after 2 minutes.
 
 ### Keep it running
@@ -184,6 +184,8 @@ Errors that stop the job itself go to `~/.claude/queue/tick.err`. To remove it: 
 - **Pause or take over:** use `queue pause` to stop new launches, or `queue take <repo>#<number>` to stop one worker and claim its issue.
 
 State and settings live in `~/.claude/queue/state.json` and `~/.claude/queue/settings.json`. Only one `queue status --comment` or worker command runs at a time (port `47610`), and one `queue merge` per repo (`47611`, `47612`). Automerge uses `47613`, clash checks use `47614`, and the web page uses `47620`.
+
+Set `"repos_dir"` in `settings.json` to the absolute folder containing all queue repo checkouts (each with a `.git` directory). The queue refuses to start until this is valid.
 
 ## Current limitations
 
