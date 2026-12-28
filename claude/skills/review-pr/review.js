@@ -11,6 +11,17 @@ const MAX_DIFF = 120000;
 const RUBRIC = 'Report correctness bugs, security holes, data loss and untested risky code, each with file:line and a concrete failure.';
 const VERDICT_RULE = 'Follow the output format in the review rules. End with one line "VERDICT: ok" or "VERDICT: changes needed".';
 
+// Reviews are posted on public repos, so two kinds of finding never leave this Mac. After reviewer rules that are
+// per repo, so these hold for every repo. The word "verdict" is left out: requestsChanges reads it.
+const RECORD_RULE = [
+  'What blocks a merge and what is only recorded (this wins over the review rules above):',
+  '- Caused by this PR: a major problem, a security or data-loss problem, or something that used to work: must be fixed before merge.',
+  '- Caused by this PR: any other minor issue: list it; it does not block.',
+  '- Already there before this PR, an ordinary bug: does not block. Put these after the rest of the review, under a line that is exactly ALREADY-THERE.',
+  '- Already there, a security or data-loss problem: does not block and must never be posted. Put these last, under a line that is exactly PRIVATE-FINDING.',
+  'Do not write either of those two marker words for any other reason.',
+].join('\n');
+
 // gh is called directly, not through a shell, so no output filter can condense a diff.
 const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 32 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
 const EVENTS = { approve: 'APPROVE', 'request-changes': 'REQUEST_CHANGES', comment: 'COMMENT' };
@@ -93,6 +104,7 @@ function buildPrompt(run, repo, { pr, head, me }) {
     agents ? `Repo facts (trusted):\n${agents}` : '',
     data('pr-text', `${pr.title}\n\n${pr.body || ''}`),
     data('diff', diff.slice(0, MAX_DIFF)),
+    RECORD_RULE,
     cut ? `The diff was cut at ${MAX_DIFF} characters. Do not answer ok unless you can read the rest.` : '',
     VERDICT_RULE,
   ].filter(Boolean).join('\n\n') };
@@ -129,9 +141,21 @@ function verdictEvent(review, partial) {
   return linesOf(review).map(l => l.trimEnd()).filter(Boolean).at(-1) === 'VERDICT: ok' ? 'approve' : 'comment';
 }
 
+// What of a review may be posted: everything above the first marker, plus the closing line. `secret`: it flags an
+// old security or data-loss problem, so nothing of it may be posted unread. Any mention counts.
+function publicPart(review) {
+  const lines = review.split(lineBreak);
+  const bare = line => withoutControls(line.normalize('NFKC')).replace(/[*_`~\\]/g, '');
+  const at = lines.findIndex(line => /private-finding/i.test(bare(line)) || /^\W*already-there\W*$/i.test(bare(line)));
+  const secret = lines.some(line => /private-finding/i.test(bare(line)));
+  if (at < 0) return { secret, text: review };
+  const closing = lines.slice(at).filter(line => /^VERDICT: (ok|changes needed)$/.test(line.trim())).pop();
+  return { secret, text: [...lines.slice(0, at), ...(closing ? [closing] : [])].join('\n') };
+}
+
 // The text that would be posted.
 function compose(model, head, review, partial, footer = APPROVED) {
-  const lines = linesOf(review).filter(l => !/🤖 Written by|Written by (Claude|Gemini)/i.test(l)); // the footer is ours to write
+  const lines = linesOf(publicPart(review).text).filter(l => !/🤖 Written by|Written by (Claude|Gemini)/i.test(l)); // the footer is ours to write
   const ok = verdictEvent(review, partial) === 'approve';
   return [
     `## Automated review (Claude ${model})`,
@@ -271,6 +295,13 @@ async function start(spec, wanted, run = gh, autoPost = false) {
   }
   const model = pr.additions + pr.deletions > 400 ? 'opus' : 'sonnet';
   const review = await runReviewer(model, prompt.text);
+  const { secret, text: shown } = publicPart(review);
+  // Left out of the draft and of anything posted; only the owner opens this file.
+  if (shown !== review) {
+    out.local = path.join(dir, 'local-only.md');
+    fs.writeFileSync(out.local, review, { mode: 0o600 });
+    out.privateFinding = secret;
+  }
   const draft = path.join(dir, 'draft.md');
   const write = (footer, clean = body => body) => {
     const body = clean(compose(model, head, review, prompt.partial, footer));
@@ -283,6 +314,7 @@ async function start(spec, wanted, run = gh, autoPost = false) {
     const as = opened ? 'comment' : verdictEvent(review, prompt.partial);
     try {
       if (process.platform !== 'darwin') throw new Error('posting unread is only tested on macOS');
+      if (secret) throw new Error('the review flags a private finding');
       if (identifies(linesOf(review).join(String.fromCharCode(10)))) throw new Error('the text holds an email address, user name, host name or home path');
       return { ...out, verdict: unread.verdict, event: EVENTS[as], posted: post(run, dir, unread.hash, as) };
     } catch (e) {
@@ -294,7 +326,7 @@ async function start(spec, wanted, run = gh, autoPost = false) {
   return { ...out, draft, hash: approve, verdict, ...(notPosted && { notPosted }) };
 }
 
-module.exports = { verdictEvent, requestsChanges, asksOwner, strippedLines, identifies, parsePr, onlyOwnerPushed, classify, rules, buildPrompt, compose, unsafe, runReviewer, post, hash, start, REVIEWER_ARGS, MAX_DIFF, VERDICT_RULE };
+module.exports = { verdictEvent, requestsChanges, asksOwner, strippedLines, identifies, parsePr, onlyOwnerPushed, classify, rules, buildPrompt, publicPart, compose, unsafe, runReviewer, post, hash, start, REVIEWER_ARGS, MAX_DIFF, VERDICT_RULE };
 
 if (require.main === module) {
   const [command, ...args] = process.argv.slice(2);

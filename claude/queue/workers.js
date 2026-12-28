@@ -250,6 +250,21 @@ const notePath = (key, repos = reposDir()) => {
   const [repo, number] = key.split('#');
   return path.join(repos, `${repo}-wt`, `queue-${number}.handoff.md`);
 };
+// A worker's unfixed findings. Beside the worktree like the note: they are never posted.
+const leftoversPath = (key, repos = reposDir()) => notePath(key, repos).replace(/\.handoff\.md$/, '.leftovers.md');
+// The worker writes this file and the queue reads it outside its sandbox, so a link could show what the worker cannot
+// read. Null when there is none; throws for anything but a small plain file.
+function readLeftovers(file) {
+  let fd;
+  try { fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0)); }
+  catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 65536) throw new Error(`${file} is not a plain file under 64 KB`);
+    return fs.readFileSync(fd, 'utf8');
+  } finally { fs.closeSync(fd); }
+}
+
 // The approved issue text, written for the worker. Workers can read this folder, not write it.
 const briefPath = (dir, name) => path.join(dir, 'workers', `${name}.issue.md`);
 const briefText = (key, { title, body, comments }) => [`# ${q.OWNER}/${key}: ${title}`, '## Approved description', body,
@@ -1322,18 +1337,24 @@ const file = (spec, num, deps) => locked({ ...PATIENT, ...deps }, async ({ login
   const run = login();
   const me = q.api(run, 'user').login;
   if (me !== q.OWNER) q.refuse(`the limited login belongs to ${me}, not ${q.OWNER}`);
+  if (item.private !== false) {
+    // Security and data loss: only onto a repo GitHub says is private. No answer counts as public.
+    let hidden = false;
+    try { hidden = q.api(run, `repos/${q.OWNER}/${repo}`).private === true; } catch { /* stays false */ }
+    if (!hidden) q.refuse(`${key} finding ${num} is private, and ${repo} is public or its visibility could not be read: not filed`);
+  }
   const title = breakMentions(cleanFinding(item.title, 120));
   const body = [
     `Proposed from ${key}'s worker finish report (untrusted worker text, approved by the owner).`,
     ...(item.body ? ['', breakMentions(cleanFinding(item.body, 1000))] : []),
     '',
-    'Filed by `queue file` without `agent:ready`.',
+    'Filed by `queue file` as `found-by-agent`, without `agent:ready`.',
   ].join('\n');
   item.filing = true;
   save();
   let created;
   try {
-    created = q.api(run, `repos/${q.OWNER}/${repo}/issues`, '-X', 'POST', '-f', `title=${title}`, '-f', `body=${body}`);
+    created = q.api(run, `repos/${q.OWNER}/${repo}/issues`, '-X', 'POST', '-f', `title=${title}`, '-f', `body=${body}`, '-f', 'labels[]=found-by-agent');
   } catch (e) {
     // stderr only: the error message repeats our POST arguments, which are worker text.
     if (/^gh: .*\(HTTP 4(?!08)\d\d\)\s*$/m.test(e.stderr || '')) {
@@ -1346,7 +1367,8 @@ const file = (spec, num, deps) => locked({ ...PATIENT, ...deps }, async ({ login
   delete item.filing;
   item.issue = created.number;
   save();
-  return [`filed ${repo}#${created.number} from ${key} finding ${num}${created.html_url ? `: ${created.html_url}` : ''}`];
+  const unlabelled = created.labels?.some(l => l.name === 'found-by-agent') ? [] : [`${repo}#${created.number} did not get the found-by-agent label: add it by hand`];
+  return [...unlabelled, `filed ${repo}#${created.number} from ${key} finding ${num}${created.html_url ? `: ${created.html_url}` : ''}`];
 });
 
 const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
@@ -1368,4 +1390,4 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   return [`set ${args.join(' ')}${b === 'automerge' ? '' : ' (for new workers)'}`];
 });
 
-module.exports = { parseFindings, file, recordPrompt, fixRound, findingsPath, CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree, UNKNOWN_USAGE, weekGate, weekStop, weekPriorityGate, fiveGate, slotNames };
+module.exports = { leftoversPath, readLeftovers, parseFindings, file, recordPrompt, fixRound, findingsPath, CODEX, UI_PORT, uiToken, guarded, add, summarize, undo, tidy, HANDOFF_FIVE, HANDOFF_WEEK, notePath, handoffFlag, setAside, handoff, claudeUsage, start, stop, pause, take, set, worker, workerEnv, workerSettings, workerName, busyNames, statuses, TICK, profile, prompt, liveNames, killWorker, worktree, UNKNOWN_USAGE, weekGate, weekStop, weekPriorityGate, fiveGate, slotNames };

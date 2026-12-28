@@ -7,7 +7,7 @@
 // Everything runs with the limited login. Anything that cannot be read means refuse.
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), net = require('net'), os = require('os'), path = require('path');
-const { parsePr, onlyOwnerPushed, requestsChanges } = require('../skills/review-pr/review');
+const { parsePr, onlyOwnerPushed, requestsChanges, publicPart } = require('../skills/review-pr/review');
 const { ownText, reviewHead, postReviews, readRecord, recordFile, lastSecond, asksOwner, agySync, bin, REVIEWERS, SECOND,
   codexQuota, secondReviewers, availableReviewers } = require('./reviews');
 
@@ -162,7 +162,8 @@ async function checkReviews({ repo, number, config }, { head, closes }, dir, fai
     const who = ['Claude', ...recorded].find(name => !now[name].ok);
     const e = new Refused(`the ${who} review of head ${head.slice(0, 7)} does not say "VERDICT: ok"; read it in ${file}`);
     e.fix = true;
-    e.findings = ['Claude', ...recorded].map(who => `${who}:\n${now[who].text}`).join('\n\n');
+    // A fix worker posts on the PR, so it never gets what may not be posted.
+    e.findings = ['Claude', ...recorded].map(who => `${who}:\n${publicPart(now[who].text).text}`).join('\n\n');
     throw e;
   }
   const check = who => {
@@ -355,6 +356,7 @@ const DEPS = {
   check: options => quickCheck({ ...options, env: limitedLogin() }),
   wait: ms => new Promise(r => setTimeout(r, ms)),
   log: writeLog,
+  ping: text => require('./notify').mac(text),
   quotas: { Gemini: geminiQuota, Codex: codexQuota },
   reviewers: REVIEWERS,
   reviewDir: path.join(os.homedir(), '.claude', 'queue', 'reviews'),
@@ -362,9 +364,9 @@ const DEPS = {
 
 // { result: 'merged' | 'refused' | 'unknown', reason }, also written to the log.
 async function merge(spec, deps = {}) {
-  const { login, check, wait, log, quotas, reviewers, reviewDir,
+  const { login, check, wait, log, ping, quotas, reviewers, reviewDir,
     codexLogDir = path.join(reviewDir, '..', 'codex'), stillWanted = () => true } = { ...DEPS, ...deps };
-  let at = { spec }, held, outcome, unchecked, post;
+  let at = { spec }, held, outcome, unchecked, post, raise;
   try {
     const t = target(spec);
     at = { repo: t.repo, pr: t.number };
@@ -376,6 +378,12 @@ async function merge(spec, deps = {}) {
       const file = recordFile(reviewDir, t.repo, seen.head);
       const { head } = seen; // "seen" is read again below
       post = () => postReviews({ run, repo: t.repo, number: t.number, head, file });
+      // Told at once and without details, whether or not this merges.
+      raise = () => {
+        const record = readRecord(file);
+        if (['Claude', ...SECOND].some(who => record[who] && publicPart(record[who].text).secret))
+          ping(`${t.repo}#${t.number}: a review flags a private finding. It is in ${file}`);
+      };
       const allowed = at => secondReviewers(t.repo, at.pr, at.closes, codexLogDir);
       const second = allowed(seen);
       if (!second.length) refuse('no eligible second reviewer: the owner merges');
@@ -408,6 +416,7 @@ async function merge(spec, deps = {}) {
     if (e instanceof Refused && e.fix) Object.assign(outcome, { fix: true, findings: e.findings });
   } finally {
     if (outcome?.result === 'refused') try { post?.(); } catch (e) { log({ ...at, result: 'error', reason: `could not post the reviews: ${firstLine(e)}` }); }
+    try { raise?.(); } catch (e) { log({ ...at, result: 'error', reason: `could not raise a private finding: ${firstLine(e)}` }); }
     held?.close();
   }
   const { findings, ...logged } = outcome;
