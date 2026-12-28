@@ -124,9 +124,17 @@ async function main(args, deps = {}) {
       // Without a rollback copy that is really there, or with workers about, nothing is removed.
       if (keeping[0] !== journal.target || !SHA.test(keeping[1] || '') || keeping[0] === keeping[1] ||
           !fs.lstatSync(path.join(live, keeping[1])).isDirectory() || !idle(current)) return log('Old copies were kept');
+      const commands = run('ps', ['-axww', '-o', 'command=']), real = fs.realpathSync(live); // node names its script by real path
       for (const entry of fs.readdirSync(live, { withFileTypes: true })) { // a link is not a directory here
         if (!entry.isDirectory() || !COPY.test(entry.name) || keeping.includes(entry.name)) continue;
-        try { fs.rmSync(path.join(live, entry.name), { recursive: true, force: true }); log(`Removed old copy ${entry.name}`); }
+        const dir = path.join(live, entry.name);
+        try {
+          if (commands.includes(path.join(real, entry.name) + path.sep)) { log(`Kept old copy ${entry.name}: a process is running from it`); continue; }
+          // Skills and CLAUDE.md are edited through their links, which lands in a copy: such work is not thrown away.
+          if (SHA.test(entry.name) && exists(path.join(dir, '.git')) &&
+              (runAt('git', ['status', '--porcelain'], dir).trim() || runAt('git', ['rev-parse', 'HEAD'], dir).trim() !== entry.name)) { log(`Kept old copy ${entry.name}: it has local changes`); continue; }
+          fs.rmSync(dir, { recursive: true, force: true }); log(`Removed old copy ${entry.name}`);
+        }
         catch (e) { log(`Could not remove old copy ${entry.name}: ${e.message}`); }
       }
     } catch (e) { log(`Old copies were kept: ${e.message}`); }

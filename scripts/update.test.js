@@ -246,7 +246,7 @@ async function cleanup({ h, d, live, current, queueState, journalFile, baseline,
   const start = messages.length;
   assert.strictEqual(await main([b], d), 0, messages.join('\n'));
   if (process.getuid && process.getuid()) assert(messages.slice(start).some(m => m.startsWith(`Could not remove old copy ${'0'.repeat(40)}`)));
-  fs.chmodSync(stuck, 0o700);
+  if (fs.existsSync(stuck)) fs.chmodSync(stuck, 0o700); // root removes it anyway
   assert.strictEqual(JSON.parse(fs.readFileSync(queueState)).paused, false);
   for (const name of stale) assert(!there(name), name);
   for (const name of [a, b, ...others, ...links, plain]) assert(there(name), name);
@@ -263,4 +263,14 @@ async function cleanup({ h, d, live, current, queueState, journalFile, baseline,
   fs.writeFileSync(journalFile, JSON.stringify(journal));
   assert.strictEqual(await main([a], d), 0, messages.join('\n'));
   kept(); assert(there(b));
+  // An old copy with edits, or with a process running from it, stays until that ends.
+  const edited = at(), [x, y] = [next, third, baseline].filter(s => s !== edited);
+  fs.writeFileSync(path.join(live, edited, 'local-edit'), 'mine');
+  assert.strictEqual(await main([x], d), 0, messages.join('\n'));
+  assert.strictEqual(await main([y], d), 0, messages.join('\n'));
+  assert(there(edited) && messages.includes(`Kept old copy ${edited}: it has local changes`));
+  const busy = { ...d, run: (cmd, args, opts) => cmd === 'ps' ? `node ${path.join(fs.realpathSync(live), stale[0], 'claude/queue/queue.js')} automerge\n` : d.run(cmd, args, opts) };
+  plant();
+  assert.strictEqual(await main([x], busy), 0, messages.join('\n'));
+  assert(there(stale[0]) && !there(stale[1]));
 }
