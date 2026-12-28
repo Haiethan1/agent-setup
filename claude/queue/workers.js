@@ -429,13 +429,17 @@ function issueOf(spec) {
 }
 
 // Claude and its Codex helper carry the settings path. Each tool shell carries the sandbox path.
-const MARK = /(?:--settings |worker-shell --run )(?:(?! -|\.(?:json|sb)(?:\s|$)).)*?\/workers\/(q-[a-z0-9-]+)\.(?:json|sb)(?:\s|$)/;
+// The folder is matched literally: a home with spaces stays whole, and a prompt that names a worker file never matches.
+const mark = dir => new RegExp(`(?:--settings |worker-shell --run )${path.join(dir, 'workers').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/(q-[a-z0-9-]+)\\.(?:json|sb)(?:\\s|$)`);
 const processes = () => out('ps', ['-axww', '-o', 'pgid=,command='], { maxBuffer: 32 << 20 });
-const marked = ps => ps.split('\n').map(line => ({ group: Number(line.trim().split(' ')[0]), name: line.match(MARK)?.[1] })).filter(p => p.name);
+const marked = (ps, dir = q.STATE_DIR) => {
+  const MARK = mark(dir);
+  return ps.split('\n').map(line => ({ group: Number(line.trim().split(' ')[0]), name: line.match(MARK)?.[1] })).filter(p => p.name);
+};
 
 // Names of workers that are alive: a live hc terminal, or a process left behind. If either cannot be read, nothing starts.
-function liveNames(hcLs = out('hc', ['ls']), ps = processes()) {
-  return new Set([...JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && t.name).map(t => t.name), ...marked(ps).map(p => p.name)]);
+function liveNames(hcLs = out('hc', ['ls']), ps = processes(), dir) {
+  return new Set([...JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && t.name).map(t => t.name), ...marked(ps, dir).map(p => p.name)]);
 }
 
 // The queue's own terminals: each takes a slot.
@@ -786,14 +790,14 @@ function away(e, { now }, state, running, save, tick) {
 }
 
 // hc only asks a process to end. Tool shells have process groups of their own, so each group left is killed.
-function killWorker(name, { hc = (...args) => out('hc', args), wait = 3 } = {}) {
+function killWorker(name, { hc = (...args) => out('hc', args), wait = 3, dir } = {}) {
   try { hc('kill', name); } catch { /* its terminal is already gone */ }
   execFileSync('sleep', [String(wait)]);
   const own = Number(out('ps', ['-o', 'pgid=', '-p', String(process.pid)]));
-  for (const { group } of marked(processes()).filter(p => p.name === name))
+  for (const { group } of marked(processes(), dir).filter(p => p.name === name))
     if (group > 1 && group !== own) try { process.kill(-group, 'SIGKILL'); } catch { /* already gone */ }
   execFileSync('sleep', ['1']);
-  if (liveNames(hc('ls')).has(name)) q.refuse(`${name} is still running`);
+  if (liveNames(hc('ls'), undefined, dir).has(name)) q.refuse(`${name} is still running`);
 }
 
 // The issue's own folder, a sibling of the main checkout. An existing one is reused, with its work.

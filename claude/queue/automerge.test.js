@@ -105,6 +105,10 @@ async function main() {
   assert.deepStrictEqual(await later(1), ['party-games#101']);
   assert.deepStrictEqual(await later(0), []);
   assert.deepStrictEqual(await later(1), ['party-games#101']);
+  // A moved develop does not wait out the hour.
+  issues[1].prs[0].baseRef.target.oid = 'dev-fixed';
+  assert.deepStrictEqual(await later(0), ['party-games#101']);
+  assert.deepStrictEqual(await later(0), []);
   result = () => ({ result: 'unknown', reason: 'no answer to the merge' });
   assert.deepStrictEqual(await later(1), ['party-games#101']);
   const down = () => () => { throw new Error('GitHub is down'); };

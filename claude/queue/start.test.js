@@ -1562,14 +1562,15 @@ async function main() {
   // liveNames: hc's live terminals plus claude processes left behind.
   {
     const hcLs = JSON.stringify({ terminals: [{ name: 'q-a-1', state: 'live' }, { name: 'q-a-2', state: 'exited' }] });
-    const ps = ' 10 claude --permission-mode auto --settings /h/.claude/queue/workers/q-a-3.json --strict-mcp-config\n 11 node x.js q-a-4.json\n'
-      + ' 12 /bin/bash /x/worker-shell --run /h/.claude/queue/workers/q-a-5.sb sleep 1\n'
-      + ' 13 claude --permission-mode auto --settings /Users/Jane Doe/.claude/queue/workers/q-a-6.json --strict-mcp-config\n'
-      + ' 14 /bin/bash /x/worker-shell --run /Users/Jane Doe/.claude/queue/workers/q-a-7.sb sleep 1\n'
-      + ' 15 claude --settings /tmp/other.json -p "see /h/.claude/queue/workers/q-a-8.json"\n'
-      + ' 16 /bin/bash /x/worker-shell --run /tmp/other.sb echo /h/.claude/queue/workers/q-a-9.sb\n'
-      + ' 17 claude --settings /tmp/other -p see /h/.claude/queue/workers/q-a-10.json\n';
-    assert.deepStrictEqual([...w.liveNames(hcLs, ps)].sort(), ['q-a-1', 'q-a-3', 'q-a-5', 'q-a-6', 'q-a-7']);
+    const f = '/Users/Jane -Doe (x)/.claude/queue';
+    const ps = ` 10 claude --permission-mode auto --settings ${f}/workers/q-a-3.json --strict-mcp-config\n 11 node x.js q-a-4.json\n`
+      + ` 12 /bin/bash /x/worker-shell --run ${f}/workers/q-a-5.sb sleep 1\n`
+      // None of these starts a worker: they only name its file.
+      + ` 13 claude --settings {"model":"opus"} look at ${f}/workers/q-a-6.json please\n`
+      + ` 14 claude -p the worker gets --settings and its file ${f}/workers/q-a-7.json is wrong\n`
+      + ` 15 claude --settings /tmp/other read ${f}/workers/q-a-8.json\n`
+      + ` 16 /bin/bash /x/worker-shell --run /tmp/other.sb echo ${f}/workers/q-a-9.sb\n`;
+    assert.deepStrictEqual([...w.liveNames(hcLs, ps, f)].sort(), ['q-a-1', 'q-a-3', 'q-a-5']);
     assert.throws(() => w.liveNames('not json', ps));
   }
 
@@ -1633,9 +1634,9 @@ async function main() {
     for (let i = 0; i < 50 && !(fs.existsSync(childFile) && fs.readFileSync(childFile, 'utf8').trim()); i++) spawnSync('sleep', ['0.1']);
     const child = fs.readFileSync(childFile, 'utf8').trim();
     const hc = command => (command === 'ls' ? '{"terminals":[]}' : '');
-    assert.ok(w.liveNames(hc('ls')).has(name));
-    w.killWorker(name, { hc, wait: 0 });
-    assert.ok(!w.liveNames(hc('ls')).has(name));
+    assert.ok(w.liveNames(hc('ls'), undefined, dir).has(name));
+    w.killWorker(name, { hc, wait: 0, dir });
+    assert.ok(!w.liveNames(hc('ls'), undefined, dir).has(name));
     assert.notStrictEqual(spawnSync('ps', ['-p', child]).status, 0, 'the child survived');
   });
 

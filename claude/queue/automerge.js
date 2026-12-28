@@ -68,9 +68,11 @@ async function automerge(deps = {}) {
       if (!candidates().includes(key)) continue;
       const [repo, number] = key.split('#');
       const last = saved.seen[key];
-      if (last?.until > now()) continue;
+      if (last?.until > now() && !last.broken) continue;
       try {
         const pr = workerPr(run, repo, number);
+        // A broken develop is retried hourly, and at once when develop moves.
+        if (last?.until > now() && last.broken === pr?.baseRef.target.oid) continue;
         const checks = pr && checksOf(pr);
         if (!checks || checks === 'PENDING' || checks === 'EXPECTED') continue;
         // Tried again only when something changed. After an unknown result, only a new head is.
@@ -88,7 +90,7 @@ async function automerge(deps = {}) {
         }
         const text = `${spec}: ${result === 'merged' ? 'merged' : `${result}: ${reason}`}${fix ? used ? '. Its one automatic fix round is used' : halted ? '. No fix round: its worker was stopped' : '. Sent back to a worker for one fix round' : ''}`;
         if (text !== last?.text) { tell(text); lines.push(text); }
-        if (result === 'refused' && PASSING.test(reason)) saved.seen[key] = { ...last, until: now() + RETRY_MS, text };
+        if (result === 'refused' && PASSING.test(reason)) saved.seen[key] = { ...last, until: now() + RETRY_MS, text, broken: reason.startsWith('develop is broken:') ? pr.baseRef.target.oid : undefined };
         else {
           // The reviews merge() posts move updatedAt, so read that again. Only that: develop may have moved meanwhile.
           let after = null;
