@@ -42,6 +42,22 @@ test('a quoted secret with an escaped or cut-off quote is removed whole', () => 
   }
 });
 
+test('every part of a header, an escaped value and a value over two lines is removed', () => {
+  for (const text of ['curl -d "{\\"password\\": \\"correct horse demo-plain\\"}"', "curl -H 'Cookie: theme=dark; session=demo-plain'",
+    'Authorization: ApiKey demo-plain', 'DB_PASSWORD="first\ndemo-plain"', "curl -b 'theme=dark; sid=demo-plain' x", '["--password","demo-plain"]',
+    'PASS=demo-plain', 'passphrase: demo-plain', '**Password:** demo-plain']) {
+    assert.doesNotMatch(redact(text), /demo|horse/, text);
+  }
+});
+
+test('one odd entry does not hide the rest', () => {
+  const { dir, line, read } = setup();
+  const odd = JSON.parse(line([{ type: 'text', text: 'odd' }]));
+  odd.timestamp = { toString: null };
+  fs.writeFileSync(path.join(dir, name(1)), JSON.stringify(odd) + '\n' + line([{ type: 'text', text: 'fine' }]));
+  assert.deepEqual(read().lines.map(l => l.text), ['fine']);
+});
+
 test('hostile input cannot hang it', () => {
   const from = Date.now();
   for (const text of ['a.'.repeat(1e6), 'token'.repeat(1e5), 'eyJaaaaa-'.repeat(1e5), 'x '.repeat(1e6), 'a'.repeat(19000) + ' ' + 'b'.repeat(1e6), 'password="' + '\\'.repeat(1e5)]) redact(text);

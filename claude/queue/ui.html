@@ -327,7 +327,7 @@ function issueText(target,text,repos) {
   while((match=pattern.exec(text))) { target.append(el('span',text.slice(from,match.index))); target.append(repos.includes(match[1])?issueLinkFor(match[0]):el('span',match[0])); from=pattern.lastIndex }
   target.append(el('span',text.slice(from)));
 }
-let activeIssue='', issueTab='log', issueVersion=0, issueSignature='', logSignature='';
+let activeIssue='', issueTab='log', issueVersion=0;
 function row(summary,detail) {
   const d=el('details'); d.className='issue-row'; const title=el('summary',summary); title.title=[summary,detail].filter(Boolean).join(' — '); d.append(title,el('pre',detail||summary));
   d.dataset.key=title.title; return d
@@ -370,7 +370,7 @@ async function refreshLog() {
 function routeIssue() {
   if(typeof location==='undefined')return;
   const match=/^#issue\/([\w.-]+)\/([1-9]\d*)$/.exec(location.hash);
-  if(!match) { if(activeIssue) { activeIssue=''; issueVersion++; $('issue-view').hidden=true; $('board-view').hidden=$('nav-settings').classList.contains('selected') } return }
+  if(!match) { if(activeIssue) { activeIssue=''; issueVersion++; const settings=$('nav-settings').classList.contains('selected'); $('issue-view').hidden=true; $('board-view').hidden=settings; $('settings-view').hidden=!settings } return }
   const key=match[1]+'#'+match[2]; $('board-view').hidden=true; $('settings-view').hidden=true; $('issue-view').hidden=false;
   if(activeIssue===key)return;
   activeIssue=key; issueVersion++; $('issue-title').textContent='Reading issue…'; $('issue-state').textContent=key; $('issue-errors').textContent='';
@@ -378,7 +378,7 @@ function routeIssue() {
   refreshIssue(); refreshLog();
 }
 if(typeof window!=='undefined')window.addEventListener('hashchange',routeIssue);
-$('issue-back').onclick=()=> { location.hash='' };
+$('issue-back').onclick=()=>$('nav-board').onclick();
 for(const tab of ['log','reviews'])$('issue-'+tab+'-tab').onclick=()=> { issueTab=tab; $('issue-log').hidden=tab!=='log'; $('issue-reviews').hidden=tab!=='reviews'; $('issue-log-tab').classList.toggle('selected',tab==='log'); $('issue-reviews-tab').classList.toggle('selected',tab==='reviews'); for(const t of ['log','reviews'])$('issue-'+t+'-tab').setAttribute('aria-pressed',String(t===tab)); if(tab==='log')refreshLog() };
 setInterval(refreshLog,5000);
 const usageCache=new WeakMap();
@@ -667,7 +667,7 @@ async function run(args,question) {
   load(true)
 }
 $('nav-board').onclick=()=> {
-  if(typeof location!=='undefined' && location.hash.startsWith('#issue/')) { location.hash=''; return }
+  if(typeof location!=='undefined' && location.hash.startsWith('#issue/')) location.hash='';
   $('issue-view').hidden=true;
   $('board-view').hidden=false;
   $('settings-view').hidden=true;

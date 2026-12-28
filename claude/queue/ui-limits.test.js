@@ -252,7 +252,7 @@ test('issue card routes in the same page and displays hostile issue text as text
   const html = fs.readFileSync(path.join(__dirname, 'ui.html'), 'utf8');
   const script = html.match(/<script nonce="NONCE">([\s\S]*?)<\/script>/)[1];
   class Element {
-    constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.options = []; this.dataset = {}; this.classList = { add() {}, remove() {}, toggle() {}, contains() { return false; } }; }
+    constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.options = []; this.dataset = {}; const classes = new Set(); this.classList = { add: n => classes.add(n), remove: n => classes.delete(n), toggle: (n, on) => on ? classes.add(n) : classes.delete(n), contains: n => classes.has(n) }; }
     append(...items) { this.children.push(...items); }
     replaceChildren(...items) { this.children = items; }
     setAttribute() {} removeAttribute() {} contains() { return false; }
@@ -278,4 +278,11 @@ test('issue card routes in the same page and displays hostile issue text as text
   assert.equal(element('board-view').hidden, true);
   location.hash = ''; listeners.hashchange();
   assert.equal(element('board-view').hidden, false);
+  // From Settings: Back returns to Settings, "← Board" to the board; never a blank page.
+  for (const [leave, shown] of [[() => { location.hash = ''; }, 'settings-view'], [() => element('issue-back').onclick(), 'board-view']]) {
+    element('nav-settings').onclick();
+    location.hash = '#issue/party-games/1'; listeners.hashchange();
+    leave(); listeners.hashchange();
+    assert.equal(element(shown).hidden, false);
+  }
 });

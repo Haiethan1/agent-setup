@@ -14,7 +14,8 @@ function readIssue(state, { repo, number }, { dir = q.STATE_DIR, login = q.DEPS.
   if (state.held?.[key]) add(worker.ended || worker.started, 'worker', 'Held', typeof state.held[key] === 'string' ? state.held[key] : '');
   try {
     for (const line of report.logs(dir, { repo: key, limit: 1000 })) {
-      const at = line.slice(0, 19); const detail = line.slice(19).trim();
+      // The log is in this Mac's time; a phone elsewhere needs the zone.
+      const local = new Date(line.slice(0, 19)); const at = Number.isNaN(local.getTime()) ? '' : local.toISOString(); const detail = line.slice(19).trim();
       if (/handoff|handed off|restart|failed|stopped/i.test(detail)) add(at, 'queue', 'Queue activity', detail);
     }
   } catch (e) { result.errors.push('Queue log: ' + q.firstLine(e)); }
@@ -70,7 +71,7 @@ function readIssue(state, { repo, number }, { dir = q.STATE_DIR, login = q.DEPS.
   } catch (e) { result.errors.push('GitHub: ' + q.firstLine(e)); }
   result.events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   // Redact before truncating bodies and before returning any data.
-  const clean = value => typeof value === 'string' ? redact(value, known) : Array.isArray(value) ? value.map(clean) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k,v]) => [k, k === 'url' && String(v).startsWith('https://github.com/') ? v : clean(v)])) : value;
+  const clean = value => typeof value === 'string' ? redact(value, known) : Array.isArray(value) ? value.map(clean) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k,v]) => [k, clean(k === 'url' && typeof v === 'string' ? v.split(/[?#]/)[0] : v)])) : value;
   const safe = clean(result);
   for (const pr of safe.prs) for (const review of pr.reviews) review.body = review.body.slice(0, 4000);
   for (const event of safe.events) event.detail = event.detail.slice(0, 4000);

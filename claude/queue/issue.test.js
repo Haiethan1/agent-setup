@@ -27,6 +27,14 @@ test('history includes earlier failures, fixes, handoff, restart and merge, and 
   assert.doesNotMatch(JSON.stringify(result), /HOSTILE|WRONG|ghp_abcdefghijk1234567890/);
   assert.match(result.title, /secret removed/);
 });
+test('another repo closing the issue is left out, and a check link carries no query', () => {
+  const data = fixture();
+  const pr = data.closedByPullRequestsReferences.nodes[0];
+  pr.commits.nodes[1].commit.statusCheckRollup.contexts.nodes[0].detailsUrl = 'https://github.com/a/b/runs/1?token=plain-demo';
+  assert.doesNotMatch(JSON.stringify(readIssue(state, { repo: 'party-games', number: 1 }, { dir, run: fake(data) })), /plain-demo/);
+  pr.repository = { nameWithOwner: 'someone/else' };
+  assert.deepEqual(readIssue(state, { repo: 'party-games', number: 1 }, { dir, run: fake(data) }).prs, []);
+});
 test('GitHub failure leaves worker and log history available', () => {
   const result = readIssue(state, { repo: 'party-games', number: 1 }, { dir, run: () => { throw Error('offline'); } });
   assert.match(result.errors[0], /offline/);

@@ -5,9 +5,10 @@ const fs = require('fs'), os = require('os'), path = require('path');
 
 const GONE = '[secret removed]';
 // Name of a setting or flag whose value is secret.
-const NAME = '[\\w.-]{0,60}(?:token|secret|passw(?:or)?d|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|credential|cookie|webhook|authorization)[\\w.-]{0,60}';
-// A quoted value may hold escaped quotes, or lack its end: then the rest of the line goes.
-const VALUE = '(?:"(?:\\\\.|[^"\\\\\\n])*"?|\'(?:\\\\.|[^\'\\\\\\n])*\'?|[^\\s"\',;&|]+)';
+const NAME = '[\\w.-]{0,60}(?:token|secret|passw(?:or)?d|passwd|pwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credential|cookie|webhook|authorization)[\\w.-]{0,60}';
+// Where it cannot be told where a value ends, the rest of the line goes: after an escaped quote, for one. A quoted
+// value may hold escaped quotes, run over lines or lack its end.
+const VALUE = '(?:\\\\{1,8}["\'][^\\n]*|"(?:\\\\[\\s\\S]|[^"\\\\])*"?|\'(?:\\\\[\\s\\S]|[^\'\\\\])*\'?|[^\\s"\',;&|]+)';
 const PATTERNS = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
   /\b(?:gh[pousr]_|github_pat_|sk-|sk_live_|sk_test_|rk_live_|glpat-|npm_|hf_|xox[abposr]-)[\w-]{8,}/g,
@@ -18,11 +19,14 @@ const PATTERNS = [
 ];
 // The first group is kept.
 const KEPT = [
+  // These headers hold several values and schemes.
+  /(\b(?:proxy-)?(?:authorization|(?:set-)?cookie)(?:\\{0,8}["'])?\s*[:=][ \t]*)[^\n]+/gi,
   /\b((?:bearer|basic)\s+)[\w.+\/=~-]{8,}/gi,
-  /(authorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token)\s+)?)(?!(?:bearer|basic|token)\b)[^\s"'[]+/gi,
   /(\b[a-z][a-z0-9+.-]{0,30}:\/\/)[^\s\/"'[]+(?=@)/gi,
-  new RegExp('(' + NAME + '(?:\\\\{0,8}["\'])?\\s*(?::=|=>|[:=])\\s*(?:\\\\{1,8}["\'])?)(?!\\[secret|(?:bearer|basic)\\b)' + VALUE, 'gi'),
+  new RegExp('(' + NAME + '(?:\\\\{0,8}["\'])?\\s*(?::=|=>|[:=]|,(?=\\s*["\']))\\**\\s*)(?!\\[secret)' + VALUE, 'gi'),
   new RegExp('(--?' + NAME + '\\s+)' + VALUE, 'gi'),
+  new RegExp('(\\s(?:-b|--cookie)\\s+)' + VALUE, 'g'),
+  /(\b[A-Z0-9_]{0,60}PASS=)[^\s"']+/g,
   /(\s(?:-u|--user)[\s=]+["']?[^\s:"']+:)[^\s"']+/g,
 ];
 // A long run of mixed letters and digits is a key more often than not. Commit ids have no capitals and are kept.
@@ -109,7 +113,8 @@ function readLog({ repo, number, repos, home = os.homedir(), known = [] }) {
       let entry;
       try { entry = JSON.parse(raw); } catch { continue; }
       // The folder name is lossy (queue.1 and queue-1 share one), so each entry says where it ran.
-      if (entry?.type !== 'assistant' || (entry.cwd !== folder && !String(entry.cwd).startsWith(folder + '/'))) continue;
+      try {
+        if (entry?.type !== 'assistant' || (entry.cwd !== folder && !String(entry.cwd).startsWith(folder + '/'))) continue;
       const time = Date.parse(entry.timestamp) || 0;
       for (const block of Array.isArray(entry.message?.content) ? [...entry.message.content].reverse() : []) {
         // Removed before anything is cut: half a secret would not match.
@@ -123,6 +128,7 @@ function readLog({ repo, number, repos, home = os.homedir(), known = [] }) {
           lines.push({ time, kind: redact(name, known).slice(0, 60), text });
         }
       }
+      } catch { /* one odd entry does not hide the rest */ }
     }
   }
   lines.sort((a, b) => b.time - a.time);
