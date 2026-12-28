@@ -5,6 +5,7 @@ claude/queue/agents-view.test.js
 claude/queue/automerge.test.js
 claude/queue/board.test.js
 claude/queue/clashes.test.js
+claude/queue/issue-log.test.js
 claude/queue/notify.test.js
 claude/queue/queue.test.js
 claude/queue/report.test.js
@@ -14,6 +15,7 @@ claude/queue/status.test.js
 claude/queue/test-home.test.js
 claude/queue/tidy.test.js
 claude/queue/together.test.js
+claude/queue/issue.test.js
 claude/queue/ui-limits.test.js
 claude/queue/ui.test.js
 claude/queue/waiting.test.js
