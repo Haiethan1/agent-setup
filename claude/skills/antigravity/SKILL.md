@@ -108,7 +108,7 @@ or whenever a model id errors:
 
 ## Usage limits (both sides)
 
-**Gemini (agy) side.** `/quota` reports two rolling windows for "Gemini Models":
+**Gemini (agy) side.** `agy usage` reports two rolling windows for "Gemini Models":
 a **5-hour** limit and a **weekly** limit, each as % remaining plus a reset time.
 
 - The wrapper checks quota before every run (~2s). Below `AGY_MIN_QUOTA`% it refuses to start

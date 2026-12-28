@@ -29,7 +29,7 @@ function isolate(base, real = os.homedir()) {
   return {
     home,
     // --no-server: a shared agy server would run outside the sandbox.
-    argv: (command, args) => ['-p', confined, command, ...args, '--no-server'],
+    argv: (command, args) => ['-p', confined, command, '--no-server', ...args], // before args: "agy usage" rejects it after
     options: { cwd, env: { ...env, HOME: home, TMPDIR: home, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' } },
     remove: () => fs.rmSync(home, { recursive: true, force: true }),
   };
