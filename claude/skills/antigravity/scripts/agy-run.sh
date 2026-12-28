@@ -24,7 +24,7 @@
 # Run from the directory the agent should work in (agy uses cwd as workspace).
 
 set -u
-# Git Bash rewrites args starting with "/" into Windows paths (e.g. "/quota").
+# Git Bash rewrites args starting with "/" into Windows paths.
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 
 # Telemetry settings live outside the repo; load them here because hc and other non-interactive shells never read .zshrc.
@@ -35,12 +35,12 @@ warn_quota="${AGY_WARN_QUOTA:-25}"
 
 # Prints "Gemini Models<TAB>Window<TAB>NN%<TAB>reset" rows.
 gemini_quota() {
-  agy -p /quota --print-timeout 60s 2>/dev/null | grep -i '^Gemini'
+  agy usage 2>/dev/null | grep -i '^Gemini'
 }
 
 if [[ "${1:-}" == "quota" ]]; then
   q="$(gemini_quota)"; [[ -n "$q" ]] && { echo "$q"; exit 0; }
-  echo "could not read quota (agy -p /quota)" >&2; exit 1
+  echo "could not read quota (agy usage)" >&2; exit 1
 fi
 
 mode="${1:-}"; prompt="${2:-}"

@@ -11,7 +11,7 @@ const bin = path.join(tmp, 'bin'), home = path.join(tmp, 'home'), bare = path.jo
 for (const d of [bin, path.join(home, '.config', 'gh-worker'), bare]) fs.mkdirSync(d, { recursive: true });
 const seen = path.join(tmp, 'seen'), tabJson = path.join(tmp, 'tab.json');
 const stub = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-stub('agy', `[[ "$2" == /quota ]] && exit 0\n/usr/bin/env > "${seen}"; if [[ \${STUB_OUTPUT+x} ]]; then printf %s "$STUB_OUTPUT"; else printf '%s' '{"response":"ran"}'; fi; printf %s "\${STUB_STDERR:-}" >&2; exit "\${STUB_STATUS:-0}"`);
+stub('agy', `[[ "$1" == usage ]] && exit 0\n/usr/bin/env > "${seen}"; if [[ \${STUB_OUTPUT+x} ]]; then printf %s "$STUB_OUTPUT"; else printf '%s' '{"response":"ran"}'; fi; printf %s "\${STUB_STDERR:-}" >&2; exit "\${STUB_STATUS:-0}"`);
 stub('gh', '[[ "$GH_CONFIG_DIR" == "$HOME/.config/gh-worker" && -z "$GH_TOKEN$GITHUB_TOKEN" ]] && echo "$STUB_TOKEN" || echo gho_owner');
 stub('herdr-app', `printf %s "$3" > "${tabJson}"`);
 stub('sleep', ':');
@@ -135,6 +135,9 @@ for (const args of [['--output-format', 'text'], ['--output-format=text'], ['-ou
   assert.match(r.stderr, /AGY_FORMAT/);
   assert.ok(!fs.existsSync(seen));
 }
+r = sh('agy-run.sh', ['quota']);
+assert.strictEqual(r.status, 1);
+assert.match(r.stderr, /could not read quota \(agy usage\)/);
 r = sh('agy-run.sh', ['read', 'hi'], { TMPDIR: tmp });
 assert.strictEqual(r.status, 0, r.stderr);
 assert.ok(!fs.readdirSync(tmp).some(name => name.startsWith('agy-stderr.')));

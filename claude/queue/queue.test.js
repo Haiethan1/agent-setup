@@ -722,7 +722,9 @@ async function main() {
       assert.match(r.reason, /Gemini/, label);
     }
     const { geminiQuota } = require('./queue');
-    assert.deepStrictEqual(geminiQuota(() => 'Gemini Models\tFive Hour Limit Remaining\t2%\t2026-12-23T16:00:00Z\n'), [{ left: 2, resets: Date.parse('2026-12-23T16:00:00Z') }]);
+    let quotaArgs;
+    assert.deepStrictEqual(geminiQuota((_, args) => { quotaArgs = args; return 'Gemini Models\tFive Hour Limit Remaining\t2%\t2026-12-23T16:00:00Z\n'; }), [{ left: 2, resets: Date.parse('2026-12-23T16:00:00Z') }]);
+    assert.deepStrictEqual(quotaArgs, ['usage']);
     assert.strictEqual(geminiQuota(() => 'sign in first'), null);
   }
 
@@ -930,8 +932,8 @@ async function main() {
       }
       // The quota check's agy is isolated the same way.
       stand(`let wrote = true; try { fs.writeFileSync(${JSON.stringify(path.join(reviews, 'forged.json'))}, 'x'); } catch { wrote = false; }
-        console.log(JSON.stringify([wrote, process.env.HOME, process.argv.includes('--no-server')]));`);
-      const [wrote, seenHome, noServer] = JSON.parse(agySync(fake, ['-p', '/quota'], { encoding: 'utf8' }, { home, base: reviews }));
+        console.log(JSON.stringify([wrote, process.env.HOME, process.argv[2] === '--no-server']));`);
+      const [wrote, seenHome, noServer] = JSON.parse(agySync(fake, ['usage'], { encoding: 'utf8' }, { home, base: reviews }));
       assert.deepStrictEqual([wrote, seenHome.startsWith(reviews), noServer, fs.existsSync(seenHome)], [false, true, true, false]);
     }
 

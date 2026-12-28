@@ -88,7 +88,7 @@ function pathList(run, repo, file, ref) {
 // Gemini's two quota windows as [{ left, resets }], or null if unreadable. Costs no tokens.
 function geminiQuota(exec = agySync) {
   try {
-    const rows = exec(bin('agy'), ['-p', '/quota', '--print-timeout', '60s'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 90000 })
+    const rows = exec(bin('agy'), ['usage'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 90000 })
       .split('\n').map(l => l.match(/^Gemini.*?\t(\d+)%\t(\S+)/)).filter(Boolean);
     return rows.length ? rows.map(([, left, resets]) => ({ left: Number(left), resets: Date.parse(resets) })) : null;
   } catch { return null; }
