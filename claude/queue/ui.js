@@ -126,7 +126,7 @@ function workerRows(state, { live = () => w.statuses(), login = q.DEPS.login, br
       let pr = null, error = liveError;
       try { pr = prOf(run ||= login(), key); } catch (e) { error = q.firstLine(e); }
       const facts = { live: agents.has(r.name) || Boolean(liveError), status: agents.get(r.name), branch: branch(key), pr };
-      return { key, branch: facts.branch, stage: stage(r, facts), pr: pr && { number: pr.number, url: pr.url }, ...(error && { error }) };
+      return { key, branch: facts.branch, stage: stage(r, facts), liveStatus: facts.status, pr: pr && { number: pr.number, url: pr.url }, ...(error && { error }) };
     });
 }
 
@@ -170,7 +170,11 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
   const status = cached(5 * 60000, () => run(['status']));
   const workers = cached(60000, () => rows(q.readState(dir)));
   const usage = background(limits, error => [{ name: 'Limits', error }]);
-  const releases = background(() => board(q.readState(dir)), error => Object.keys(q.REPOS).map(name => ({ name, error })));
+  const lastGood = new Map();
+  const releases = background(async () => {
+    const result = await board(q.readState(dir));
+    return result.map(row => { if (!row.error) lastGood.set(row.name, Date.now()); return { ...row, lastGood: lastGood.get(row.name) || null }; });
+  }, error => Object.keys(q.REPOS).map(name => ({ name, error, lastGood: lastGood.get(name) || null })));
   const running = cached(10000, liveCount); // the page asks every 2 seconds while something is read
   const send = (res, code, body, type = 'application/json', extra = {}) => {
     res.writeHead(code, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', ...extra });
@@ -194,6 +198,7 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
         releases(fresh);
         const [plan, list, count] = await Promise.all([status(fresh), workers(fresh), running().catch(() => null)]);
         const readings = usage(), releaseRows = releases();
+        const boardRows = releaseRows && require('./board').mergeWorkers(releaseRows, list, state);
         const settings = q.readSettings(dir);
         // A limit whose reset has passed no longer holds anything back.
         const claude = window => { const r = readings?.find(x => x.name === 'Claude' && x.window === window && !Object.hasOwn(x, 'error') && Number.isFinite(x.used) && x.resetsAt > Date.now()); return r && { used: r.used, resets_at: r.resetsAt / 1000 }; };
@@ -204,7 +209,7 @@ function server({ secret, dir = q.STATE_DIR, run = cli, rows = rowsInThread, lim
           count == null && 'Limit state unknown: could not read running workers'].filter(Boolean).join('. ') || null;
         // A browser on this Mac must not keep the token: workers can read its files.
         const local = req.socket.remoteAddress === req.socket.localAddress;
-        return send(res, 200, { local, on: Boolean(state.on), paused: Boolean(state.paused), settings, repos: Object.keys(q.REPOS), workers: list, status: plan, limits: readings, limitGate: gate, board: releaseRows, reading: usage.busy() || releases.busy() });
+        return send(res, 200, { local, on: Boolean(state.on), paused: Boolean(state.paused), settings, repos: Object.keys(q.REPOS), workers: list, status: plan, limits: readings, limitGate: gate, board: boardRows, reading: usage.busy() || releases.busy() });
       }
       if (req.method === 'POST' && url === '/api/command') {
         let body = '';

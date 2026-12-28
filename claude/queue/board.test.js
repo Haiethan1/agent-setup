@@ -115,3 +115,115 @@ assert.match(boardFixture('next-page')[1].error, /could not read all closing PRs
   assert.match(realWaitingBoard.items.find(i => i.key.endsWith('#3')).reason, /look at it/);
 }
 assert.strictEqual(typeof require('./waiting').whyFacts, 'function');
+
+// Presentation does not infer readiness from PR comments or unknown checks.
+{
+  const { presentation } = require('./board');
+  const passing = { facts: [], status: [], recorded: [['Claude', { ok: true }], ['Gemini', { ok: true }]] };
+  assert.strictEqual(presentation({}, { codex: true }, null, passing).agent, 'Codex');
+  assert.strictEqual(presentation({ gemini: true }, {}, null, passing).agent, 'Gemini');
+  assert.strictEqual(presentation({}, null, null, passing).agent, null);
+  assert.strictEqual(presentation({}, { started: '2026-01-01' }, null, passing).since, '2026-01-01');
+  assert.strictEqual(presentation({}, { failed: true }, null, passing).action, 'start');
+  assert.strictEqual(presentation({}, { stopped: true }, null, passing).column, 'waiting on the owner');
+  assert.strictEqual(presentation({ held: 'twice' }, {}, null, passing).column, 'waiting on the owner');
+  assert.match(presentation({}, {}, { status: 'blocked' }, passing).reason, /terminal/);
+  assert.strictEqual(presentation({}, { reportedBlocked: true }, null, passing).action, 'answer');
+  assert.strictEqual(presentation({}, {}, null, { ...passing, status: ['CI could not be read'] }).column, 'in review');
+  assert.strictEqual(presentation({}, {}, null, { ...passing, recorded: [] }).column, 'in review');
+  assert.strictEqual(presentation({}, {}, null, {}).column, 'in review');
+  assert.strictEqual(presentation({}, {}, null, { ...passing, asked: 'owner must decide' }).column, 'waiting on the owner');
+  assert.strictEqual(presentation({}, {}, null, { ...passing, facts: ['owner must merge'] }).column, 'waiting on the owner');
+  assert.strictEqual(presentation({}, {}, null, passing).column, 'ready to merge');
+  assert.doesNotMatch(presentation({}, {}, null, passing).reason, /queue merges it next/i);
+  assert.strictEqual(presentation({}, {}, null, { ...passing, recorded: [['Claude', { ok: true }], ['Codex', { ok: false }]] }).column, 'in review');
+}
+
+// Worker-only issues survive the union and blocked terminals never invent a GitHub question.
+{
+  const { mergeWorkers } = require('./board');
+  const source = [{ name: 'party-games', items: [{ key: 'party-games#2', title: 'Gemini issue', column: 'working', agent: 'Gemini' }] }, { name: 'bad', error: 'offline' }];
+  const state = { workers: { 'party-games#1': { failed: true, started: '2026-01-01' }, 'party-games#2': {}, 'bad#3': { stopped: true } } };
+  const result = mergeWorkers(source, [{ key: 'party-games#1', stage: 'held' }, { key: 'party-games#2', liveStatus: 'blocked' }, { key: 'bad#3' }], state);
+  assert.strictEqual(result[0].items.find(i => i.key.endsWith('#1')).action, 'start');
+  assert.match(result[0].items.find(i => i.key.endsWith('#2')).reason, /terminal on the Mac/);
+  assert.strictEqual(result[0].items.find(i => i.key.endsWith('#2')).agent, 'Gemini');
+  assert.strictEqual(result[1].error, 'offline');
+  assert.strictEqual(source[0].items.length, 1);
+  assert.strictEqual(mergeWorkers(null, [], state), null);
+}
+
+// If an unlisted worker issue cannot be read, the repository is not presented as empty.
+{
+  const q = { OWNER: 'owner', REPOS: { repo: {} }, DEPS: {}, firstLine: e => e.message, resume() {},
+    readRepo: () => ({ issues: [], release: null }), api: () => ({ errors: ['offline'] }) };
+  const [result] = readBoard({ workers: { 'repo#9': { failed: true } } }, { q, login: () => () => '', waiting: {} });
+  assert.match(result.error, /worker issues/);
+}
+
+// An unlisted held worker is fetched and classified with its actual title.
+{
+  const issue = { number: 9, title: 'Unlisted work', state: 'OPEN', labels: { nodes: [] }, timelineItems: { nodes: [] },
+    assignees: { nodes: [] }, blockedBy: { nodes: [] }, closedByPullRequestsReferences: { nodes: [] } };
+  const q = { OWNER: 'owner', REPOS: { repo: {} }, DEPS: {}, firstLine: e => e.message, resume() {},
+    readRepo: () => ({ issues: [], release: null }), pages: () => [[]],
+    api: () => ({ data: { repository: { i9: issue } } }),
+    plan: ([repo]) => ({ judged: repo.issues.map(i => ({ key: 'repo#' + i.number, number: i.number, title: i.title, listed: false, status: 'Held', why: 'held' })) }) };
+  const login = () => (...args) => args[0] === 'pr' ? '[]' : '[{"ahead_by":0,"commits":[]}]';
+  const [result] = readBoard({ workers: { 'repo#9': { failed: true } }, held: {}, handoff: {} }, { q, login, waiting: {} });
+  assert.equal(result.items[0].title, 'Unlisted work');
+  assert.equal(result.items[0].column, 'waiting on the owner');
+  assert.equal(result.items[0].action, 'start');
+}
+
+// Unlisted workers are fetched, and readiness requires readable CI and reviews.
+{
+  const real = require('./queue'), waiting = require('./waiting');
+  const sha = 'a'.repeat(40), owner = real.OWNER, repoName = 'party-games';
+  const refs = { nodes: [{ number: 42, state: 'OPEN', repository: { nameWithOwner: `${owner}/${repoName}` } }] };
+  const issue = { number: 9, title: 'Unlisted', state: 'OPEN', labels: { nodes: [] }, timelineItems: { nodes: [] }, assignees: { nodes: [] }, blockedBy: { nodes: [] }, closedByPullRequestsReferences: refs };
+  const pull = { number: 42, state: 'open', body: '', user: { login: owner }, labels: [], mergeable: true, head: { sha, ref: 'work', repo: { full_name: `${owner}/${repoName}` } }, base: { ref: 'develop' }, html_url: `https://github.com/${owner}/${repoName}/pull/42` };
+  const q = { ...real, REPOS: { [repoName]: {} }, readSettings: () => ({}), resume() {}, readRepo: () => ({ issues: [], release: null }), pages: () => [[pull]],
+    plan: ([repo]) => ({ judged: repo.issues.map(i => ({ key: `${repoName}#9`, number: i.number, title: i.title, listed: false, status: 'Reviewing' })) }),
+    api: (run, endpoint) => endpoint === 'graphql' ? { data: { repository: { i9: issue, p42: { headRefOid: sha, latestOpinionatedReviews: { pageInfo: { hasNextPage: false }, nodes: [] } } } } } : pull };
+  const login = () => (...args) => args[0] === 'pr' ? '[]' : args.some(arg => arg.includes('/compare/')) ? '[{"ahead_by":0,"commits":[]}]' : JSON.stringify([{ activity_type: 'branch_creation', after: sha, actor: { login: owner } }]);
+  const originalCi = real.checkCi, originalFiles = real.checkFiles;
+  try {
+    real.checkCi = () => [];
+    real.checkFiles = () => {};
+    const records = () => ({ Claude: { pr: 42, ok: true }, Gemini: { pr: 42, ok: true } });
+    const state = worker => ({ on: true, workers: { [`${repoName}#9`]: worker }, held: {}, handoff: {} });
+    const read = (worker, readRecord = records) => readBoard(state(worker), { q, login, waiting, readRecord })[0];
+    const failed = read({ failed: true });
+    assert.ifError(failed.error);
+    assert.equal(failed.items[0].column, 'waiting on the owner');
+    assert.equal(failed.items[0].action, 'start');
+    const finished = read({ finished: true });
+    assert.ifError(finished.error);
+    assert.equal(finished.items[0].pr.number, 42);
+    assert.equal(finished.items[0].column, 'ready to merge', finished.items[0].reason);
+    assert.equal(finished.items[0].reason, 'CI and both reviews passed. The queue merges it next');
+    assert.equal(read({ finished: true }, () => ({})).items[0].column, 'in review');
+    assert.equal(read({ finished: true }, () => { throw Error('unreadable'); }).items[0].column, 'in review');
+    real.checkCi = () => { throw Error('offline'); };
+    assert.equal(read({ finished: true }).items[0].column, 'in review');
+    issue.state = 'CLOSED';
+    assert.equal(read({ finished: true }).items.length, 0);
+  } finally { real.checkCi = originalCi; real.checkFiles = originalFiles; }
+}
+
+{
+  const { presentation, mergeWorkers } = require('./board');
+  const passing = { facts: [], status: [], recorded: [['Claude', { ok: true }], ['Codex', { ok: true }]] };
+  assert.match(presentation({}, { finished: true }, null, passing, { on: false }).reason, /turn on the queue/);
+  assert.match(presentation({}, { finished: true }, null, passing, { on: true, paused: true }).reason, /resume the queue/);
+  assert.match(presentation({}, { finished: true }, null, passing, { on: true, automerge: false }).reason, /enable automatic/);
+  const held = presentation({ key: 'repo#1', held: 'manual check' }, { failed: true }, null, null);
+  assert.equal(held.reason, 'Held: manual check. Run "queue retry repo#1" on the Mac');
+  assert.notEqual(held.action, 'start');
+  const result = mergeWorkers([{ name: 'repo', items: [] }], [{ key: 'repo#1', stage: 'done' }], { workers: { 'repo#1': { finished: true } } });
+  assert.equal(result[0].items.length, 0);
+  const heldResult = mergeWorkers([{ name: 'repo', items: [{ key: 'repo#1', column: 'waiting on the owner', action: 'start', issueUrl: 'https://github.com/owner/repo/issues/1' }] }], [{ key: 'repo#1' }], { workers: { 'repo#1': { failed: true } }, held: { 'repo#1': 'manual check' } });
+  assert.equal(heldResult[0].items[0].action, 'issue');
+  assert.match(heldResult[0].items[0].reason, /queue retry repo#1/);
+}
