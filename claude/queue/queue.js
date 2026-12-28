@@ -7,9 +7,9 @@
 // Everything runs with the limited login. Anything that cannot be read means refuse.
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), net = require('net'), os = require('os'), path = require('path');
-const { parsePr, onlyOwnerPushed, requestsChanges } = require('../skills/review-pr/review');
+const { parsePr, onlyOwnerPushed, requestsChanges, publicPart } = require('../skills/review-pr/review');
 const { ownText, reviewHead, postReviews, readRecord, recordFile, lastSecond, asksOwner, agySync, bin, REVIEWERS, SECOND,
-  codexQuota, secondReviewers, availableReviewers } = require('./reviews');
+  codexQuota, secondReviewers, availableReviewers, save: saveRecord } = require('./reviews');
 
 const OWNER = 'Haiethan1';
 const OWNER_LABELS = ['needs-owner', 'needs-human', 'agent:waiting'];
@@ -162,7 +162,8 @@ async function checkReviews({ repo, number, config }, { head, closes }, dir, fai
     const who = ['Claude', ...recorded].find(name => !now[name].ok);
     const e = new Refused(`the ${who} review of head ${head.slice(0, 7)} does not say "VERDICT: ok"; read it in ${file}`);
     e.fix = true;
-    e.findings = ['Claude', ...recorded].map(who => `${who}:\n${now[who].text}`).join('\n\n');
+    // A fix worker posts on the PR, so it never gets what may not be posted.
+    e.findings = ['Claude', ...recorded].map(who => `${who}:\n${publicPart(now[who].text).text}`).join('\n\n');
     throw e;
   }
   const check = who => {
@@ -355,6 +356,7 @@ const DEPS = {
   check: options => quickCheck({ ...options, env: limitedLogin() }),
   wait: ms => new Promise(r => setTimeout(r, ms)),
   log: writeLog,
+  ping: async text => { if (!(await require('./workers').raise(text)).ok) require('./notify').mac(text); },
   quotas: { Gemini: geminiQuota, Codex: codexQuota },
   reviewers: REVIEWERS,
   reviewDir: path.join(os.homedir(), '.claude', 'queue', 'reviews'),
@@ -362,9 +364,9 @@ const DEPS = {
 
 // { result: 'merged' | 'refused' | 'unknown', reason }, also written to the log.
 async function merge(spec, deps = {}) {
-  const { login, check, wait, log, quotas, reviewers, reviewDir,
+  const { login, check, wait, log, ping, quotas, reviewers, reviewDir,
     codexLogDir = path.join(reviewDir, '..', 'codex'), stillWanted = () => true } = { ...DEPS, ...deps };
-  let at = { spec }, held, outcome, unchecked, post;
+  let at = { spec }, held, outcome, unchecked, post, raise;
   try {
     const t = target(spec);
     at = { repo: t.repo, pr: t.number };
@@ -376,12 +378,25 @@ async function merge(spec, deps = {}) {
       const file = recordFile(reviewDir, t.repo, seen.head);
       const { head } = seen; // "seen" is read again below
       post = () => postReviews({ run, repo: t.repo, number: t.number, head, file });
+      // Told at once and without details, whether or not this merges.
+      raise = async () => {
+        const record = readRecord(file);
+        const held = ['Claude', ...SECOND].filter(who => record[who] && !record[who].raised)
+          .map(who => [who, publicPart(record[who].text)]).filter(([who, part]) => part.secret || part.text !== record[who].text);
+        if (!held.length) return;
+        const what = held.some(([, part]) => part.secret) ? 'a private finding (security or data loss)' : 'old bugs that were not posted';
+        await ping(`${t.repo}#${t.number}: a review has ${what}. Read ${file.replace(os.homedir(), '~')}`);
+        for (const [who] of held) record[who].raised = true;
+        saveRecord(file, record);
+      };
       const allowed = at => secondReviewers(t.repo, at.pr, at.closes, codexLogDir);
       const second = allowed(seen);
       if (!second.length) refuse('no eligible second reviewer: the owner merges');
       // Both reviews pass before the quick check, which runs the PR's code.
       const issues = seen.closes.filter(i => inRepo(i, t.repo)).map(i => api(run, `repos/${t.repo}/issues/${i.number}`)).filter(i => i.user?.login === OWNER);
       const { partial, failed = {} } = await reviewHead({ run, ...seen, repo: t.repo, issues, owner: OWNER, file, reviewers, allowed: second, quotas });
+      // Before the quick check and the merge, which can take 20 minutes. "finally" covers the ways out above this.
+      try { await raise(); } catch (e) { log({ ...at, result: 'error', reason: `could not raise a private finding: ${firstLine(e)}` }); }
       if (partial) refuse('part of the change cannot be reviewed (binary, omitted or too long): the owner merges');
       const judge = at => checkReviews(t, at, reviewDir, failed, { allowed: allowed(at), quotas,
         claudeAlone: linked => !highImpact(run, t.repo, at.pr, at.listed, linked) });
@@ -407,6 +422,8 @@ async function merge(spec, deps = {}) {
     outcome = { result: 'refused', reason: e instanceof Refused ? e.message : `could not check: ${firstLine(e)}` };
     if (e instanceof Refused && e.fix) Object.assign(outcome, { fix: true, findings: e.findings });
   } finally {
+    // First: posting can stall, and the owner is told at once.
+    try { await raise?.(); } catch (e) { log({ ...at, result: 'error', reason: `could not raise a private finding: ${firstLine(e)}` }); }
     if (outcome?.result === 'refused') try { post?.(); } catch (e) { log({ ...at, result: 'error', reason: `could not post the reviews: ${firstLine(e)}` }); }
     held?.close();
   }
@@ -736,6 +753,7 @@ function workers(command, args) {
   if (command === 'handoff' && args.length <= 1) return w.handoff(spec);
   if ((command === 'pause' || command === 'resume') && args.length <= 1) return w.pause(command === 'pause', undefined, spec);
   if (command === 'take' && args.length === 1) return w.take(spec);
+  if (command === 'file' && spec && (args.length === 1 || (args.length === 2 && /^[1-9]\d*$/.test(args[1])))) return w.file(spec, args[1]);
   if (command === 'set') return w.set(args);
   if (command !== 'worker' || args.length !== 1) return null;
   try { return Promise.resolve({ ok: true, code: w.worker(spec) }); }
@@ -758,7 +776,7 @@ if (require.main === module) {
     });
   } else if (command !== 'merge' || !spec || extra.length) {
     console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue together <repo>', 'queue waiting', 'queue start|stop|handoff [<repo>#<number>]', 'queue tick (the background job: what "queue start" does, plus watching the workers)', 'queue pause|resume [<repo>]', 'queue logs [<repo>[#<n>]]', 'queue stats [days]', 'queue undo <repo>#<pr>', 'queue add <path>', 'queue retry <repo>#<n> [--fresh]',
-      'queue take <repo>#<number>', 'queue automerge (queue merge for finished workers; the timer runs it)', 'queue set max_workers 1|2|3', 'queue set focus <repo>|none', 'queue set five_hour_stop 1..80', 'queue set weekly_stop 1..90', 'queue set <repo> automerge on|off', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
+      'queue take <repo>#<number>', 'queue file <repo>#<number> [<n>]', 'queue automerge (queue merge for finished workers; the timer runs it)', 'queue set max_workers 1|2|3', 'queue set focus <repo>|none', 'queue set five_hour_stop 1..80', 'queue set weekly_stop 1..90', 'queue set <repo> automerge on|off', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
     process.exit(1);
   } else {
     merge(spec).then(({ result, reason }) => {

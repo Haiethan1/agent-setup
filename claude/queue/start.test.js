@@ -169,6 +169,7 @@ function makeDeps(world, dir, overrides = {}) {
     kill: name => { killed.push(name); running.delete(name); },
     busy: () => new Set(),
     note: key => path.join(dir, `${key}.handoff.md`),
+    leftovers: key => path.join(dir, `${key}.leftovers.md`),
     gemini: () => null,
     codex: async () => null,
     ping: text => pings.push(text),
@@ -2596,6 +2597,373 @@ async function main() {
     await w.stop(undefined, m.deps);
     await w.start(undefined, { ...m.deps, auto: true });
     assert.strictEqual(calls, 1);
+  });
+
+  // Leftover findings come from the local leftovers file (never issue comments),
+  // notifications carry only key/count/command (no titles), and filing sends found-by-agent (never agent:ready).
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    const gh = fakeGh(world);
+    const created = [];
+    const commentBody = [
+      '<!-- queue-done: ready -->',
+      'PR open.',
+      '',
+      '## Findings',
+      '- Should be completely ignored from public comment',
+    ].join('\n');
+    let repoPrivate = false;
+    let visThrows = false;
+    const m = makeDeps(world, dir, {
+      busy: () => new Set(),
+      login: () => (...args) => {
+        if (/\/comments\?/.test(args[1])) return JSON.stringify([[{ user: { login: OWNER }, body: commentBody, created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' }]]);
+        if (args[1] === `repos/${OWNER}/party-games`) {
+          if (visThrows) throw new Error('network error');
+          return JSON.stringify({ private: repoPrivate });
+        }
+        if (args[1] === `repos/${OWNER}/party-games/issues` && args.includes('POST')) {
+          created.push(args);
+          return JSON.stringify({ number: 99, html_url: `https://github.com/${OWNER}/party-games/issues/99`, labels: [{ name: 'found-by-agent' }] });
+        }
+        return gh(...args);
+      },
+    });
+    await w.start(undefined, m.deps);
+    // Comment "## Findings" alone produces nothing.
+    await w.start(undefined, m.deps);
+    assert.strictEqual(readState(dir).workers['party-games#11'].findings, undefined);
+    assert.strictEqual(m.pings.some(p => /proposed|private finding/.test(p)), false);
+
+    // Write leftovers file with ordinary [bug], [security], [data-loss], unknown tag, and untagged items.
+    const leftoversFile = m.deps.leftovers('party-games#11');
+    fs.writeFileSync(leftoversFile, [
+      '- [BUG] Fix\x00 null crash — in src/foo.js\x07 line 12',
+      '- [bug] Add rate limit',
+      '- [security] Secret auth leak — details secret',
+      '- Untagged risky item — untagged detail',
+      '- [weird] Unknown tag item',
+    ].join('\n'));
+    const done = await w.start(undefined, m.deps);
+    assert.strictEqual(created.length, 0, 'never files without owner approval');
+    const saved = readState(dir).workers['party-games#11'].findings;
+    assert.deepStrictEqual(saved, [
+      { title: 'Fix null crash', body: 'in src/foo.js line 12', private: false },
+      { title: 'Add rate limit', body: '', private: false },
+      { title: 'Secret auth leak', body: 'details secret', private: true },
+      { title: 'Untagged risky item', body: 'untagged detail', private: true },
+      { title: 'Unknown tag item', body: '', private: true },
+    ]);
+
+    // No titles or details anywhere in outbox/pings or returned log lines.
+    const outbox = readState(dir).outbox.join('\n');
+    for (const leak of ['Fix null crash', 'Add rate limit', 'Secret auth leak', 'Untagged risky item', 'Unknown tag item', 'details secret', 'untagged detail']) {
+      assert.strictEqual(outbox.includes(leak), false, `outbox leaked: ${leak}`);
+      assert.strictEqual(done.text.includes(leak), false, `result line leaked: ${leak}`);
+      assert.strictEqual(m.pings.join('\n').includes(leak), false, `ping leaked: ${leak}`);
+    }
+    assert.ok(m.pings.includes('party-games#11: 3 private findings (security or data loss) (queue file party-games#11)'));
+    assert.ok(m.pings.includes('party-games#11: 2 proposed issues (queue file party-games#11)'));
+
+    // Morning summary keeps counts only.
+    const morning = [];
+    w.summarize({ now: () => new Date(2026, 11, 27, 9).getTime(), dir }, m.deps.login(), readState(dir), () => {}, t => morning.push(t), []);
+    assert.match(morning[0], /proposed issues: party-games#11 \(5\)/);
+    assert.strictEqual(morning[0].includes('Secret auth leak'), false);
+    assert.strictEqual(morning[0].includes('Fix null crash'), false);
+
+    // "queue file <repo>#<n>" with no index lists unfiled findings in terminal.
+    const listed = await w.file('party-games#11', undefined, m.deps);
+    assert.strictEqual(listed.ok, true, listed.text);
+    assert.match(listed.text, /1\. \[bug\] Fix null crash/);
+    assert.match(listed.text, /in src\/foo\.js line 12/);
+    assert.match(listed.text, /queue file party-games#11 1/);
+    assert.match(listed.text, /3\. \[private\] Secret auth leak/);
+    assert.match(listed.text, /queue file party-games#11 3/);
+
+    // Ordinary finding files with labels[]=found-by-agent and never agent:ready.
+    assert.strictEqual((await w.file('party-games#11', '9', m.deps)).ok, false);
+    // Nothing goes to a public repo, an ordinary bug included: a tag is worker text and can be wrong.
+    assert.match((await w.file('party-games#11', '1', m.deps)).text, /is public or its visibility could not be read/);
+    assert.strictEqual(created.length, 0);
+    repoPrivate = true;
+    const filed = await w.file('party-games#11', '1', m.deps);
+    assert.strictEqual(filed.ok, true, filed.text);
+    assert.match(filed.text, /filed party-games#99 from party-games#11 finding 1/);
+    assert.strictEqual(created.length, 1);
+    assert.ok(created[0].includes('labels[]=found-by-agent'), created[0].join(' '));
+    assert.ok(!created[0].some(a => /^labels(\[\d*\])?=.*agent:ready/i.test(a)), `must not set agent:ready: ${created[0].join(' ')}`);
+    assert.strictEqual(readState(dir).workers['party-games#11'].findings[0].issue, 99);
+    assert.strictEqual((await w.file('party-games#11', '1', m.deps)).ok, false);
+
+    // Private finding refused when repo is public and when visibility read throws (no POST).
+    repoPrivate = false;
+    const pubRefused = await w.file('party-games#11', '3', m.deps);
+    assert.strictEqual(pubRefused.ok, false);
+    assert.strictEqual(created.length, 1);
+
+    visThrows = true;
+    const errRefused = await w.file('party-games#11', '3', m.deps);
+    assert.strictEqual(errRefused.ok, false);
+    assert.strictEqual(created.length, 1);
+    visThrows = false;
+
+    // Private finding filed when repo is private:true.
+    repoPrivate = true;
+    const privFiled = await w.file('party-games#11', '3', m.deps);
+    assert.strictEqual(privFiled.ok, true, privFiled.text);
+    assert.strictEqual(created.length, 2);
+    assert.ok(created[1].includes('labels[]=found-by-agent'));
+    assert.ok(!created[1].some(a => /^labels(\[\d*\])?=.*agent:ready/i.test(a)));
+
+    // A stored [bug] tag is not trusted once the file cannot be read again: nothing reaches GitHub.
+    const kept = fs.readFileSync(leftoversFile, 'utf8');
+    const stateFile = path.join(dir, 'state.json');
+    const before = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const n = before.workers['party-games#11'].findings.findIndex(f => !f.issue && f.private === false) + 1;
+    assert.ok(n > 0, 'the fixture needs an unfiled ordinary finding');
+    const stored = before.workers['party-games#11'].findings[n - 1];
+    for (const spoil of [() => {}, () => fs.writeFileSync(leftoversFile, ''), () => fs.writeFileSync(leftoversFile, 'x'.repeat(70000)),
+      () => fs.writeFileSync(leftoversFile, `- [security] ${stored.title} — reworded with more detail\n`), () => fs.writeFileSync(leftoversFile, '- [bug] Something else — y\n')]) {
+      fs.rmSync(leftoversFile, { force: true });
+      spoil();
+      const refused = await w.file('party-games#11', String(n), { ...m.deps, login: () => () => assert.fail('GitHub was called') });
+      assert.strictEqual(refused.ok, false);
+      assert.match(refused.text, /could not be read again/);
+    }
+    fs.writeFileSync(leftoversFile, kept);
+
+    // prompt() names leftovers file, tag format, and never-on-GitHub rule.
+    const p = w.prompt('party-games#11', { note: '/x/note.md', leftovers: leftoversFile });
+    assert.ok(p.includes(leftoversFile));
+    assert.match(p, /\[bug\]/);
+    assert.match(p, /\[security\]/);
+    assert.match(p, /never on GitHub/i);
+  });
+
+  // parseFindings edge cases: no heading needed, tags, continuations, fences, None.
+  {
+    const parsed = w.parseFindings([
+      '```md',
+      '~~~',
+      '- [bug] Fake after tilde inside backtick fence',
+      '~~~',
+      '```',
+      '',
+      '- None',
+      '- None found.',
+      '- [bug] Fix foo - bar ordering — details line 1',
+      '  continued context',
+      '  - sub-bullet detail',
+      '- [data-loss] Dropped row — details',
+      '- No tag item',
+    ].join('\n'));
+    assert.deepStrictEqual(parsed, [
+      // Fences hide nothing, and a line outside any bullet is kept as a private item.
+      { title: 'Fake after tilde inside backtick fence', body: '', private: false },
+      { title: 'Fix foo - bar ordering', body: 'details line 1 continued context - sub-bullet detail', private: false },
+      { title: 'Dropped row', body: 'details', private: true },
+      { title: 'No tag item', body: '', private: true },
+    ]);
+    // A tag past the length cut still counts, and a long title keeps its text.
+    assert.strictEqual(w.parseFindings(`- [bug] Long — ${'a'.repeat(1300)}\n  [security]`)[0].private, true);
+    assert.ok(w.parseFindings(`- [bug] ${'b'.repeat(130)} end`)[0].body.endsWith(' end'));
+    assert.strictEqual(w.parseFindings('- [bug] a [sec\u{200b}urity] b')[0].private, true);
+    // Nothing written after an ordinary item can ride along as ordinary.
+    for (const after of ['[security] Token in log', '  - [data-loss] save wipes profile', '## [security] Token in log', '  see [Security] note'])
+      assert.ok(w.parseFindings(`- [bug] Typo — in footer\n${after}`).some(f => f.private && /Token|wipes|note/.test(f.title + f.body)), after);
+  }
+
+  // Symlink (skip on win32), file over 64 KB, and non-empty unparseable file each notify owner once.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(15), { listInRelease: 10 }));
+    const gh = fakeGh(world);
+    const m = makeDeps(world, dir, {
+      busy: () => new Set(),
+      login: () => (...args) => gh(...args),
+    });
+    await w.start(undefined, m.deps);
+    const file = m.deps.leftovers('party-games#15');
+
+    // Non-empty unparseable file notifies once.
+    fs.writeFileSync(file, '```\n');
+    await w.start(undefined, m.deps);
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.pings.filter(p => /no readable findings/.test(p)).length, 1);
+
+    // A line that is no bullet is kept, as private.
+    assert.deepStrictEqual(w.parseFindings('not a bullet list at all'), [{ title: 'not a bullet list at all', body: '', private: true }]);
+    // A tag tightened on a later read makes the recorded item private.
+    fs.writeFileSync(file, '- [bug] Retagged — same\n');
+    await w.start(undefined, m.deps);
+    fs.writeFileSync(file, '- [security] Retagged — same\n');
+    await w.start(undefined, m.deps);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).workers['party-games#15'].findings, [{ title: 'Retagged', body: 'same', private: true }]);
+
+    // Ordinary items past their cap do not push out a private one.
+    fs.writeFileSync(file, Array.from({ length: w.MAX_FINDINGS + 1 }, (_, i) => `- [bug] n${i}\n`).join('') + '- [security] last\n');
+    await w.start(undefined, m.deps);
+    assert.ok(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).workers['party-games#15'].findings.some(f => f.title === 'last' && f.private));
+    // "stop" reads what was written since the last tick.
+    fs.writeFileSync(file, '- [security] written just before stop\n');
+    const before = m.pings.length;
+    await w.stop(undefined, m.deps);
+    assert.ok(m.pings.slice(before).some(p => /private finding/.test(p)));
+
+    // "None" does not notify.
+    fs.writeFileSync(file, 'None\n');
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.pings.filter(p => /no readable findings/.test(p)).length, 1);
+
+    // File over 64 KB refused and notifies once.
+    fs.writeFileSync(file, '- [bug] Big ' + 'x'.repeat(70000));
+    await w.start(undefined, m.deps);
+    await w.start(undefined, m.deps);
+    assert.strictEqual(m.pings.filter(p => /refused or could not be read/.test(p)).length, 1);
+
+    // Symlink refused (skip on win32).
+    if (process.platform !== 'win32') {
+      const target = path.join(dir, 'secret.txt');
+      fs.writeFileSync(target, '- [bug] Secret target');
+      fs.rmSync(file);
+      fs.symlinkSync(target, file);
+      assert.throws(() => w.readLeftovers(file));
+    }
+  });
+
+  // Findings survive handoff and restart, and append new ones so indexes stay stable.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(12), { listInRelease: 10 }));
+    const gh = fakeGh(world);
+    let commentBody = '<!-- queue-handoff -->\nhanded off.';
+    let commentAt = '2099-01-01T00:00:00Z';
+    const m = makeDeps(world, dir, {
+      busy: () => new Set(),
+      login: () => (...args) => {
+        if (/\/comments\?/.test(args[1])) return JSON.stringify([[{ user: { login: OWNER }, body: commentBody, created_at: commentAt, updated_at: commentAt }]]);
+        return gh(...args);
+      },
+    });
+    const file = m.deps.leftovers('party-games#12');
+    await w.start(undefined, m.deps);
+    fs.writeFileSync(file, '- [bug] First finding\n');
+    // Ingested during handoff close.
+    await w.start(undefined, m.deps);
+    assert.deepStrictEqual(readState(dir).workers['party-games#12'].findings, [{ title: 'First finding', body: '', private: false }]);
+
+    // Restart worker on the same issue (with new finding in file); old findings survive and new appends at index 2.
+    fs.writeFileSync(file, '- [bug] First finding\n- [bug] Second finding\n');
+    commentBody = '<!-- queue-done: ready -->\ndone.';
+    commentAt = '2099-01-02T00:00:00Z';
+    await w.start('party-games#12', m.deps);
+    assert.deepStrictEqual(readState(dir).workers['party-games#12'].findings, [
+      { title: 'First finding', body: '', private: false },
+      { title: 'Second finding', body: '', private: false },
+    ]);
+    await w.start(undefined, m.deps);
+    assert.deepStrictEqual(readState(dir).workers['party-games#12'].findings, [
+      { title: 'First finding', body: '', private: false },
+      { title: 'Second finding', body: '', private: false },
+    ]);
+    assert.ok(m.pings.includes('party-games#12: 1 proposed issue (queue file party-games#12)'));
+  });
+
+  // Cap at 100 per key and notify once about overflow, with no titles in pings or result lines.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(13), { listInRelease: 10 }));
+    const gh = fakeGh(world);
+    const items = Array.from({ length: 103 }, (_, i) => `- [bug] Item ${i + 1} ${'x'.repeat(20)}`);
+    const m = makeDeps(world, dir, {
+      busy: () => new Set(),
+      login: () => (...args) => gh(...args),
+    });
+    await w.start(undefined, m.deps);
+    fs.writeFileSync(m.deps.leftovers('party-games#13'), items.join('\n'));
+    const done = await w.start(undefined, m.deps);
+    assert.strictEqual(readState(dir).workers['party-games#13'].findings.length, 100);
+    assert.ok(m.pings.includes('party-games#13: 100 proposed issues (queue file party-games#13)'));
+    assert.ok(m.pings.some(p => /3 more findings left in leftovers file/.test(p)));
+    assert.strictEqual(done.text.includes('Item 1 '), false);
+    assert.strictEqual(m.pings.join('\n').includes('Item 1 '), false);
+  });
+
+  // Findings review fixes: break @mentions in filed title/body and guard against duplicate POST on failure.
+  await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(14), { listInRelease: 10 }));
+    const gh = fakeGh(world);
+    let postCalls = 0;
+    let shouldFail = false;
+    const created = [];
+    const m = makeDeps(world, dir, {
+      busy: () => new Set(),
+      login: () => (...args) => {
+        if (args[1] === `repos/${OWNER}/party-games/issues` && args.includes('POST')) {
+          postCalls++;
+          if (shouldFail) throw shouldFail === true ? new Error('network timeout') : shouldFail;
+          created.push(args);
+          return JSON.stringify({ number: 100, html_url: `https://github.com/${OWNER}/party-games/issues/100`, labels: [{ name: 'found-by-agent' }] });
+        }
+        if (args[1] === `repos/${OWNER}/party-games`) return JSON.stringify({ private: true });
+        return gh(...args);
+      },
+    });
+    await w.start(undefined, m.deps);
+    fs.writeFileSync(m.deps.leftovers('party-games#14'), '- [bug] Ask @alice about @org/team — cc @bob, .@dot, _@under, @@double, foo@@bar and `code @carol`');
+    await w.start(undefined, m.deps);
+
+    // Definitive HTTP 4xx rejection clears filing flag so it can be retried.
+    shouldFail = Object.assign(new Error('Command failed: gh api'), { stderr: 'gh: Unprocessable Entity (HTTP 422)\n' });
+    const rejected = await w.file('party-games#14', '1', m.deps);
+    assert.strictEqual(rejected.ok, false);
+    assert.match(rejected.text, /nothing was created/i);
+    assert.strictEqual(readState(dir).workers['party-games#14'].findings[0].filing, undefined);
+    assert.strictEqual(postCalls, 1);
+
+    // HTTP 408 timeout is ambiguous, so keep filing flag set.
+    shouldFail = Object.assign(new Error('Command failed: gh api'), { stderr: 'gh: Request Timeout (HTTP 408)\n' });
+    const timedOut = await w.file('party-games#14', '1', m.deps);
+    assert.strictEqual(timedOut.ok, false);
+    assert.match(timedOut.text, /may already exist/i);
+    assert.strictEqual(readState(dir).workers['party-games#14'].findings[0].filing, true);
+    assert.strictEqual(postCalls, 2);
+
+    // "HTTP 422" echoed from our own arguments in the message is not GitHub's answer.
+    const st1 = readState(dir);
+    delete st1.workers['party-games#14'].findings[0].filing;
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(st1));
+    shouldFail = Object.assign(new Error('Command failed: gh api -f title=Handle HTTP 422'), { stderr: 'read: connection reset by peer\n' });
+    assert.match((await w.file('party-games#14', '1', m.deps)).text, /may already exist/i);
+    assert.strictEqual(readState(dir).workers['party-games#14'].findings[0].filing, true);
+
+    // Clear flag and verify generic lost/unknown reply keeps filing flag set and blocks retry.
+    const st0 = readState(dir);
+    delete st0.workers['party-games#14'].findings[0].filing;
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(st0));
+    postCalls = 0;
+
+    shouldFail = true;
+    const failed = await w.file('party-games#14', '1', m.deps);
+    assert.strictEqual(failed.ok, false);
+    assert.match(failed.text, /may already exist/i);
+    assert.strictEqual(readState(dir).workers['party-games#14'].findings[0].filing, true);
+    assert.strictEqual(postCalls, 1);
+
+    shouldFail = false;
+    const retry = await w.file('party-games#14', '1', m.deps);
+    assert.strictEqual(retry.ok, false);
+    assert.match(retry.text, /may already exist/i);
+    assert.strictEqual(postCalls, 1, 'must not retry POST after uncertain failure');
+
+    // Clear filing flag to test @mention breaking on successful POST.
+    const st = readState(dir);
+    delete st.workers['party-games#14'].findings[0].filing;
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(st));
+    const ok = await w.file('party-games#14', '1', m.deps);
+    assert.strictEqual(ok.ok, true, ok.text);
+    const titleArg = created[0].find(a => a.startsWith('title='));
+    const bodyArg = created[0].find(a => a.startsWith('body='));
+    assert.doesNotMatch(titleArg, /@[a-z0-9]/i, titleArg);
+    assert.doesNotMatch(bodyArg, /@[a-z0-9]/i, bodyArg);
   });
 
   console.log('ok');

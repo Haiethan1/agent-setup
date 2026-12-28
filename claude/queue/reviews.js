@@ -2,7 +2,7 @@
 // is never read as a verdict: a worker posts as you.
 const { execFileSync, spawn } = require('child_process');
 const crypto = require('crypto'), fs = require('fs'), os = require('os'), path = require('path');
-const { buildPrompt, runReviewer, requestsChanges, verdictEvent, asksOwner, strippedLines, identifies, VERDICT_RULE } = require('../skills/review-pr/review');
+const { buildPrompt, runReviewer, requestsChanges, verdictEvent, asksOwner, strippedLines, identifies, publicPart, VERDICT_RULE } = require('../skills/review-pr/review');
 const { quota } = require('../skills/codex/scripts/codex-run');
 
 // By full path, never PATH: a session's PATH can hold folders the worker sandbox did not know of.
@@ -236,7 +236,9 @@ function postReviews({ run, repo, number, head, file }) {
   for (const who of ['Claude', ...SECOND]) {
     const r = record[who];
     if (!r || [].concat(r.posted || []).includes(number)) continue;
-    const text = ownText(who, r.text).replaceAll(os.homedir(), '~').replace(/(?<![\w.])(\/Users|\/home|[A-Za-z]:\\+Users)[\\/]+[^\\/\s`'"):]+/g, '~')
+    const open = publicPart(ownText(who, r.text));
+    if (open.secret) { failed.push(`the ${who} review flags a private finding and was not posted: read it in ${file}`); continue; }
+    const text = open.text.replaceAll(os.homedir(), '~').replace(/(?<![\w.])(\/Users|\/home|[A-Za-z]:\\+Users)[\\/]+[^\\/\s`'"):]+/g, '~')
       .replace(/^[^\w\n]*🤖 Written by .*$/gim, '').replace(/^(\s*)\//gm, '$1\u200b/') // the footer is ours to write, and no line may run a bot command
       .replace(/<!--/g, '&lt;!--').replace(/@(?=\w)/g, '@\u200b').trim();
     const cut = text.length > 60000 ? `${text.slice(0, 45000)}\n\n(The middle is cut.)\n\n…${text.slice(-15000)}` : text; // GitHub's limit is 65536
@@ -302,5 +304,5 @@ async function reviewHead({ run, repo, pr, head, develop, listed, issues, owner,
   return { failed };
 }
 
-module.exports = { ownText, reviewHead, postReviews, readRecord, recordFile, lastSecond, runGemini, runCodex, asksOwner, agySync, bin,
+module.exports = { save, ownText, reviewHead, postReviews, readRecord, recordFile, lastSecond, runGemini, runCodex, asksOwner, agySync, bin,
   REVIEWERS, SECOND, codexQuota, secondReviewers, availableReviewers };

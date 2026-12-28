@@ -425,6 +425,8 @@ else if (prompt.includes('MARKER_NO_VERDICT')) result = 'Looks good without verd
 else if (prompt.includes('MARKER_CHANGES')) result = 'Found a bug.\\nVERDICT: changes needed';
 else if (prompt.includes('MARKER_EMAIL')) result = 'Contact alice@example.com for info.\\nVERDICT: ok';
 else if (prompt.includes('MARKER_MENTION')) result = 'cc @alice for context.\\n/deploy prod\\nVERDICT: ok';
+else if (prompt.includes('MARKER_ALREADY')) result = 'New bug.\\nALREADY-THERE\\nOLD_BUG_TEXT\\nVERDICT: ok';
+else if (prompt.includes('MARKER_PRIVATE')) result = 'Public note.\\nPRIVATE-FINDING\\nSECRET_EXPLOIT_TEXT\\nVERDICT: ok';
 if (mode === 'clean' || mode === 'sonnet') {
   out({ type: 'system', subtype: 'init', tools: [], mcp_servers: [] });
   out({ type: 'result', is_error: false, result });
@@ -617,7 +619,48 @@ if (mode === 'clean' || mode === 'sonnet') {
       }
     }
 
-    // (h) start: mine:true with autoPost (claude must never be spawned, nothing posted)
+    // (h) compose and --post strip ALREADY-THERE and PRIVATE-FINDING; PRIVATE-FINDING refuses auto-post and writes local-only.md
+    {
+      const c1 = compose('sonnet', HEAD, 'New bug.\nALREADY-THERE\nOLD_BUG_TEXT\nVERDICT: ok', false);
+      assert.match(c1, /New bug\./);
+      assert.strictEqual(c1.includes('OLD_BUG_TEXT'), false);
+      assert.match(c1, /VERDICT: ok/);
+
+      const calls = [];
+      const alreadyPr = prObj({ title: 'MARKER_ALREADY', user: { login: 'other' }, assignees: [{ login: ME }], additions: 10, deletions: 5 });
+      const res = await start(`${REPO}#7`, undefined, stub(autoRoutes(alreadyPr, [
+        [`repos/${REPO}/pulls/7/reviews`, 'https://github.com/org/app/pull/7#pullrequestreview-5\n'],
+      ]), calls), true);
+      assert.ok(res.local);
+      assert.strictEqual(res.privateFinding, false);
+      if (isDarwin) {
+        const posts = postCalls(calls);
+        assert.strictEqual(posts.length, 1);
+        assert.strictEqual(bodyArg(posts[0]).includes('OLD_BUG_TEXT'), false);
+        assert.match(bodyArg(posts[0]), /New bug\./);
+      }
+
+      const privCalls = [];
+      const privPr = prObj({ title: 'MARKER_PRIVATE', user: { login: 'other' }, assignees: [{ login: ME }], additions: 10, deletions: 5 });
+      const privRes = await start(`${REPO}#7`, undefined, stub(autoRoutes(privPr), privCalls), true);
+      assert.ok(privRes.local);
+      assert.strictEqual(privRes.privateFinding, true);
+      assert.ok(privRes.notPosted);
+      assert.strictEqual(postCalls(privCalls).length, 0);
+      assert.strictEqual(fs.readFileSync(privRes.draft, 'utf8').includes('SECRET_EXPLOIT_TEXT'), false);
+      assert.match(fs.readFileSync(privRes.local, 'utf8'), /SECRET_EXPLOIT_TEXT/);
+    }
+
+    // Markers written slightly differently still hold the text back.
+    for (const marker of ['PRIVATE\u{2011}FINDING', 'PRIVATE\u{2013}FINDING', 'PRIVATE_FINDING', 'PRIVATE FINDING', '## Private-Finding:', '**PRIVATE**-**FINDING**', 'PRI**VATE**-FINDING', 'PRIVATE-\x1b[1mFINDING']) {
+      const part = require('./review').publicPart(`ok\n${marker}\nHIDDEN\nVERDICT: ok`);
+      assert.ok(part.secret && !part.text.includes('HIDDEN'), marker);
+    }
+    for (const marker of ['1. ALREADY-THERE', '### 2) already there'])
+      assert.ok(!require('./review').publicPart(`ok\n${marker}\nOLD\nVERDICT: ok`).text.includes('OLD'), marker);
+    assert.ok(!require('./review').publicPart('ok\n## Already-there (ordinary)\nOLD\nVERDICT: ok').text.includes('OLD'));
+
+    // (i) start: mine:true with autoPost (claude must never be spawned, nothing posted)
     fs.rmSync(marker, { force: true });
     const myPr = prObj({ additions: 10, deletions: 5 });
     const myCalls = [];

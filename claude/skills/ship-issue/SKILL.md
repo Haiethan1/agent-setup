@@ -54,12 +54,15 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
    Stuck after 3 rounds: stop and report.
 5. **PR.** Commit, push and open it against the integration branch, with the issue link, what was verified,
    the verdict, anything skipped, and screenshots for UI changes. Name the writer on its own line: `Written by: Codex`,
-   `Written by: Gemini` or `Written by: Claude` (only when neither of the others wrote any of it). Use the headings `## Needs the owner`, `## QA`, `## Deploy steps`, `## Known limits` (only those that apply), which `queue waiting` reads.
+   `Written by: Gemini` or `Written by: Claude` (only when neither of the others wrote any of it). Use the headings `## Needs the owner`, `## QA`, `## Deploy steps`, `## Known limits` (only those that apply), which `queue waiting` reads. Never put pre-existing security or data-loss problems in the PR body or `## Known limits`.
 6. **Review** with the `review-pr` skill, passing the pushed head commit: two fresh reviewers, both posted on the PR.
    If it says the PR isn't the owner's alone, it saves a draft instead: hand off, the run can't merge it.
-7. **Fix.** Blocker and major findings must be fixed or answered on the PR with the reason; list unfixed minor
-   ones there. A verdict covers only the commit it read, so a push needs a new review. A missing verdict counts
-   as changes needed. A third round needs no approval.
+7. **Fix.** Fix or answer on the PR only what this PR caused: major problems, security or data-loss problems, and
+   regressions must be fixed before merge. Other minor issues this PR causes stay in the posted review. Unfixed ones, and anything already there, are recorded, not posted elsewhere:
+   in queue runs write them to the leftovers file named in the run message; in attended runs tell the owner in the
+   session. Agents never post or file security or data-loss problems that were already there (only the owner may, with `queue file` on a private repo): not anywhere on GitHub (not in the PR
+   body, `## Known limits`, issue comments, Report or `Lesson:` lines). A verdict covers only the commit it read, so a
+   push needs a new review. A missing verdict counts as changes needed. A third round needs no approval.
    No agreement after 3 rounds: stop and ask the owner.
    If the repo's rules ask the owner to check the change before release, put a `## Check before release` section in
    the PR body: what changed, how to check it, any deploy step. The release PR is built from those sections.
@@ -109,11 +112,15 @@ Only when the task starts with "Queue run". Running this skill by hand works as 
   refused, say what and stop. Don't work around it.
 - The limited login can't push a change under `.github/workflows/`. If the issue needs one, leave it out of the commit, post it as a patch
   in the issue comment for the owner to apply, and end as blocked, saying so in the first line after the `queue-done` marker. If there is a PR, say under `## Needs the owner` that the patch must be applied first.
-- Blocked on the owner: comment on the issue or PR with exactly what is needed, then do the last step below and stop.
+- Blocked on the owner: comment on the issue or PR with exactly what is needed (never any pre-existing security or data-loss details), then do the last step below and stop.
   An unclear issue, or one needing a real secret, is this: ask on the issue; don't guess or use a stand-in as if it were real.
 - A CI run that failed at random: rerun its failed jobs once. If that is refused or it fails again, treat it as real.
-- Your last step, ready or blocked (but not after a failed preflight): comment on the issue (not the PR). Start it with the line `<!-- queue-done: ready -->`
-  if ready or `<!-- queue-done: blocked -->` if blocked, then the report lines and the Claude footer. The next `queue start` closes this session after it, to free the slot.
+- Your last step, ready or blocked (but not after a failed preflight): write any unfixed findings or follow-ups only to
+  the leftovers file named in the run message (one bullet per item: `- [bug] <title> — <details>`, using `[security]`
+  or `[data-loss]` when applicable; untagged or unknown tags are treated as private). Then comment on the issue (not
+  the PR) starting with `<!-- queue-done: ready -->` if ready or `<!-- queue-done: blocked -->` if blocked, the report
+  lines, and the Claude footer — NO findings section on GitHub. The queue reads the leftovers file on its Mac only and
+  never files an issue without the owner approving it. The next `queue start` closes this session after it, to free the slot.
 
 ### Handoff
 
@@ -130,11 +137,11 @@ just this:
 
 ## Report
 
-Three lines or fewer: issue, PR, ready or blocked (and on what).
+Three lines or fewer: issue, PR, ready or blocked (and on what). Never include pre-existing security or data-loss details or unfixed findings meant for the leftovers file.
 
 Then, only if the run taught something that applies beyond this repo, add `Lesson:` lines (what happened, what to do
 instead, evidence link), also in a queue run's `queue-done` comment. Verified in your own run only, nothing copied from
-others, and in a public repo no private or security details or quotes from the private entries. A proposal becomes an
+others, and in a public repo no private or security details, data-loss details, or quotes from the private entries. A proposal becomes an
 entry only by a PR to agent-setup that the owner merges (see the index).
 
 If agy runs out of quota (exit 4), use Codex as in step 3. If that isn't allowed or Codex is out too, stop and report.

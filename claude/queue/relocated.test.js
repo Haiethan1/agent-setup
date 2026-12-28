@@ -23,6 +23,7 @@ for (const name of Object.keys(q.REPOS)) fs.mkdirSync(path.join(repos, name, '.g
 fs.mkdirSync(state, { recursive: true });
 fs.writeFileSync(settings, JSON.stringify({ repos_dir: repos }));
 assert.strictEqual(w.reposDir(), fs.realpathSync(repos));
+assert.ok(w.prompt('party-games#17').includes(path.join(fs.realpathSync(repos), 'party-games-wt/queue-17.leftovers.md')));
 assert.strictEqual(w.notePath('party-games#17'), path.join(fs.realpathSync(repos), 'party-games-wt/queue-17.handoff.md'));
 // A planted worktree is rejected before git or the network can run.
 fs.mkdirSync(path.join(repos, 'party-games-wt/queue-17'), { recursive: true });
@@ -64,7 +65,19 @@ async function main() {
   }
   assert.strictEqual(notices.length, 1);
   assert.match(notices[0], /repos_dir unset/);
-  assert.strictEqual((await w.stop(undefined, deps)).ok, true);
+  // A bad repos_dir must not stop "queue stop" from recording, or hide findings already stored.
+  const stored = { on: true, workers: { 'party-games#17': { name: w.workerName('party-games#17'), findings: [{ title: 'kept', body: '', private: false }] } } };
+  fs.writeFileSync(path.join(state, 'state.json'), JSON.stringify(stored));
+  const stopped = await w.stop(undefined, deps);
+  assert.strictEqual(stopped.ok, true, stopped.text);
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(state, 'state.json'), 'utf8')).workers['party-games#17'].stopped, true);
+  assert.match(stopped.text, /leftovers files not read: .*repos_dir unset/);
+  const listed = await w.file('party-games#17', undefined, deps);
+  assert.match(listed.text, /repos_dir unset[\s\S]*kept/);
+  const refused = await w.file('party-games#17', '1', deps);
+  assert.strictEqual(refused.ok, false);
+  assert.match(refused.text, /repos_dir unset.*could not be read again/);
+  assert.strictEqual(notices.length, 1);
   assert.strictEqual(ui.branchOf('party-games#17'), null);
   fs.writeFileSync(path.join(state, 'state.json'), JSON.stringify({ on: true, paused: true }));
   fs.writeFileSync(settings, JSON.stringify({ repos_dir: repos, max_workers: 3 }));
