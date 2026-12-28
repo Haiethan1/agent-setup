@@ -456,6 +456,7 @@ function closeFinished(run, state, running, { busy, claudes, boot, kill, log, no
     } catch (e) { unread.add(key); lines.push(`could not close ${w.name}: ${q.firstLine(e)}`); continue; }
     if (how === 'finished') fs.rmSync(note(key), { force: true }); // a later run must not follow it
     w[how] = true;
+    w.ended = new Date().toISOString();
     if (how === 'finished') state.streak = [];
     if (how === 'handedOff' && w.overtime && !w.stopped) {
       w.failed = true;
@@ -486,6 +487,7 @@ function tidy(run, state, running, { repos = reposDir(), env = workerEnv, log },
       const merged = prs.filter(p => p.state === 'MERGED');
       if (!issue || issue.state !== 'CLOSED' || issue.stateReason !== 'COMPLETED' || !merged.length || prs.some(p => p.state === 'OPEN')) continue;
       w.finished = true;
+      w.ended ||= new Date().toISOString();
       save();
       let labelOk = true;
       const labels = (issue.labels?.nodes || []).map(l => l.name);
@@ -1041,7 +1043,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     closed.push(`${key} is held: it ran over 2 hours. "queue retry ${key}" gives it 2 more.`);
     save();
   }
-  const plan = q.plan(repos, { ...state, handoff }, settings);
+  const plan = q.plan(repos, { ...state, handoff, starting: only }, settings);
   const { next, skipped } = plan;
   const dead = deadCandidates.filter(readable);
   for (const k of (only ? [only, ...handed] : [...handed, ...dead]).filter(readable)) delete state.handoff[k]; // spent: kept, it would list a running issue as ready
@@ -1068,13 +1070,13 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
   const codexWindows = next.some(({ repo, geminiBest }) => !geminiBest && CODEX.repos.includes(repo)) ? (await codex())?.windows : null;
   const codexReady = codexWindows?.length && codexWindows.every(w => w.remaining >= GEMINI_LOW);
   const soon = low.every(x => x.resets - Date.now() <= HOUR);
-  // Its worker is done with it: only a typed "queue start" runs it again.
-  const spent = key => { const w = state.workers[key]; return Boolean(w && (w.failed || w.stopped || (!w.handedOff && !again.has(key)))); };
+  // Its worker is done with it: only a typed "queue start" or a fresh approval runs it again.
+  const spent = ({ key, approved }) => { const w = state.workers[key]; return Boolean(w && (w.failed || w.stopped || (!w.handedOff && !again.has(key) && !q.reapproved(w, approved)))); };
   for (const { key, repo, number, approved, high, urgent, geminiBest } of next) {
     const name = workerName(key);
     const before = state.workers[key];
     if (before?.failed) continue;
-    if (only ? key !== only : spent(key)) continue;
+    if (only ? key !== only : spent({ key, approved })) continue;
     if (running.has(name)) continue;
     if (!only && !urgent && broken.has(repo)) { lines.push(`${key} waits: ${repo}'s develop is broken`); continue; }
     // What is left of the week goes to the issues that lean least on Claude.
@@ -1098,7 +1100,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     const aside = startOver || before?.aside; // still owed if an earlier try failed before it was done
     // Recorded before anything starts, so a crash from here on can never lead to a second worker on its own.
     state.workers[key] = { name, approved, started: new Date().toISOString(), tries: again.has(key) ? before.tries + (before.free ? 0 : 1) : 1,
-      ...(!only && before?.worked && { worked: before.worked }),
+      ...(!only && !q.reapproved(before, approved) && before?.worked && { worked: before.worked }),
       ...(low.length && { solo: true }), ...(useCodex && { codex: true }), ...(aside && { aside: true }), ...(before?.fix && (!before.finished || before.reportedBlocked) && !startOver && { fix: true }), ...((aside || (again.has(key) && before.fresh)) && { fresh: true }) };
     state.lastRepo = repo;
     save();
@@ -1123,7 +1125,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
       && (week.used < WEEKLY_GEMINI_BEST || raised > WEEKLY_STOP) && !tick?.reason) {
     for (const { name } of repos) {
       const busy = slots.filter(n => ofRepo(name).test(n)).length;
-      if (state.pausedRepos.includes(name) || broken.has(name) || next.some(i => i.repo === name && !spent(i.key)) || state.idleRepos?.[name]
+      if (state.pausedRepos.includes(name) || broken.has(name) || next.some(i => i.repo === name && !spent(i)) || state.idleRepos?.[name]
           || busy >= (q.REPOS[name].cap ?? max)) continue;
       let count = '';
       try {
