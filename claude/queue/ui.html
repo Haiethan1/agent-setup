@@ -468,7 +468,7 @@ function card(i) {
   if(i.agent)top.append(el('span',i.agent));
   const title=el('strong',i.title);
   const why=el('div',i.reason||( {
-    working:'Work in progress',queued:'Waiting to start','not approved':'Needs approval',merged:'Waiting for a release',released:'Released','in review':'Waiting for review','ready to merge':'Ready to merge','waiting on the owner':'Needs your attention'
+    working:'Work in progress',queued:'Waiting to start','not approved':'Needs approval',merged:'Not in main yet','included in main':'Included in main','in review':'Waiting for review','ready to merge':'Ready to merge','waiting on the owner':'Needs your attention'
   }
   [i.column]));
   if(why.textContent.length>200)why.textContent=why.textContent.slice(0,200)+'…';
@@ -572,7 +572,7 @@ function render(s) {
     }
     return section
   }));
-  $('lower').replaceChildren(...[['queued','Up next'],['not approved','Not approved'],['merged','Merged'],['released','Released']].map(([key,label])=> {
+  $('lower').replaceChildren(...[['queued','Up next'],['not approved','Not approved'],['merged','Merged'],['included in main','Included in main']].map(([key,label])=> {
     const d=el('details');
     d.dataset.key=key; d.dataset.focusKey='fold:'+key;
     d.open=folds.get(key)||false;
@@ -619,7 +619,7 @@ async function load(fresh) {
     show(true);
     render(s);
     if(typeof location!=='undefined' && location.hash.startsWith('#issue/')) routeIssue();
-    $('releases').replaceChildren(...(s.board||[]).map(r=> { const li=el('li'); if(r.error)li.textContent=r.name+': Could not read: '+r.error; else { li.append(el('span',r.name+': ')); if(r.release) { li.append(el('span','Active release '),issueLinkFor(r.name+'#'+r.release.number),el('span',': '+r.release.title)) } else li.append(el('span','No active release')); li.append(el('span',' · develop ahead of main: '+(r.ahead==null?'unknown':r.ahead)+' · last release: '+(r.lastRelease?new Date(r.lastRelease).toLocaleDateString():'never released'))) } return li }));
+    $('releases').replaceChildren(...(s.board||[]).map(r=> { const li=el('li'); if(r.error)li.textContent=r.name+': Could not read: '+r.error; else { li.append(el('span',r.name+': ')); if(r.release) { li.append(el('span','Active release '),issueLinkFor(r.name+'#'+r.release.number),el('span',': '+r.release.title)) } else li.append(el('span','No active release')); li.append(el('span',' · develop ahead of main: '+(r.ahead==null?'unknown':r.ahead)+' · last merge into main: '+(r.lastRelease?new Date(r.lastRelease).toLocaleDateString():'never'))) } return li }));
     $('message').textContent='Read at '+new Date().toLocaleTimeString();
     $('message').className='muted';
     if($('announcement').textContent)$('announcement').textContent='';

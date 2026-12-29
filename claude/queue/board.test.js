@@ -9,26 +9,26 @@ for (const [issue, facts, expected] of [
   [ready, { working: true }, 'working'],
   [ready, { waiting: true }, 'waiting on the owner'],
   [ready, { merged: true }, 'merged'],
-  [ready, { released: true }, 'released'],
+  [ready, { inMain: true }, 'included in main'],
   [{ status: 'Blocked', why: 'blocked by r#2' }, {}, 'queued'],
   [{ status: 'Held', why: 'held' }, {}, 'waiting on the owner'],
   [{ status: 'Not approved' }, { working: true }, 'working'],
   [ready, { working: true, waiting: true }, 'waiting on the owner'],
   [ready, { working: true, waiting: true, merged: true }, 'merged'],
-  [ready, { working: true, waiting: true, merged: true, released: true }, 'released'],
+  [ready, { working: true, waiting: true, merged: true, inMain: true }, 'included in main'],
 ]) assert.strictEqual(column(issue, facts), expected);
 console.log('board classification passed');
 
 const { releaseState } = require('./board');
 const pr = (oid, baseRefName = 'develop') => ({ state: 'MERGED', baseRefName, mergeCommit: oid && { oid } });
 assert.deepStrictEqual(releaseState([], new Set()), { merged: true, reason: 'closed without a PR' });
-assert.deepStrictEqual(releaseState([pr('a')], null), { merged: true, reason: 'release state unknown' });
-assert.deepStrictEqual(releaseState([pr(null)], new Set()), { merged: true, reason: 'release state unknown' });
+assert.deepStrictEqual(releaseState([pr('a')], null), { merged: true, reason: 'could not tell whether it is in main' });
+assert.deepStrictEqual(releaseState([pr(null)], new Set()), { merged: true, reason: 'could not tell whether it is in main' });
 assert.deepStrictEqual(releaseState([pr('a')], new Set(['a'])), { merged: true });
 assert.deepStrictEqual(releaseState([pr('a'), pr('b')], new Set(['b'])), { merged: true });
-assert.deepStrictEqual(releaseState([pr('a')], new Set()), { released: true });
+assert.deepStrictEqual(releaseState([pr('a')], new Set()), { inMain: true });
 // Merged into another PR's branch: not proof that it reached develop.
-assert.deepStrictEqual(releaseState([pr('a', 'other-branch')], new Set()), { merged: true, reason: 'release state unknown' });
+assert.deepStrictEqual(releaseState([pr('a', 'other-branch')], new Set()), { merged: true, reason: 'could not tell whether it is in main' });
 
 const { readBoard } = require('./board');
 function boardFixture(mode) {
@@ -52,13 +52,13 @@ for (const mode of ['failure', 'mismatch']) {
   assert.match(bad.error, /offline/);
   assert.strictEqual(good.lastRelease, null);
   assert.strictEqual(good.items[0].column, 'merged');
-  assert.strictEqual(good.items[0].reason, 'release state unknown');
+  assert.strictEqual(good.items[0].reason, 'could not tell whether it is in main');
   assert.strictEqual(good.partial, true); // read again sooner
 }
 assert.strictEqual(boardFixture('complete')[1].partial, false);
-assert.strictEqual(boardFixture('complete')[1].items[0].column, 'released');
+assert.deepStrictEqual([boardFixture('complete')[1].items[0].column, boardFixture('complete')[1].items[0].reason], ['included in main', '']);
 assert.strictEqual(boardFixture('mismatch')[1].ahead, 2);
-assert.strictEqual(boardFixture('foreign')[1].items[0].reason, 'release state unknown');
+assert.strictEqual(boardFixture('foreign')[1].items[0].reason, 'could not tell whether it is in main');
 assert.strictEqual(boardFixture('ahead')[1].partial, false);
 assert.strictEqual(boardFixture('ahead')[1].items[0].column, 'merged');
 assert.strictEqual(boardFixture('ahead')[1].items[0].reason, '');
@@ -113,8 +113,8 @@ assert.match(boardFixture('next-page')[1].error, /could not read all closing PRs
   issue.state = 'CLOSED';
   for (const s of [state(), { ...state(), workers: { [key]: { fix: true, handedOff: true, stopped: true } } }]) {
     const item = read(s);
-    assert.equal(item.column, 'released'); assert.equal(item.action, null);
-    assert.equal(mergeWorkers([{ name: 'repo', items: [item] }], [{ key, liveStatus: 'working' }], s)[0].items[0].column, 'released');
+    assert.equal(item.column, 'included in main'); assert.equal(item.action, null);
+    assert.equal(mergeWorkers([{ name: 'repo', items: [item] }], [{ key, liveStatus: 'working' }], s)[0].items[0].column, 'included in main');
   }
 }
 
@@ -371,7 +371,7 @@ assert.strictEqual(typeof require('./waiting').whyFacts, 'function');
     { key: 'repo#1', column: 'queued', since: 'old', agent: 'Gemini' },
     { key: 'repo#2', column: 'queued', reapproved: true },
     { key: 'repo#3', column: 'merged', since: 'old' },
-    { key: 'repo#4', column: 'released' },
+    { key: 'repo#4', column: 'included in main' },
   ] }];
   const workers = { 'repo#1': {}, 'repo#2': { reportedBlocked: true, finished: true }, 'repo#3': { failed: true }, 'repo#4': { stopped: true }, 'repo#5': {} };
   const rows = [{ key: 'repo#1', liveStatus: 'working' }, { key: 'repo#2' }, { key: 'repo#3', pr: { number: 1 } }, { key: 'repo#4' }, { key: 'repo#5' }];
