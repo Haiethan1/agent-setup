@@ -100,6 +100,27 @@ async function main() {
   assert.deepStrictEqual(await later(1), ['party-games#101']);
   assert.deepStrictEqual(await later(0), []);
   assert.deepStrictEqual(await later(1), ['party-games#101']);
+  issues[1].prs[0].headRefOid = 'broken-dev';
+  result = () => ({ result: 'refused', reason: 'develop is broken: only the fix for an urgent bug merges until it is green' });
+  assert.deepStrictEqual(await later(1), ['party-games#101']);
+  assert.deepStrictEqual(await later(0), []);
+  assert.deepStrictEqual(await later(1), ['party-games#101']);
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'automerge.json'), 'utf8')).seen['party-games#1'];
+  assert.deepStrictEqual([saved.head, saved.result], ['broken-dev', 'refused']); // what the board reads
+  // A moved develop does not wait out the hour.
+  issues[1].prs[0].baseRef.target.oid = 'dev-fixed';
+  assert.deepStrictEqual(await later(0), ['party-games#101']);
+  assert.deepStrictEqual(await later(0), []);
+  // An error after that refusal waits the hour again, even once develop has moved.
+  result = () => ({ result: 'refused', reason: 'develop is broken: only the fix for an urgent bug merges until it is green' });
+  issues[1].prs[0].baseRef.target.oid = 'dev-broken-again';
+  assert.deepStrictEqual(await later(1), ['party-games#101']);
+  issues[1].prs[0].baseRef.target.oid = 'dev-moved';
+  const failing = () => () => { throw new Error('GitHub is down'); };
+  await later(0, { login: failing });
+  result = () => { throw new Error('boom'); };
+  assert.strictEqual((await later(0)).length, 0);
+  assert.deepStrictEqual(await later(0), []);
   result = () => ({ result: 'unknown', reason: 'no answer to the merge' });
   assert.deepStrictEqual(await later(1), ['party-games#101']);
   const down = () => () => { throw new Error('GitHub is down'); };

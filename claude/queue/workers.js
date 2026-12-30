@@ -429,13 +429,19 @@ function issueOf(spec) {
 }
 
 // Claude and its Codex helper carry the settings path. Each tool shell carries the sandbox path.
-const MARK = /(?:--settings |worker-shell --run )\S*\/workers\/(q-[a-z0-9-]+)\.(?:json|sb)/;
-const processes = () => out('ps', ['-axww', '-o', 'pgid=,command='], { maxBuffer: 32 << 20 });
-const marked = ps => ps.split('\n').map(line => ({ group: Number(line.trim().split(' ')[0]), name: line.match(MARK)?.[1] })).filter(p => p.name);
+// The folder is matched literally, right after the flag, so a home with spaces stays whole.
+// shortcut: ps drops quoting, so a process quoting the exact flag and path still matches; record process ids if that happens.
+const mark = dir => new RegExp(`(?:--settings |worker-shell --run )${path.join(dir, 'workers').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/(q-[a-z0-9-]+)\\.(?:json|sb)(?:\\s|$)`);
+// Without a UTF-8 locale ps spells "é" as "M-CM-)".
+const processes = () => out('ps', ['-axww', '-o', 'pgid=,command='], { maxBuffer: 32 << 20, env: { ...process.env, LC_ALL: 'en_US.UTF-8' } });
+const marked = (ps, dir = q.STATE_DIR) => {
+  const MARK = mark(dir);
+  return ps.split('\n').map(line => ({ group: Number(line.trim().split(' ')[0]), name: line.match(MARK)?.[1] })).filter(p => p.name);
+};
 
 // Names of workers that are alive: a live hc terminal, or a process left behind. If either cannot be read, nothing starts.
-function liveNames(hcLs = out('hc', ['ls']), ps = processes()) {
-  return new Set([...JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && t.name).map(t => t.name), ...marked(ps).map(p => p.name)]);
+function liveNames(hcLs = out('hc', ['ls']), ps = processes(), dir) {
+  return new Set([...JSON.parse(hcLs).terminals.filter(t => t.state === 'live' && t.name).map(t => t.name), ...marked(ps, dir).map(p => p.name)]);
 }
 
 // The queue's own terminals: each takes a slot.
@@ -786,14 +792,14 @@ function away(e, { now }, state, running, save, tick) {
 }
 
 // hc only asks a process to end. Tool shells have process groups of their own, so each group left is killed.
-function killWorker(name, { hc = (...args) => out('hc', args), wait = 3 } = {}) {
+function killWorker(name, { hc = (...args) => out('hc', args), wait = 3, dir } = {}) {
   try { hc('kill', name); } catch { /* its terminal is already gone */ }
   execFileSync('sleep', [String(wait)]);
   const own = Number(out('ps', ['-o', 'pgid=', '-p', String(process.pid)]));
-  for (const { group } of marked(processes()).filter(p => p.name === name))
+  for (const { group } of marked(processes(), dir).filter(p => p.name === name))
     if (group > 1 && group !== own) try { process.kill(-group, 'SIGKILL'); } catch { /* already gone */ }
   execFileSync('sleep', ['1']);
-  if (liveNames(hc('ls')).has(name)) q.refuse(`${name} is still running`);
+  if (liveNames(hc('ls'), undefined, dir).has(name)) q.refuse(`${name} is still running`);
 }
 
 // The issue's own folder, a sibling of the main checkout. An existing one is reused, with its work.
@@ -1016,7 +1022,8 @@ const RUNS = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|alter
 // "queue add": a repo joins once nothing it needs is missing. It joins without merge rights and runs one worker.
 const LABELS = ['agent:ready', 'agent:developing', 'agent:reviewing', 'agent:waiting', 'needs-owner', 'bug', 'urgent'];
 const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = reposDir() }, state) => {
-  const at = path.resolve(spec), name = path.basename(at);
+  // A linked parent folder is resolved once, so every check below reads the same checkout.
+  const given = path.resolve(spec), at = path.join(real(path.dirname(given)), path.basename(given)), name = path.basename(at);
   if (Object.hasOwn(q.REPOS, name)) q.refuse(`${name} is already a queue repo`);
   // The sandbox and the worktrees expect every queue repo beside the others.
   if (name === 'agent-setup') q.refuse('agent-setup is never a queue repo: the queue runs from it');
@@ -1024,7 +1031,7 @@ const add = (spec, deps) => locked(deps, async ({ login, dir, live, repos = repo
   if (!/^[a-z0-9-]{1,23}$/i.test(name)) q.refuse(`${name}: a queue repo's name is at most 23 letters, digits or "-"`);
   // A link or a linked worktree would leave the real hooks and settings outside what the sandbox protects.
   const isDir = p => { try { return fs.lstatSync(p).isDirectory(); } catch { return false; } };
-  if (path.dirname(at) !== repos || !isDir(at) || !isDir(path.join(at, '.git'))) q.refuse(`${at} is not a checkout directly under ${repos}`);
+  if (path.dirname(at) !== real(repos) || !isDir(at) || !isDir(path.join(at, '.git'))) q.refuse(`${at} is not a checkout directly under ${repos}`);
   // A running worker's sandbox was written without this repo, so it could still write its hooks.
   if ([...live()].some(n => n.startsWith('q-'))) q.refuse('workers are running: run this when none are');
   // A planted commondir or a linked config or hooks folder moves them out from under the sandbox.
