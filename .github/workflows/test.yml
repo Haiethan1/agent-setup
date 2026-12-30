@@ -13,8 +13,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    runs-on: macos-latest
+  test-linux:
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -24,7 +24,7 @@ jobs:
         with:
           node-version: 24
       - name: Run tests
-        run: node scripts/test.js
+        run: node scripts/test.js --linux
       - name: Install twice in an empty home
         shell: bash
         run: |
@@ -34,3 +34,35 @@ jobs:
           cp claude/settings.hooks.json "$home/.claude/settings.json"
           HOME="$home" bash install.sh
           HOME="$home" bash install.sh
+
+  test-macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Run macOS tests
+        run: node scripts/test.js --macos
+      - name: Install twice in an empty home
+        shell: bash
+        run: |
+          home="$(mktemp -d)"
+          trap 'rm -rf "$home"' EXIT
+          mkdir -p "$home/.claude"
+          cp claude/settings.hooks.json "$home/.claude/settings.json"
+          HOME="$home" bash install.sh
+          HOME="$home" bash install.sh
+
+  # The branch rule requires a check named "test": it passes only when both jobs did.
+  test:
+    needs: [test-linux, test-macos]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check both jobs passed
+        run: test "${{ needs.test-linux.result }}" = success && test "${{ needs.test-macos.result }}" = success

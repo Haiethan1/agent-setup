@@ -54,6 +54,12 @@ async function main() {
   assert.ok(!page.text.includes(secret) && !page.text.includes('NONCE'));
   assert.ok(page.headers.get('content-security-policy').startsWith("default-src 'none'"));
 
+  // Board labels and the issue panel's fallback agree on the main-branch state.
+  assert.ok(page.text.includes("merged:'Not in main yet','included in main':'Included in main'"));
+  assert.ok(page.text.includes("['included in main','Included in main']"));
+  assert.ok(page.text.includes(' · last merge into main: '));
+  assert.ok(page.text.includes("r.lastRelease?new Date(r.lastRelease).toLocaleDateString():'never'"));
+
   assert.strictEqual((await call('/api/version')).code, 401);
   const version = JSON.parse((await call('/api/version', { auth: good })).text).version;
   assert.strictEqual(version, /^[a-f0-9]{40}$/.test(path.basename(path.resolve(__dirname, '../..'))) ? path.basename(path.resolve(__dirname, '../..')) : null);
