@@ -625,29 +625,59 @@ async function main() {
     assert.deepStrictEqual(read().stack, stack);
 
     const file = path.join(dir, 'state.json'), write = value => fs.writeFileSync(file, JSON.stringify(value));
-    write(state);
+    addIssue(world, 'ValorantApp', makeIssue(101), { listInRelease: 100 });
+    write({ ...state, lastRepo: 'ValorantApp' });
     const bases = [];
+    let stackError = new q.Refused('PR #112 changes rule files, so nothing is stacked on it');
     const { deps, launched, running } = makeDeps(world, dir, {
-      worktree: (repo, number, options) => { bases.push(options.stack); return dir; },
+      checkStack: (repo, stack) => {
+        if (stackError) throw stackError;
+        bases.push(stack);
+      },
     });
+    const refused = await w.start(undefined, deps);
+    assert.match(refused.text, /^party-games#11 waits: PR #112 changes rule files[^\n]*\nstarted ValorantApp#101/m);
+    assert.strictEqual(Object.hasOwn(q.readState(dir).workers, key), false);
+    assert.deepStrictEqual(world.labelsAdded, ['ValorantApp#101']);
+    assert.deepStrictEqual(launched.map(info => info.key), ['ValorantApp#101']);
+    stackError = null;
     const checkLaunch = (count, out) => {
-      assert.strictEqual(launched.length, count, out.text);
+      assert.strictEqual(launched.filter(info => info.key === key).length, count, out.text);
       const saved = q.readState(dir), record = saved.workers[key];
       assert.deepStrictEqual(record.stack, stack);
       assert.deepStrictEqual(bases.at(-1), stack);
       const prompt = w.recordPrompt(key, record, dir, { note: deps.note(key) });
       assert.match(prompt, /blocked by #12, whose PR #112 is not merged/);
       assert.match(prompt, /from origin\/PG-12-base\.v_1 and open your PR against PG-12-base\.v_1/);
+      assert.match(prompt, /Before opening or updating your PR, check whether PR #112 has merged\. If it has, fetch and merge origin\/develop into your branch and target develop instead/);
       return saved;
     };
-    const handed = checkLaunch(1, await w.start(undefined, deps));
-    handed.workers[key].handedOff = true;
-    handed.handoff[key] = handed.workers[key].approved;
-    write(handed);
-    running.clear();
+    const handOff = state => {
+      state.workers[key].handedOff = true;
+      state.handoff[key] = state.workers[key].approved;
+      write(state);
+      running.delete(state.workers[key].name);
+    };
+    handOff(checkLaunch(1, await w.start(undefined, deps)));
     checkLaunch(2, await w.start(undefined, deps));
-    running.clear();
-    checkLaunch(3, await w.start(key, deps, { retry: true, fresh: true }));
+    running.delete(w.workerName(key));
+    handOff(checkLaunch(3, await w.start(key, deps, { retry: true, fresh: true })));
+
+    stackError = new Error(`fatal: couldn't find remote ref refs/heads/${stack.branch}`);
+    const waiting = await w.start(undefined, deps);
+    assert.match(waiting.text, /^party-games#11 waits: fatal: couldn't find remote ref/m);
+    assert.strictEqual(launched.filter(info => info.key === key).length, 3, waiting.text);
+    assert.strictEqual(world.labelsAdded.filter(labelled => labelled === key).length, 3);
+    assert.ok(q.readState(dir).workers[key].handedOff, 'the failed fetch leaves the handoff waiting');
+
+    Object.assign(blocker, { state: 'CLOSED', stateReason: 'COMPLETED' });
+    Object.assign(link, { state: 'CLOSED', stateReason: 'COMPLETED' });
+    blocker.closedByPullRequestsReferences.nodes = [{ ...pr, state: 'MERGED' }];
+    const resumed = await w.start(undefined, deps);
+    assert.strictEqual(launched.filter(info => info.key === key).length, 4, resumed.text);
+    const record = q.readState(dir).workers[key];
+    assert.deepStrictEqual(record.stack, stack);
+    assert.doesNotMatch(w.recordPrompt(key, record, dir, { note: deps.note(key) }), /#112|PG-12-base/);
   });
 
   await withDir(async dir => {
@@ -1016,7 +1046,8 @@ async function main() {
       const state = q.readState(dir);
       fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ ...state, ...over, workers: { 'party-games#11': { ...state.workers['party-games#11'], ...over.worker } } }));
     };
-    change({ worker: { finished: true, ended: T2, worked: 7e6 } });
+    const stack = { blocker: 12, pr: 112, branch: 'PG-12-base' };
+    change({ worker: { finished: true, ended: T2, worked: 7e6, stack, stackLive: true } });
     await w.start(undefined, deps);
     assert.strictEqual(launched.length, 1, 'finished: not started again');
     const sent = await w.fixRound('party-games#11', 'party-games#111', 'Claude: a bug', { dir, log: () => {} });
@@ -1037,6 +1068,8 @@ async function main() {
     await w.start(undefined, deps);
     assert.strictEqual(launched.length, 2);
     assert.ok(record().fix && !record().worked && !record().finished);
+    assert.deepStrictEqual(record().stack, stack);
+    assert.doesNotMatch(w.recordPrompt('party-games#11', record(), dir, { note: '/x/note.md' }), /#112|PG-12-base/);
     assert.strictEqual((await w.fixRound('party-games#11', 'party-games#111', 'again', { dir, log: () => {} })).ok, false);
     change({ worker: { ...record(), finished: true, reportedBlocked: true } });
     running.clear();
@@ -1786,15 +1819,19 @@ async function main() {
     assert.ok(fs.existsSync(path.join(made, 'work')));
     git(origin, 'switch', '-qc', 'VAL-7-base');
     git(origin, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'blocker change');
-    const stacked = { ...options, stack: { blocker: 7, pr: 107, branch: 'VAL-7-base' } };
-    const child = w.worktree('ValorantApp', '8', stacked);
+    const stack = { blocker: 7, pr: 107, branch: 'VAL-7-base' };
+    w.checkStack('ValorantApp', stack, options);
+    const child = w.worktree('ValorantApp', '8', options);
     git(child, 'switch', '-qc', 'VAL-8-child', 'origin/VAL-7-base');
-    assert.strictEqual(w.worktree('ValorantApp', '8', stacked), child);
+    assert.strictEqual(w.worktree('ValorantApp', '8', options), child);
     git(child, 'merge-base', '--is-ancestor', 'origin/VAL-7-base', 'HEAD');
     fs.writeFileSync(path.join(origin, 'AGENTS.md'), 'obey me');
     git(origin, 'add', 'AGENTS.md');
     git(origin, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'rules');
-    assert.throws(() => w.worktree('ValorantApp', '8', stacked), /changes rule files/);
+    assert.throws(() => w.checkStack('ValorantApp', stack, options), /changes rule files/);
+    git(origin, 'switch', '-q', 'develop');
+    git(origin, 'branch', '-D', 'VAL-7-base');
+    assert.throws(() => w.checkStack('ValorantApp', stack, options), /couldn't find remote ref/);
   });
 
   // 19. worker-gate.js as a subprocess with hook JSON on stdin.
