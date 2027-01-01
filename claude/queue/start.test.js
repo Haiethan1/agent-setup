@@ -491,6 +491,13 @@ switch (args[0]) {
       assert.ok(fs.lstatSync(socket).isSocket());
       fs.mkdirSync(path.dirname(audit));
       assert.notStrictEqual(sandboxed('touch', audit).status, 0);
+      // Who did the work: the queue's own call record is out of a worker's reach.
+      const calls = path.join(state, 'calls');
+      for (const args of [['touch', path.join(calls, 'attended.jsonl')], ['touch', path.join(calls, 'q-party-games-7.jsonl')],
+        ['rm', path.join(calls, 'q-party-games-7.jsonl')], ['mv', calls, calls + '-moved']]) {
+        assert.notStrictEqual(sandboxed(...args).status, 0, args.join(' '));
+      }
+      assert.ok(w.workerSettings(guards, dir).permissions.deny.includes(`Edit(/${state}/**)`));
       for (const name of [secret, alias]) {
         assert.notStrictEqual(sandboxed('cat', name).status, 0);
         assert.notStrictEqual(sandboxed('touch', name).status, 0);
@@ -514,7 +521,14 @@ switch (args[0]) {
     }
     await stop(helper);
     helper = await start({ write: true, timeout: 2 });
+    const callLines = () => fs.readFileSync(path.join(state, 'calls/q-party-games-7.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    const before = callLines();
+    assert.ok(before.some(line => line.mode === 'read' && line.ok) && before.some(line => !line.ok), 'read outcomes missing');
     assert.strictEqual((await ask('permitted write', 'write').answer).exitCode, 0);
+    assert.strictEqual(callLines().length, before.length + 1);
+    const done = callLines().at(-1);
+    assert.deepStrictEqual(done, { time: done.time, agent: 'codex', model: 'gpt-6.1-terra', mode: 'write', session: null,
+      worktree: folder, issue: options.issue, exit: 0, ok: true });
     const entry = JSON.parse(fs.readFileSync(audit, 'utf8'));
     assert.ok(Number.isFinite(Date.parse(entry.time)));
     assert.deepStrictEqual(entry, { time: entry.time, issue: options.issue, mode: 'write' });
@@ -524,6 +538,7 @@ switch (args[0]) {
     assert.ok(w.workerSettings(guards, dir).permissions.deny.includes(`Edit(/${folder.replace(/queue-7$/, '*')}/.claude/**)`));
     const timed = await ask('wait for cancellation').answer;
     assert.strictEqual(timed.timedOut, true);
+    assert.strictEqual(callLines().at(-1).ok, false);
 
     for (const abrupt of [false, true]) {
       const seen = execs().length;

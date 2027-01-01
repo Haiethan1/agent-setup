@@ -68,6 +68,27 @@ case "$mode" in
   write) perm=(--dangerously-skip-permissions) ;;
   *) echo "mode must be read or write" >&2; exit 2 ;;
 esac
+effective_model="$model"
+next_model=0
+for arg in "$@"; do
+  if [[ "$next_model" == 1 ]]; then effective_model="$arg"; next_model=0; continue; fi
+  case "$arg" in
+    --model|-model) next_model=1 ;;
+    --model=*|-model=*) effective_model="${arg#*=}" ;;
+  esac
+done
+call_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+call_ok=false
+agy_stderr=""
+log_call() {
+  local status=$?
+  local log_status="$status"
+  [[ "$status" != 0 || "$call_ok" != false ]] || log_status=""
+  [[ -z "$agy_stderr" ]] || rm -f -- "$agy_stderr"
+  node "$(dirname "$0")/../../codex/scripts/call-log.js" "$call_time" gemini "$effective_model" "$mode" "$log_status" "$call_ok" || :
+  return "$status"
+}
+trap log_call EXIT
 agy_login || exit $?
 
 # Pre-flight quota check (lowest remaining % across the Gemini windows).
@@ -87,7 +108,6 @@ else
 fi
 
 agy_stderr="$(mktemp "${TMPDIR:-/tmp}/agy-stderr.XXXXXXXX")" || exit 1
-trap 'rm -f -- "$agy_stderr"' EXIT
 
 out="$(agy -p "$prompt" --model "$model" --output-format "$format" \
           --print-timeout "$timeout" "${perm[@]}" "$@" 2>"$agy_stderr")"
@@ -130,4 +150,5 @@ if [[ $rc -eq 0 && ( "$format" == json || "$format" == text ) ]]; then
     });
   ' "$format" || exit 1
 fi
+[[ $rc -eq 0 ]] && call_ok=true
 exit $rc

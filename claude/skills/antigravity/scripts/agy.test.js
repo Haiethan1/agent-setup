@@ -4,14 +4,15 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-test-'));
 const bin = path.join(tmp, 'bin'), home = path.join(tmp, 'home'), bare = path.join(tmp, 'bare');
 for (const d of [bin, path.join(home, '.config', 'gh-worker'), bare]) fs.mkdirSync(d, { recursive: true });
 const seen = path.join(tmp, 'seen'), tabJson = path.join(tmp, 'tab.json');
 const stub = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-stub('agy', `[[ "$1" == usage ]] && { printf '%s' "\${STUB_USAGE:-}"; exit 0; }\n/usr/bin/env > "${seen}"; if [[ \${STUB_OUTPUT+x} ]]; then printf %s "$STUB_OUTPUT"; else printf '%s' '{"response":"ran"}'; fi; printf %s "\${STUB_STDERR:-}" >&2; exit "\${STUB_STATUS:-0}"`);
+const normalAgy = `[[ "$1" == usage ]] && { printf '%s' "\${STUB_USAGE:-}"; exit 0; }\n/usr/bin/env > "${seen}"; if [[ \${STUB_OUTPUT+x} ]]; then printf %s "$STUB_OUTPUT"; else printf '%s' '{"response":"ran"}'; fi; printf %s "\${STUB_STDERR:-}" >&2; exit "\${STUB_STATUS:-0}"`;
+stub('agy', normalAgy);
 stub('gh', '[[ "$GH_CONFIG_DIR" == "$HOME/.config/gh-worker" && -z "$GH_TOKEN$GITHUB_TOKEN" ]] && echo "$STUB_TOKEN" || echo gho_owner');
 stub('herdr-app', `printf %s "$3" > "${tabJson}"`);
 stub('sleep', ':');
@@ -40,6 +41,9 @@ for (const mode of ['read', 'write']) {
   assert.strictEqual(r.status, 0, r.stderr);
   limited(got());
 }
+const attendedFile = path.join(home, '.claude', 'queue', 'calls', 'attended.jsonl');
+const lines = file => fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
+assert.deepStrictEqual(lines(attendedFile).map(x => [x.agent, x.mode, x.exit, x.ok]), [['gemini', 'read', 0, true], ['gemini', 'write', 0, true]]);
 
 // The tab: the token stays out of what herdr is given, and the tab's own command logs in.
 let r = sh('agy-tab.sh', ['n', tmp, 'hi']);
@@ -64,9 +68,23 @@ for (const extra of [{ STUB_TOKEN: '' }, { STUB_TOKEN: 'gho_other' }, { HOME: ba
 }
 
 // A queue worker keeps the login it was given and does not need the folder.
+const bareAttended = path.join(bare, '.claude', 'queue', 'calls', 'attended.jsonl');
+const bareBefore = fs.readFileSync(bareAttended, 'utf8');
 r = sh('agy-run.sh', ['write', 'hi'], { HOME: bare, QUEUE_WORKER: '1', GH_TOKEN: 'github_pat_worker' });
 assert.strictEqual(r.status, 0, r.stderr);
 assert.strictEqual(got().GH_TOKEN, 'github_pat_worker');
+const workerFile = path.join(bare, '.claude', 'agent-calls', 'worker.jsonl');
+assert.strictEqual(lines(workerFile).at(-1).issue, '1');
+assert.strictEqual(fs.readFileSync(bareAttended, 'utf8'), bareBefore);
+const before = lines(attendedFile).length;
+r = sh('agy-run.sh', ['read', 'private marker', '--model=gemini-helium-low'], { CLAUDE_CODE_SESSION_ID: 'session-1' });
+assert.strictEqual(r.status, 0, r.stderr);
+assert.strictEqual(lines(attendedFile).length, before + 1);
+assert.strictEqual(lines(attendedFile).at(-1).model, 'gemini-helium-low');
+assert.strictEqual(lines(attendedFile).at(-1).session, 'session-1');
+assert.ok(!fs.readFileSync(attendedFile, 'utf8').includes('private marker'));
+r = sh('agy-run.sh', ['read', 'hi'], { STUB_TOKEN: '' });
+assert.deepStrictEqual([r.status, lines(attendedFile).at(-1).exit, lines(attendedFile).at(-1).ok], [6, 6, false]);
 
 // One model check for both.
 for (const model of ['claude-x', 'Sonnet-5', 'OPUS', 'haiku', 'GPT-5', 'oss-120b', 'Llama-4', 'mistral', 'grok', 'deepseek', 'qwen']) {
@@ -123,6 +141,7 @@ assert.match(r.stderr, /warning/);
 r = sh('agy-run.sh', ['read', 'hi'], { STUB_OUTPUT: '', STUB_STDERR: 'quota exhausted\n', STUB_STATUS: '1' });
 assert.strictEqual(r.status, 4);
 assert.match(r.stderr, /quota exhausted/);
+assert.deepStrictEqual([lines(attendedFile).at(-1).exit, lines(attendedFile).at(-1).ok], [4, false]);
 r = sh('agy-run.sh', ['read', 'hi'], { STUB_OUTPUT: '', STUB_STDERR: 'not recognized as a known model\n', STUB_STATUS: '1' });
 assert.strictEqual(r.status, 3);
 assert.match(r.stderr, /not recognized as a known model/);
@@ -169,10 +188,38 @@ assert.strictEqual(got().AGY_OTEL_TEST, 'loaded');
 
 // hc does not pass the environment on, so agy-hc.sh must name what the wrapper needs.
 stub('hc', 'printf "%s\\n" "$@"');
-r = sh('agy-hc.sh', ['read', 'hi'], { AGY_ALLOW_OTHER_GEMINI: '1', AGY_FORMAT: 'text' });
+r = sh('agy-hc.sh', ['read', 'hi'], { AGY_ALLOW_OTHER_GEMINI: '1', AGY_FORMAT: 'text', CLAUDE_CODE_SESSION_ID: 'session-1' });
 assert.strictEqual(r.status, 0, r.stderr);
 assert.match(r.stdout, /^AGY_ALLOW_OTHER_GEMINI=1$/m);
 assert.match(r.stdout, /^AGY_FORMAT=text$/m);
+assert.match(r.stdout, /^CLAUDE_CODE_SESSION_ID=session-1$/m);
 
-fs.rmSync(tmp, { recursive: true, force: true });
-console.log('ok');
+// A signal while agy is running leaves no known exit status to record.
+(async () => {
+  const pidFile = path.join(tmp, 'agy.pid');
+  stub('agy', `[[ "$1" == usage ]] && exit 0\necho $$ > "${pidFile}"\nexec /bin/sleep 30`);
+  const child = spawn('bash', [path.join(__dirname, 'agy-run.sh'), 'read', 'hi'], { env: owner, stdio: 'ignore' });
+  const closed = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code, signal) => resolve({ code, signal }));
+  });
+  let stubPid;
+  try {
+    for (let i = 0; i < 200 && !fs.existsSync(pidFile); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(fs.existsSync(pidFile), 'blocking agy did not start');
+    stubPid = Number(fs.readFileSync(pidFile, 'utf8'));
+    child.kill('SIGTERM');
+    process.kill(stubPid, 'SIGTERM');
+    stubPid = undefined;
+    const result = await closed;
+    assert.strictEqual(result.signal, 'SIGTERM');
+    assert.deepStrictEqual([lines(attendedFile).at(-1).exit, lines(attendedFile).at(-1).ok], [null, false]);
+  } finally {
+    if (stubPid) { try { process.kill(stubPid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; } }
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
+    stub('agy', normalAgy);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log('ok');
+})().catch(err => { console.error(err); process.exitCode = 1; });

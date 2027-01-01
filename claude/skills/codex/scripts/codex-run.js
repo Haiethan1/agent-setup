@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const net = require('net');
 const { spawn, spawnSync } = require('child_process');
+const { record } = require('./call-log');
 
 const ALLOWED_ENV_KEYS = ['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'TMPDIR'];
 const QUOTA_TIMEOUT_MS = 20000;
@@ -823,6 +824,8 @@ async function main() {
     }
 
     const brief = wtAgents.content !== null ? `${wtAgents.content}\n\n${rawBrief}` : rawBrief;
+    const time = new Date().toISOString();
+    process.once('exit', code => record({ time, agent: 'codex', model: getSettings().model, mode, worktree: repo.worktree, exit: code, ok: code === 0 }));
     res = await run(mode, brief, { cwd });
   }
 
