@@ -377,6 +377,27 @@ async function main() {
   assert.match(guarded.reason, /test-weakening guard/, 'party-games guard finding');
   assert.strictEqual(weakened.merges.length, 0);
 
+  // party-games only: PNGs in its screenshot folder may go unseen. Every other binary still stops the merge.
+  const shot = 'apps/web/e2e/__screenshots__/hub.png';
+  for (const [label, name, line, ok] of [
+    ['changed screenshot', 'party-games', `a/${shot} and b/${shot}`, true],
+    ['new screenshot', 'party-games', `/dev/null and b/${shot}`, true],
+    ['deleted screenshot', 'party-games', `a/${shot} and /dev/null`, true],
+    ['png elsewhere', 'party-games', 'a/public/x.png and b/public/x.png', false],
+    ['moved in from elsewhere', 'party-games', `a/public/x.png and b/${shot}`, false],
+    ['not a png', 'party-games', '/dev/null and b/apps/web/e2e/__screenshots__/run.bin', false],
+    ['beside another binary', 'party-games', `a/${shot} and b/${shot} differ\nBinary files a/x and b/x`, false],
+    ['other repo', 'ValorantApp', `a/${shot} and b/${shot}`, false],
+  ]) {
+    const state = makeState(name, s => { s.diff += `Binary files ${line} differ\n`; });
+    const out = await merge(`${name}#12`, depsFor(state));
+    assert.strictEqual(out.result, ok ? 'merged' : 'refused', `${label}: ${out.reason}`);
+    if (!ok) assert.match(out.reason, /cannot be reviewed/, label);
+  }
+
+  const crlf = makeState('ValorantApp', s => { s.diff += 'Binary files a/x and b/x differ\r\n'; });
+  assert.match((await merge('ValorantApp#12', depsFor(crlf))).reason, /cannot be reviewed/, 'binary line ending in CRLF');
+
   for (const line of ['**M**ERGE: owner', '1. MERGE: owner', '<!-- note -->MERGE: owner', 'MER<!-- x -->GE: owner', 'M\x08ERGE: owner', 'MER\x00GE: owner',
     '\x1b0mMERGE: owner', 'M\x1b[0mERGE: owner', 'MERGE\uff1a owner', 'MERGE: **owner**', '\u200bMERGE: owner']) assert.ok(asksOwner(`MERGE: claude\n${line}\nVERDICT: ok`), JSON.stringify(line));
   assert.ok(!asksOwner(reply()));

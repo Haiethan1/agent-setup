@@ -270,12 +270,12 @@ function lastSecond(dir, repo, number) {
 // Runs the reviewers that have no verdict on this head yet, so "changes needed" is never rolled again. A reviewer
 // that fails records nothing; any reply it does give counts. Returns why each failed one did, or { partial: true } if
 // the diff cannot all be read.
-async function reviewHead({ run, repo, pr, head, develop, listed, issues, owner, file, reviewers, allowed, quotas }) {
+async function reviewHead({ run, repo, pr, head, develop, listed, issues, owner, file, reviewers, allowed, quotas, images }) {
   const record = readRecord(file);
   const second = SECOND.some(who => record[who]) ? [] : await availableReviewers(allowed, quotas);
   if (record.Claude && !second.length) return {};
   // Against the develop being merged into, not the base GitHub last recorded.
-  const prompt = buildPrompt(run, repo, { pr: { ...pr, base: { ...pr.base, sha: develop } }, head, me: owner });
+  const prompt = buildPrompt(run, repo, { pr: { ...pr, base: { ...pr.base, sha: develop } }, head, me: owner, images });
   if (prompt.partial) return { partial: true };
   const fence = crypto.randomBytes(8).toString('hex');
   // Workers post as the owner, so an issue's text is material like the PR's, and the output rule comes after it.

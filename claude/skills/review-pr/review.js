@@ -100,7 +100,15 @@ function rules(run, repo, file, develop) {
   return null;
 }
 
-function buildPrompt(run, repo, { pr, head, me }) {
+// A "Binary files" line for PNGs under `folder` only. Quoted or odd names do not match, so they stay unreviewable.
+function allowedImage(line, folder) {
+  const m = /^Binary files (?:a\/(.+?)|\/dev\/null) and (?:b\/(.+)|\/dev\/null) differ$/.exec(line);
+  const names = m ? [m[1], m[2]].filter(Boolean) : [];
+  return names.length > 0 && names.every(n => n.startsWith(folder) && n.endsWith('.png') && !n.includes(' and '));
+}
+
+// `images`: a folder whose PNG changes the reviewers may pass without seeing. Only queue merge sets it.
+function buildPrompt(run, repo, { pr, head, me, images }) {
   const diff = run('api', `repos/${repo}/compare/${pr.base.sha}...${head}`, '-H', 'Accept: application/vnd.github.v3.diff');
   if (!diff.trim()) throw new Error('empty diff');
   const cut = diff.length > MAX_DIFF;
@@ -109,7 +117,9 @@ function buildPrompt(run, repo, { pr, head, me }) {
   const develop = trustsDevelop(run, repo, pr, me);
   const agents = rules(run, repo, 'AGENTS.md', develop);
   // Content the reviewer never saw: it must not be approved.
-  const partial = cut || /^(Binary files .* differ|GIT binary patch)$/m.test(diff)
+  const binary = diff.match(/^(Binary files .* differ|GIT binary patch)$/gm) || []; // m: a CR ends a line too
+  const unseen = images ? binary.filter(l => allowedImage(l, images)) : [];
+  const partial = cut || binary.length > unseen.length
     || diff.split('\n').filter(l => l.startsWith('diff --git ')).length < pr.changed_files;
   return { cut, partial, text: [
     `Review ${repo}#${pr.number} at commit ${head}.`,
@@ -118,6 +128,7 @@ function buildPrompt(run, repo, { pr, head, me }) {
     agents ? `Repo facts (trusted):\n${agents}` : '',
     data('pr-text', `${pr.title}\n\n${pr.body || ''}`),
     data('diff', diff.slice(0, MAX_DIFF)),
+    unseen.length ? `${unseen.length} screenshot image(s) under ${images} changed and are not shown. Do not object only because you cannot see them; judge whether the code and the linked issue call for them.` : '',
     RECORD_RULE,
     cut ? `The diff was cut at ${MAX_DIFF} characters. Do not answer ok unless you can read the rest.` : '',
     VERDICT_RULE,

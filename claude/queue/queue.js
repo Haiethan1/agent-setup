@@ -22,6 +22,7 @@ const REPOS = {
   'party-games': {
     cap: 1, // its browser tests use fixed ports
     port: 47612, roadmap: 1, admin: true, results: false, guard: true, // --admin only skips the approval nobody can give yet
+    images: 'apps/web/e2e/__screenshots__/', // PNGs here may merge although no reviewer can see them
     jobs: ['build-and-test', 'branch-and-commit-names', 'linked-issue', 'e2e', 'images', 'test-guard'],
     check: [['pnpm', 'install', '--frozen-lockfile'], ['pnpm', 'verify']],
   },
@@ -398,7 +399,7 @@ async function merge(spec, deps = {}) {
       if (!second.length) refuse('no eligible second reviewer: the owner merges');
       // Both reviews pass before the quick check, which runs the PR's code.
       const issues = seen.closes.filter(i => inRepo(i, t.repo)).map(i => api(run, `repos/${t.repo}/issues/${i.number}`)).filter(i => i.user?.login === OWNER);
-      const { partial, failed = {} } = await reviewHead({ run, ...seen, repo: t.repo, issues, owner: OWNER, file, reviewers, allowed: second, quotas });
+      const { partial, failed = {} } = await reviewHead({ run, ...seen, repo: t.repo, images: t.config.images, issues, owner: OWNER, file, reviewers, allowed: second, quotas });
       // Before the quick check and the merge, which can take 20 minutes. "finally" covers the ways out above this.
       try { await raise(); } catch (e) { log({ ...at, result: 'error', reason: `could not raise a private finding: ${firstLine(e)}` }); }
       if (partial) refuse('part of the change cannot be reviewed (binary, omitted or too long): the owner merges');
