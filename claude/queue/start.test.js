@@ -785,6 +785,18 @@ async function main() {
       if (starts) assert.strictEqual(require('./queue').readState(dir).workers['party-games#11'].solo, true);
     });
   }
+  // A fresh issue goes to whoever has more left in the tightest window; a tie or no reading goes to Codex.
+  for (const [codexLeft, geminiLeft, codexWrites] of [
+    [[90, 80], [95, 81], false], [[90, 80], [95, 80], true], [[90, 80], [95, 50], true], [[90, 80], null, true],
+  ]) await withDir(async dir => {
+    const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
+    const { deps } = makeDeps(world, dir, {
+      gemini: () => geminiLeft?.map(left => ({ left, resets: Date.now() + 1000 })) || null,
+      codex: async () => ({ windows: codexLeft.map(remaining => ({ remaining })) }),
+    });
+    const out = await w.start(undefined, deps);
+    assert.strictEqual(Boolean(require('./queue').readState(dir).workers['party-games#11'].codex), codexWrites, `${codexLeft} ${geminiLeft}: ${out.text}`);
+  });
   // A continued issue keeps its writer, whatever the quota says now.
   await withDir(async dir => {
     const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
@@ -801,6 +813,14 @@ async function main() {
     const again = await w.start(undefined, deps);
     assert.strictEqual(launched.length, 2, again.text);
     assert.strictEqual(q.readState(dir).workers['party-games#11'].codex, true);
+    // A redo from scratch stays with Codex even when Gemini is ahead.
+    const redo = q.readState(dir);
+    Object.assign(redo.workers['party-games#11'], { aside: true, handedOff: true });
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(redo));
+    left = 40;
+    running.clear();
+    const third = await w.start('party-games#11', { ...deps, gemini: () => [{ left: 99, resets: Date.now() + 1000 }] });
+    assert.strictEqual(q.readState(dir).workers['party-games#11'].codex, true, third.text);
   });
   // #74: a finished issue approved again runs once more, and status says the same as the timer at every step.
   await withDir(async dir => {
@@ -1236,7 +1256,7 @@ async function main() {
       [],
       ['max_workers'],
       ['max_workers', '0'],
-      ['max_workers', '4'],
+      ['max_workers', '5'],
       ['max_workers', 'abc'],
       ['max_workers', '2', 'extra'],
       ['unknown-repo', 'permissions', 'auto'],
