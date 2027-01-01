@@ -267,6 +267,16 @@
           }
         },
         {
+          "id": "usage",
+          "type": "block",
+          "content": {
+            "mod": "agent-board"
+          },
+          "size": {
+            "px": 96
+          }
+        },
+        {
           "id": "sidebar-footer",
           "type": "block",
           "content": {
@@ -443,15 +453,6 @@
   ],
   "preview": "mods/sheet-tabs/preview.svg",
   "floating": [
-    {
-      "id": "agent-board",
-      "content": {
-        "mod": "agent-board"
-      },
-      "edge": "right",
-      "align": "center",
-      "peek": 52
-    },
     {
       "id": "tips",
       "content": {
