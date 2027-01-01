@@ -16,6 +16,7 @@ Two modes: **wrap up** (default) and **resume** (when the user asks to pick up w
 Don't summarize from memory of the conversation alone; check what's actually true now.
 - `git status --short`, current branch, `git worktree list`, unpushed commits (`git log @{u}..` where an upstream exists).
 - Open PRs by the user or this session: `gh pr list --author @me --json number,title,headRefName,url,statusCheckRollup,reviewDecision`
+  Run it again with `--author app/sw-factory-worker` for PRs that queue workers opened as the GitHub App.
   (skip if no GitHub remote or `gh` isn't authed). Note CI state per PR.
 - Issues created or edited this session, and anything labelled `needs-owner` if the repo uses it.
 - Still-running work: REPL `running()`, background shell tasks, agy/hc jobs. Either finish them, or list them as

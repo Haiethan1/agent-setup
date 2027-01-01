@@ -703,11 +703,11 @@ async function main() {
     assert.ok(!fs.existsSync(w.handoffFlag(dir, 'q-party-games-11')));
   });
 
-  // Ready and handed off both posted: finished wins, and its note goes.
-  await withDir(async dir => {
+  // Ready and handed off both posted: finished wins, and its note goes. The workers' bot counts like the owner (#114).
+  for (const poster of [OWNER, 'sw-factory-worker[bot]']) await withDir(async dir => {
     const world = makeWorld(x => addIssue(x, 'party-games', makeIssue(11), { listInRelease: 10 }));
     const gh = fakeGh(world);
-    const said = m => ({ user: { login: OWNER }, body: m, created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' });
+    const said = m => ({ user: { login: poster }, body: m, created_at: '2099-01-01T00:00:00Z', updated_at: '2099-01-01T00:00:00Z' });
     const { deps, launched } = makeDeps(world, dir, {
       login: () => (...args) => (/\/comments\?/.test(args[1])
         ? JSON.stringify([[said('<!-- queue-done -->'), said('<!-- queue-handoff -->')]]) : gh(...args)),

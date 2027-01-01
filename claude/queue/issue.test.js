@@ -35,6 +35,12 @@ test('another repo closing the issue is left out, and a check link carries no qu
   pr.repository = { nameWithOwner: 'someone/else' };
   assert.deepEqual(readIssue(state, { repo: 'party-games', number: 1 }, { dir, run: fake(data) }).prs, []);
 });
+test('the bot comments as the workers do, another account does not', () => {
+  const data = fixture();
+  data.closedByPullRequestsReferences.nodes[0].comments.nodes = [['sw-factory-worker', 'Claude'], ['someone', 'Codex']].map(([login, who]) =>
+    ({ author: { login, __typename: 'Bot' }, viewerDidAuthor: false, body: `## Automated review (${who})\nVERDICT: ok`, createdAt: at(3) }));
+  assert.deepEqual(readIssue(state, { repo: 'party-games', number: 1 }, { dir, run: fake(data) }).prs[0].reviews.map(r => r.who), ['Claude']);
+});
 test('GitHub failure leaves worker and log history available', () => {
   const result = readIssue(state, { repo: 'party-games', number: 1 }, { dir, run: () => { throw Error('offline'); } });
   assert.match(result.errors[0], /offline/);

@@ -3,7 +3,7 @@ const q = require('./queue');
 const fs = require('fs'), path = require('path'), os = require('os');
 const { problem } = require('./clashes');
 const reviews = require('./reviews');
-const { requestsChanges, verdictEvent, onlyOwnerPushed } = require('../skills/review-pr/review');
+const { requestsChanges, verdictEvent, onlyOwnerPushed, isBot } = require('../skills/review-pr/review');
 
 const CAP = 12;
 const splitLines = text => String(text ?? '').split(/\r\n|[\r\n\u2028\u2029]/);
@@ -121,7 +121,7 @@ function whyFacts(run, repo, config, pr, full, failed = () => {}) {
   if (pr.draft) facts.push('draft');
   if (config.merge === false) facts.push('queue merge refuses this repo');
   const author = pr.user?.login;
-  if (author !== q.OWNER) facts.push(`opened by ${clean(author || 'unknown')}`);
+  if (author !== q.OWNER && !isBot(pr.user)) facts.push(`opened by ${clean(author || 'unknown')}`);
   if (pr.head?.repo?.full_name !== repo) facts.push('from a fork');
   if (config.merge !== false) {
     try {
@@ -141,7 +141,7 @@ function formatPr(run, name, config, { pr, after }, facts, status, clash) {
   const tags = [];
   if (after) tags.push(`after #${after}, then change its base to develop`);
   else if (base !== 'develop') tags.push(`base ${clean(base)}, not develop or an open PR`);
-  if (pr.user?.login !== q.OWNER) tags.push(`by ${clean(pr.user?.login || 'unknown')}`);
+  if (pr.user?.login !== q.OWNER && !isBot(pr.user)) tags.push(`by ${clean(pr.user?.login || 'unknown')}`);
   const header = `${name}#${pr.number}  ${clean(pr.title)}${tags.length ? `  (${tags.join('; ')})` : ''}`;
 
   const sections = extractSections(pr.body || '');
@@ -194,7 +194,7 @@ function prReadiness({ run, repo, config, pr, full, check, validName, validNumbe
           if (verdict?.startsWith('DIFFERENT:')) facts.push(clean(verdict));
         }
         try {
-          if (!onlyOwnerPushed(run, repo, full.head.ref, sha, q.OWNER)) status.push(`cannot show that only ${q.OWNER} pushed to it`);
+          if (!onlyOwnerPushed(run, repo, full.head.ref, sha, q.OWNER)) status.push(`cannot show that only ${q.OWNER} or the workers' bot pushed to it`);
         } catch { status.push('push history could not be read'); missed(); }
       }
     } catch (e) {
@@ -279,7 +279,7 @@ async function waiting(deps = {}) {
       const lines = ordered.map((item, i) => {
         const { pr } = item, full = fulls[i];
         const { status, facts, sha, asked, missingReview } = prReadiness({ run, repo, config, pr, full, check: checks[`p${pr.number}`], validName, validNumber, readRecord, reviewDir, missed });
-        if (full && !status.length && config.merge !== false && full.user?.login === q.OWNER && full.head?.repo?.full_name === repo && !full.draft && full.base?.ref === 'develop' && full.mergeable === true && pr.user?.login === q.OWNER && pr.head?.repo?.full_name === repo && !pr.draft && pr.base?.ref === 'develop')
+        if (full && !status.length && config.merge !== false && (full.user?.login === q.OWNER || isBot(full.user)) && full.head?.repo?.full_name === repo && !full.draft && full.base?.ref === 'develop' && full.mergeable === true && (pr.user?.login === q.OWNER || isBot(pr.user)) && pr.head?.repo?.full_name === repo && !pr.draft && pr.base?.ref === 'develop')
           ready.push({ name, pr, sha, admin: config.admin, facts, asked, missingReview, needs: extractSections(full.body || pr.body || '').needs.some(l => l.trim()) ? 'read its "Needs the owner" above first' : '' });
         return formatPr(run, name, config, { ...item, pr: { ...pr, body: full?.body ?? pr.body } }, facts, status, clashes[name]);
       });
@@ -292,9 +292,9 @@ async function waiting(deps = {}) {
       for (const { name, pr, facts, asked, missingReview, needs } of ready)
         list.push(`${name}#${pr.number}  ${clean(pr.title)} — ${[...facts, needs, asked, missingReview].filter(Boolean).join('; ') || 'nothing marked'}`);
       list.push('Base develop was checked when this list was printed. Agents cannot run this command: the merge-gate hook blocks gh pr merge.');
-      // Its branch rules ask for an approval nobody can give yet, so the plain command would be refused.
+      // Its branch rules ask for an approval, so the plain command would be refused.
       const byHand = ready.filter(r => r.admin), plain = ready.filter(r => !r.admin);
-      if (byHand.length) list.push('GitHub wants an approval nobody can give yet, so merge these on their pages, at the commit shown:', ...byHand.map(({ name, pr, sha }) => `https://github.com/${q.OWNER}/${name}/pull/${pr.number} at ${sha.slice(0, 7)}`));
+      if (byHand.length) list.push('GitHub wants an approval first, which you can give only on a PR the bot opened. Merge these on their pages, at the commit shown:', ...byHand.map(({ name, pr, sha }) => `https://github.com/${q.OWNER}/${name}/pull/${pr.number} at ${sha.slice(0, 7)}`));
       if (plain.length) list.push(plain.map(({ name, pr, sha }) => `gh pr merge ${pr.number} -R ${q.OWNER}/${name} --merge --match-head-commit ${sha}`).join(' && \\\n'));
     }
     return { ok, text: [...blocks, list.join('\n')].join('\n\n') };

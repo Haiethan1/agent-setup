@@ -490,7 +490,7 @@ async function main() {
     for (const n of [202, 205, 206, 209]) assert.match(list, new RegExp(`gh pr merge ${n} `));
     assert.match(out.text, /ran before the base branch changed/);
     assert.match(out.text, /CI has no successful run of: build-and-test/);
-    assert.match(out.text, /cannot show that only Haiethan1 pushed to it/);
+    assert.match(out.text, /cannot show that only Haiethan1 or the workers' bot pushed to it/);
     assert.match(list, /#209 .*the test-weakening guard has findings/);
     assert.match(out.text, /changes requested by friend/);
     assert.match(out.text, /readiness: labelled blocked/);

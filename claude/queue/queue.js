@@ -7,7 +7,7 @@
 // Everything runs with the limited login. Anything that cannot be read means refuse.
 const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs'), net = require('net'), os = require('os'), path = require('path');
-const { parsePr, onlyOwnerPushed, requestsChanges, publicPart } = require('../skills/review-pr/review');
+const { parsePr, onlyOwnerPushed, requestsChanges, publicPart, isBot } = require('../skills/review-pr/review');
 const { ownText, reviewHead, postReviews, readRecord, recordFile, lastSecond, asksOwner, agySync, bin, REVIEWERS, SECOND,
   codexQuota, secondReviewers, availableReviewers, save: saveRecord } = require('./reviews');
 
@@ -51,13 +51,16 @@ function target(spec) {
   return { repo, number, config: REPOS[name] };
 }
 
+// Only what a program needs, and gh pointed at one login folder.
+const ghEnv = (env, dir) => ({ ...Object.fromEntries(Object.entries(env).filter(([k]) => /^(HOME|PATH|USER|LOGNAME|LANG|LC_\w+|TMPDIR|DOTNET_ROOT)$/.test(k))),
+  GH_CONFIG_DIR: dir, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1' });
+
 // The environment for gh and the quick check's git, holding the limited token and nothing else that logs in.
 // gh falls back to the owner's keychain login when GH_CONFIG_DIR has no usable token, so the token is checked
 // and then pinned with GH_TOKEN.
 function limitedLogin(env = process.env, dir = path.join(os.homedir(), '.config', 'gh-worker'), exec = execFileSync) {
   if (!fs.existsSync(dir)) refuse(`the limited login is not set up (${dir})`);
-  const clean = Object.fromEntries(Object.entries(env).filter(([k]) => /^(HOME|PATH|USER|LOGNAME|LANG|LC_\w+|TMPDIR|DOTNET_ROOT)$/.test(k)));
-  Object.assign(clean, { GH_CONFIG_DIR: dir, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1' });
+  const clean = ghEnv(env, dir);
   let token;
   try { token = exec('gh', ['auth', 'token'], { env: clean, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
   catch { refuse('could not read the limited login'); }
@@ -247,12 +250,12 @@ function inspect(run, { repo, number, config }) {
   const head = pr.head.sha;
   if (pr.merged) return { merged: true, head };
   if (pr.state !== 'open' || pr.draft) refuse(`the PR is ${pr.draft ? 'a draft' : pr.state}`);
-  if (pr.user.login !== OWNER) refuse(`opened by ${pr.user.login}; contributors' PRs are never merged`);
+  if (pr.user.login !== OWNER && !isBot(pr.user)) refuse(`opened by ${pr.user.login}; contributors' PRs are never merged`);
   if (pr.head.repo?.full_name !== repo) refuse('the branch is in a fork');
   if (pr.base.ref !== 'develop') refuse(`it targets ${pr.base.ref}, not develop`);
   const labels = pr.labels.map(l => l.name).filter(l => OWNER_LABELS.includes(l));
   if (labels.length) refuse(`labelled ${labels.join(', ')}: it waits for the owner`);
-  if (!onlyOwnerPushed(run, repo, pr.head.ref, head, me)) refuse(`cannot show that only ${OWNER} pushed to ${pr.head.ref}`);
+  if (!onlyOwnerPushed(run, repo, pr.head.ref, head, me)) refuse(`cannot show that only ${OWNER} or the workers' bot pushed to ${pr.head.ref}`);
   const develop = api(run, `repos/${repo}/git/ref/heads/develop`).object.sha;
   const listed = checkFiles(run, repo, pr, develop);
   const closes = checkPeople(run, repo, number, head);
@@ -263,7 +266,7 @@ function inspect(run, { repo, number, config }) {
 // The last check: merge the PR into that develop in a throwaway clone and run the repo's quick check there.
 // The check runs the PR's code, so it gets the worker sandbox and no login. The git steps run none of it.
 function quickCheck({ url, head, develop, commands, env }) {
-  // Workers read their token from gh-worker; the PR's code has no need to.
+  // Workers read their token from gh-worker; the PR's code has no need to. The bot's logins are closed by profile().
   const sandbox = require('./workers').profile({ unread: [path.join(os.homedir(), '.config', 'gh-worker')] }); // needs this module's exports, so loaded here
   // So a build does not by accident use a server running outside the sandbox. PR code can still connect to one on purpose.
   const { GH_TOKEN, GH_CONFIG_DIR, ...checkEnv } = { ...env, MSBUILDDISABLENODEREUSE: '1', UseSharedCompilation: 'false', DOTNET_CLI_USE_MSBUILD_SERVER: '0' };
@@ -274,8 +277,9 @@ function quickCheck({ url, head, develop, commands, env }) {
     const r = spawnSync(file, argv, { cwd: dir, env: childEnv, encoding: 'utf8', maxBuffer: 64 << 20, timeout: 20 * 60000 });
     if (r.status !== 0) {
       const tail = `${r.stdout || ''}${r.stderr || ''}`.trim().split('\n').slice(-15).join('\n')
-        .replace(/github_pat_\w+/g, '[token]'); // the reason is printed and logged
-      refuse(`"${[command, ...args].join(' ')}" failed on the PR merged into develop (${r.error?.message || `exit ${r.status ?? r.signal}`})\n${tail}`);
+      // The reason is printed and logged: the token itself goes, then anything shaped like one.
+      const masked = (env.GH_TOKEN ? tail.split(env.GH_TOKEN).join('[token]') : tail).replace(/\b(?:gh[pousr]_[\w.-]+|github_pat_\w+)/g, '[token]');
+      refuse(`"${[command, ...args].join(' ')}" failed on the PR merged into develop (${r.error?.message || `exit ${r.status ?? r.signal}`})\n${masked}`);
     }
   };
   const git = (...args) => exec('git', ['-c', 'user.name=queue', '-c', 'user.email=queue@localhost', '-c', `core.hooksPath=${os.devNull}`, ...args], gitEnv);
@@ -465,7 +469,8 @@ const readSettings = dir => {
   if ((s.focus && !Object.hasOwn(REPOS, s.focus)) || !valid(s.five_hour_stop, 80) || !valid(s.weekly_limit, 90)
       || (s.weekly_stop !== undefined && (!s.weekly_stop || typeof s.weekly_stop !== 'object' || Array.isArray(s.weekly_stop)
         || !Number.isInteger(s.weekly_stop.percent) || s.weekly_stop.percent < 90 || s.weekly_stop.percent > 100
-        || !Number.isFinite(s.weekly_stop.resets_at) || s.weekly_stop.resets_at <= 0))) refuse('settings.json is damaged: queue controls');
+        || !Number.isFinite(s.weekly_stop.resets_at) || s.weekly_stop.resets_at <= 0))
+      || (s.app !== undefined && typeof s.app !== 'boolean')) refuse('settings.json is damaged: queue controls');
   return s;
 };
 
@@ -561,10 +566,10 @@ function editedSince(issue, approved) {
 // Posted by the owner's account and never changed: others with write access can edit a comment.
 const ownUnedited = c => c.user?.login === OWNER && c.updated_at === c.created_at;
 
-// All a worker is told about its issue: the text the owner approved and the owner's own comments. Workers post with the
-// owner's login, so whatever was posted during one of the issue's `runs` ([start, end] each) is not taken as the owner's:
+// All a worker is told about its issue: the text the owner approved and the owner's own comments. A worker may post
+// with the owner's login, so whatever was posted during one of the issue's `runs` ([start, end] each) is not taken as the owner's:
 // a worker can leave out the marker, but not choose the time. `left` holds those without a marker, to tell the owner.
-// shortcut: this also leaves out what the owner posts during a run, until workers post from an account of their own.
+// shortcut: this also leaves out what the owner posts during a run, until every worker posts as the bot.
 function approvedIssue(run, name, number, approved, runs = []) {
   const [issue] = issues(run, name, [number], `title body lastEditedAt ${RENAMES}`);
   if (editedSince(issue, approved)) refuse('text changed after approval: read it, then remove and add agent:ready');
@@ -726,7 +731,7 @@ async function status({ comment = false } = {}, deps = {}) {
   }
 }
 
-module.exports = { reapproved, approvedIssue, ownUnedited, developFailures, ownerLabelled, OWNER, OWNER_LABELS, HOLD_LABELS, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRelease, readRepo, status, plan, resume, geminiQuota, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, globs, inspect, checkCi, checkResults, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
+module.exports = { reapproved, approvedIssue, ownUnedited, developFailures, ownerLabelled, OWNER, OWNER_LABELS, HOLD_LABELS, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRelease, readRepo, status, plan, resume, geminiQuota, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, ghEnv, globs, inspect, checkCi, checkResults, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
 
 // The worker commands, or null if this is not one.
 function workers(command, args) {

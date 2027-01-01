@@ -12,6 +12,8 @@ const QUOTED = '"(?:\\\\[\\s\\S]|[^"\\\\])*"?|\'(?:\\\\[\\s\\S]|[^\'\\\\])*\'?';
 const VALUE = '(?:\\\\{1,8}["\'][^\\n]*|' + QUOTED + '|[^\\s"\',;&|]+)';
 const PATTERNS = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
+  // The bot's tokens can hold dots.
+  /\bghs_[\w.-]{8,}/g,
   /\b(?:gh[pousr]_|github_pat_|sk-|sk_live_|sk_test_|rk_live_|glpat-|npm_|hf_|xox[abposr]-)[\w-]{8,}/g,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
   /\bAIza[\w-]{30,}|\bya29\.[\w.-]+/g,

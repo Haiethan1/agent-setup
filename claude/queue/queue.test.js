@@ -385,7 +385,7 @@ async function main() {
   const refusedCases = [
     ['contributor PR', 'ValorantApp#12', /contributors/, s => { s.pr.user.login = 'someone'; }],
     ['fork', 'ValorantApp#12', /fork/, s => { s.pr.head.repo.full_name = 'someone/ValorantApp'; }],
-    ['someone else pushed', 'ValorantApp#12', /only Haiethan1 pushed/, s => { s.activity.push({ activity_type: 'push', actor: { login: 'other' }, after: '111' }); }],
+    ['someone else pushed', 'ValorantApp#12', /only Haiethan1 or the workers' bot pushed/, s => { s.activity.push({ activity_type: 'push', actor: { login: 'other' }, after: '111' }); }],
     ['base main', 'ValorantApp#12', /targets main/, s => { s.pr.base.ref = 'main'; }],
     ['stacked base', 'ValorantApp#12', /targets feat\/other/, s => { s.pr.base.ref = 'feat/other'; }],
     ['draft', 'ValorantApp#12', /draft/, s => { s.pr.draft = true; }],
@@ -436,6 +436,13 @@ async function main() {
     assert.match(out.reason, pattern, label);
     assert.strictEqual(state.merges.length, 0, `${label}: must not merge`);
   }
+
+  // The workers' bot (#114) may open and push; any other bot is a contributor.
+  const asBot = login => makeState('ValorantApp', s => { s.pr.user.login = login; s.activity.forEach(e => { e.actor = { login }; }); });
+  const botState = asBot('sw-factory-worker[bot]');
+  const botOut = await merge('ValorantApp#12', depsFor(botState));
+  assert.strictEqual(botOut.result, 'merged', botOut.reason);
+  assert.match((await merge('ValorantApp#12', depsFor(asBot('dependabot[bot]')))).reason, /contributors/);
 
   // Only a complete, eligible review that actually requests changes can send a PR back for a fix.
   for (const [label, mutate, fix, name = 'ValorantApp'] of [
@@ -711,6 +718,8 @@ async function main() {
       () => alone('gemini newest earlier review objected', s => record(s, { [OLD]: { Gemini: said(reply('changes needed'), '2026-12-22T12:00:00Z') }, ['8'.repeat(40)]: { Gemini: said(reply()) } })),
       () => alone('gemini reviewed this commit earlier', s => record(s, { [HEAD]: { Gemini: said(reply('changes needed')) } })),
       () => alone('someone else unlabelled the issue', s => { s.issueEvents = { 5: [{ event: 'unlabeled', label: { name: 'high-impact' }, actor: { login: 'other' } }] }; }),
+      () => alone('the bot unlabelled the issue', s => { s.issueEvents = { 5: [{ event: 'unlabeled', label: { name: 'high-impact' }, actor: { login: 'sw-factory-worker[bot]' } }] }; }),
+      () => alone('the bot edited the text', s => { s.editors = [OWNER, 'sw-factory-worker']; }),
       () => alone('someone else edited the text', s => { s.editors = [OWNER, 'other']; }),
       () => alone('someone else renamed it', s => { s.events = [{ event: 'renamed', actor: { login: 'other' } }]; }),
       () => alone('another repo named', s => { s.pr.body = 'Closes #3\nPart of x/y#4'; }),

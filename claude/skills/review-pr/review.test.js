@@ -102,6 +102,39 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
   assert.strictEqual(classify(stub(failing), REPO, 7).mine, false);
 }
 
+// A worker on the bot's login cannot ask who it is (#114): the owner counts, and so does the bot, in the owner's repos only.
+{
+  const bot = 'sw-factory-worker[bot]';
+  const run = (repo, user, extra = {}) => stub([
+    ['user', user],
+    [`repos/${repo}/pulls/7`, prObj({ user: { login: bot }, head: { sha: HEAD, ref: 'feat', repo: { full_name: repo } }, base: { sha: BASE, repo: { full_name: repo } }, ...extra })],
+    [`repos/${repo}/issues/7/timeline?per_page=100`, [[]]],
+    [`repos/${repo}/activity?ref=refs%2Fheads%2Ffeat&per_page=100`, [[ev('branch_creation', bot, BASE), ev('push', bot, HEAD)]]],
+  ]);
+  const own = 'Haiethan1/app', noUser = () => { throw httpError(403, 'Resource not accessible by integration'); };
+  const before = process.env.QUEUE_BOT;
+  try {
+    process.env.QUEUE_BOT = '1';
+    const info = classify(run(own, noUser), own, 7);
+    assert.deepStrictEqual([info.mine, info.me], [true, 'Haiethan1']);
+    assert.throws(() => classify(run(REPO, noUser), REPO, 7), /only Haiethan1's repos/);
+    const asked = { user: { login: 'contributor' }, requested_reviewers: [{ login: 'Haiethan1' }] };
+    assert.throws(() => classify(run(own, noUser, asked), own, 7), /its own PRs/);
+    process.env.QUEUE_BOT = '0';
+    assert.throws(() => classify(run(own, noUser), own, 7), /Resource not accessible/);
+    delete process.env.QUEUE_BOT;
+    // Someone else reviewing in the owner's repo: the bot's PR is not theirs.
+    assert.throws(() => classify(run(own, { login: ME }), own, 7), /refused/);
+    assert.strictEqual(classify(run(own, { login: 'Haiethan1' }), own, 7).mine, true);
+    // Another owner's repo: the bot is nobody there, neither as author nor as pusher.
+    assert.throws(() => classify(run(REPO, { login: ME }), REPO, 7), /refused/);
+    assert.strictEqual(classify(run(REPO, { login: ME }, { assignees: [{ login: ME }] }), REPO, 7).mine, false);
+    assert.strictEqual(onlyOwnerPushed(run(REPO, noUser), REPO, 'feat', HEAD, ME), false);
+    assert.strictEqual(onlyOwnerPushed(run(own, noUser), own, 'feat', HEAD, 'Haiethan1'), true);
+    assert.strictEqual(onlyOwnerPushed(run(own, noUser), own, 'feat', HEAD, ME), false); // another reviewer
+  } finally { if (before !== undefined) process.env.QUEUE_BOT = before; else delete process.env.QUEUE_BOT; }
+}
+
 // rules
 {
   const calls = [];
@@ -186,6 +219,16 @@ const ownerHistory = [ev('branch_creation', ME, BASE), ev('push', ME, HEAD)];
   const otherDevRes = buildPrompt(runOtherDev, REPO, { pr: prObj(), head: HEAD, me: ME });
   assert.match(otherDevRes.text, /default review/);
   assert.strictEqual(otherDevCalls.some(c => /ref=develop/.test(c[1])), false);
+
+  // the bot creating develop does not make it trusted
+  const botDevCalls = [];
+  buildPrompt(stub([
+    [`repos/${REPO}/compare/${BASE}...${HEAD}`, diff],
+    [devActivity, [[ev('branch_creation', 'sw-factory-worker[bot]', BASE)]]],
+    [`repos/${REPO}/contents/AGENTS.md`, 'default agents'],
+    [`repos/${REPO}/contents/REVIEW.md`, 'default review'],
+  ], botDevCalls), REPO, { pr: prObj(), head: HEAD, me: ME });
+  assert.strictEqual(botDevCalls.some(c => /ref=develop/.test(c[1])), false);
 
   // develop rules skipped when activity is unreadable
   const unreadableDevCalls = [];

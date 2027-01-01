@@ -37,22 +37,35 @@ function parsePr(spec, currentRepo) {
   return { repo: m[1] || m[2] || currentRepo(), number: Number(m[3]) };
 }
 
-// True only if every push to the branch was the owner's and the history covers its whole life.
+// The owner's GitHub App, which queue workers act as (#114). REST calls it "<name>[bot]", which no person can be
+// called. GraphQL calls it "<name>", so there it also has to say it is a Bot.
+const BOT = 'sw-factory-worker';
+const isBot = u => u?.login === `${BOT}[bot]` || (u?.login === BOT && u?.__typename === 'Bot');
+const OWNER = 'Haiethan1'; // not from queue.js, which requires this file
+const ownersRepo = repo => repo.split('/')[0].toLowerCase() === OWNER.toLowerCase();
+
+// True only if every push to the branch was the owner's or their bot's and the history covers its whole life.
 // Commit authors are not used: anyone who can push can forge them. queue merge (#5) shares this.
 function onlyOwnerPushed(run, repo, branch, head, me) {
   const log = pages(run, `repos/${repo}/activity?ref=${encodeURIComponent('refs/heads/' + branch)}&per_page=100`);
   return log.some(e => e.activity_type === 'branch_creation')
     && log.some(e => e.after === head)
-    && log.every(e => e.actor?.login === me);
+    && log.every(e => e.actor?.login === me || (me === OWNER && ownersRepo(repo) && isBot(e.actor)));
 }
 
 function classify(run, repo, number, wanted) {
-  const me = api(run, 'user').login;
+  // The bot's login cannot ask who it is. A worker with that login works in the owner's repos only.
+  const bot = process.env.QUEUE_BOT === '1';
+  if (bot && !ownersRepo(repo)) throw new Error(`refused: a bot worker reviews only ${OWNER}'s repos, not ${repo}`);
+  const me = bot ? OWNER : api(run, 'user').login;
   const pr = api(run, `repos/${repo}/pulls/${number}`);
   const head = wanted ?? pr.head.sha;
   if (!/^[0-9a-f]{40}$/.test(head)) throw new Error('--head needs the full 40-character commit sha');
-  const is = u => u?.login === me;
+  // The bot's PRs are the owner's: to anyone else they count for nothing.
+  const is = u => u?.login === me || (me === OWNER && ownersRepo(repo) && isBot(u));
   const opened = is(pr.user);
+  // A review asked of the owner is the owner's to run, not a worker's under the bot's login.
+  if (bot && !opened) throw new Error(`refused: a bot worker reviews only the owner's or its own PRs, not ${repo}#${number}`);
   const involved = opened || pr.assignees.some(is) || pr.requested_reviewers.some(is)
     // GitHub drops you from requested_reviewers once you review; the timeline keeps the request.
     || pages(run, `repos/${repo}/issues/${number}/timeline?per_page=100`)
@@ -343,7 +356,7 @@ async function start(spec, wanted, run = gh, autoPost = false) {
   return { ...out, draft, hash: approve, verdict, ...(notPosted && { notPosted }) };
 }
 
-module.exports = { verdictEvent, requestsChanges, asksOwner, strippedLines, identifies, parsePr, onlyOwnerPushed, classify, rules, buildPrompt, publicPart, compose, unsafe, runReviewer, post, hash, start, REVIEWER_ARGS, MAX_DIFF, VERDICT_RULE };
+module.exports = { BOT, isBot, verdictEvent, requestsChanges, asksOwner, strippedLines, identifies, parsePr, onlyOwnerPushed, classify, rules, buildPrompt, publicPart, compose, unsafe, runReviewer, post, hash, start, REVIEWER_ARGS, MAX_DIFF, VERDICT_RULE };
 
 if (require.main === module) {
   const [command, ...args] = process.argv.slice(2);

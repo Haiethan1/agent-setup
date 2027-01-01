@@ -44,11 +44,17 @@ async function main() {
     worker(10, {}, { prs: [pr(10, { commits: { nodes: [{ commit: { statusCheckRollup: { state: 'PENDING' } } }] } })] }),
     worker(11, {}, { prs: [pr(11), pr(12)] }),
     worker(12, { handedOff: true }),
+    // The workers' bot (#114), and a person who only has its name.
+    worker(13, {}, { prs: [pr(13, { author: { login: 'sw-factory-worker', __typename: 'Bot' } })] }),
+    worker(14, {}, { prs: [pr(14, { author: { login: 'sw-factory-worker', __typename: 'User' } })] }),
   ]);
   issues[99] = { prs: [pr(99)], blockers: [] }; // an open PR on an issue no worker had
   state({ workers });
-  assert.deepStrictEqual(await once(), ['party-games#101']);
-  assert.deepStrictEqual(sent, ['queue: party-games#101: refused: no verdict']);
+  assert.deepStrictEqual(await once(), ['party-games#101', 'party-games#113']);
+  assert.deepStrictEqual(sent, ['queue: party-games#101: refused: no verdict', 'queue: party-games#113: refused: no verdict']);
+  delete workers['party-games#13'];
+  delete workers['party-games#14'];
+  sent.length = 1;
 
   // A refusal is not tried or reported again until something changes, even though merge() itself moved updatedAt.
   assert.deepStrictEqual(await once(), []);
