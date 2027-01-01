@@ -31,7 +31,7 @@ Look in `AGENTS.md` (or `GEMINI.md`/`CLAUDE.md`), `REVIEW.md`, CI and the repo's
 Only for a repo the owner wants in the queue (`queue add`). Also check:
 
 - A `develop` branch with `AGENTS.md`, `REVIEW.md` and CI workflows that run on it.
-- Labels `agent:ready`, `agent:developing`, `agent:reviewing`, `agent:waiting`, `needs-owner`, `bug`, `urgent`.
+- The labels listed in `docs/queue.md#adding-a-repo` in `agent-setup`.
 - An open roadmap issue by the owner with a `## Releases` list, following `docs/roadmap-format.md` in `agent-setup`.
 - The "Planning rules" and "New issues" sections of `docs/roadmap-format.md` in `AGENTS.md`.
 - Stacking and review rules in `AGENTS.md` or `REVIEW.md`.
@@ -39,8 +39,7 @@ Only for a repo the owner wants in the queue (`queue add`). Also check:
   at least one glob. `queue add` does not need them.
 - In a fresh clone without any secrets, setup and the verify command pass.
 
-For an empty repo there is nothing to compare. Propose, in order: agree what v1.0 is and which tools; a minimal app
-or template; one real test and CI; `AGENTS.md` and `REVIEW.md`; `develop`; labels and the roadmap; then `queue add`.
+For an empty repo there is nothing to compare. Propose the empty-repo steps in `docs/queue.md#adding-a-repo`.
 
 ## Plan the releases
 

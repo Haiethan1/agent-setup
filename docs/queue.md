@@ -1,8 +1,6 @@
 # Unattended Issue Queue
 
-The design it was built from is in [design.html](design.html) (dated; where they differ, this page and the code are right).
-
-A Node.js CLI (`claude/queue/queue.js`, linked into `~/.local/bin` by `install.sh`) that plans approved GitHub issues, launches sandboxed Claude workers, and performs the only allowed agent merge. Everything runs with a limited `gh` login. All results and reasons are appended as JSON lines to `~/.claude/queue/queue.log`.
+A Node.js CLI (`claude/queue/queue.js`, linked into `~/.local/bin` by `install.sh`) that plans approved GitHub issues, launches sandboxed Claude workers, and performs the only allowed agent merge (the `merge-gate` hook blocks direct merges). Everything runs with a limited `gh` login. All results and reasons are appended as JSON lines to `~/.claude/queue/queue.log`.
 
 ## One-time setup
 
@@ -79,7 +77,7 @@ Run `queue add <path>` while no worker is running. It takes a real checkout (not
 
 It says everything that is missing; the `shape-repo` skill proposes the fixes. An added repo runs one worker and `queue merge` refuses it, so you merge its PRs. To remove one, delete it from `~/.claude/queue/repos.json`. To give one agent merging, move it into `REPOS` in `claude/queue/queue.js` with `port`, `jobs` and `check`, and add both path files.
 
-An empty repo, in order: agree what v1.0 is and which tools; a minimal app with one real test and CI; `AGENTS.md` and `REVIEW.md`; `develop`; the labels and roadmap; then `queue add`.
+An empty repo, in order: agree what v1.0 is and which tools; a minimal app or template with one real test and CI; `AGENTS.md` and `REVIEW.md`; `develop`; the labels and roadmap; then `queue add`.
 
 ## Broken develop
 
@@ -98,7 +96,7 @@ If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` a
 - `queue add <path>` — add a repo, see above.
 - `queue status` — print focus, paused repos, usage stops, which approved issues would run, in what order, and why the others would not; starts nothing. If settings cannot be read or are invalid, the queue refuses to start work.
 - `queue status --comment` — same as above, and update the `<!-- queue-status -->` comment on each active release issue.
-- `queue start` — close finished workers, then fill free worker slots once from the plan (respecting pause state, caps, and Claude usage).
+- `queue start` — close finished workers, then fill free worker slots once from the plan (respecting pause state, caps, and Claude usage). There are 2 slots by default, 3 at most, and 1 for `party-games`. Each worker gets a sibling worktree, an `hc` terminal and Claude with Remote Control; its shell commands run sandboxed with the limited login (no SSH key, normal `gh` login or `hc`; macOS only). An issue started once is not picked again from the plan unless `agent:ready` is removed and added again after its worker ends; otherwise start it by name (retries and handoffs are described below).
 - `queue start <repo>#<number>` — start or continue one specific issue, clearing `taken` and reusing its saved approval if busy.
 - `queue logs [<repo>[#<n>]]`: the last 50 log lines, for everything, one repo or one issue. Lines older than 90 days are dropped.
 - `queue stats [days]`: started, finished, held and merged per repo, over 7 days unless you say.

@@ -140,9 +140,9 @@ Only when the task starts with "Queue run". Running this skill by hand works as 
   already a branch, commits or an open PR for this issue, continue that work; never start a second one.
 - Stacking is fine with the owner (2026-12-23). Stack when the task, the issue or the repo's stacking rule says to:
   branch from the blocker's PR branch and open yours against it. Never merge it while its base is not the integration branch.
-- Never merge and never run any `queue` command: the script merges. Don't change status labels, edit or close
+- Never merge and never run any `queue` command: the queue or the owner merges. Don't change status labels, edit or close
   issues, or request or submit GitHub reviews. The `review-pr` comments are expected.
-- For agy, use the `agy-hc.sh` named in the task, or `agy-run.sh` (no `hc`, no Herdr tabs). `git` and `gh` use the limited login over HTTPS; if something is
+- For agy, use the `agy-hc.sh` named in the task (in a queue worker it runs without `hc`; no Herdr tabs). `git` and `gh` use the limited login over HTTPS; if something is
   refused, say what and stop. Don't work around it.
 - The limited login can't push a change under `.github/workflows/`. If the issue needs one, leave it out of the commit, post it as a patch
   in the issue comment for the owner to apply, and end as blocked, saying so in the first line after the `queue-done` marker. If there is a PR, say under `## Needs the owner` that the patch must be applied first.
@@ -156,9 +156,9 @@ Only when the task starts with "Queue run". Running this skill by hand works as 
   lines, and the Claude footer — NO findings section on GitHub. The queue reads the leftovers file on its Mac only and
   never files an issue without the owner approving it. The next `queue start` closes this session after it, to free the slot.
 
-### Handoff
+### Queue checkpoint (handoff)
 
-Only when the hook says "Hand off now", or the `antigravity` skill says to for a `gemini-best` issue. Then do
+Only when the hook says "Hand off now", or the `antigravity` skill says to for a `gemini-best` issue (this is not the `/handoff` skill). Then do
 just this:
 
 1. Stop Gemini if it is running. Commit and push your branch (create it first if you have none), marked "wip"
@@ -178,6 +178,6 @@ instead, evidence link), also in a queue run's `queue-done` comment. Verified in
 others, and in a public repo no private or security details, data-loss details, or quotes from the private entries. A proposal becomes an
 entry only by a PR to agent-setup that the owner merges (see the index).
 
-If agy runs out of quota (exit 4), use Codex as in step 3. If that isn't allowed or Codex is out too, stop and report.
+If agy runs out of quota (exit 4), except for the review step (see `review-pr`), use Codex as in step 3. If that isn't allowed or Codex is out too, stop and report.
 Don't move the work to Claude without asking. In a queue
 run, don't ask: follow "When the Gemini quota runs out" in the `antigravity` skill.

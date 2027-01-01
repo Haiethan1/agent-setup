@@ -15,7 +15,7 @@ The installed checkout is live until the first live-copy update; work in a separ
 - `claude/queue/`: queue, worker, review, merge, and UI code and tests.
 - `claude/hooks/` and `claude/skills/`: hooks, skills, and their tests.
 - `codex/`: worker permission profiles. `agy/`: shared worker rules.
-- `install.sh`: installer. `docs/`: queue guide and design.
+- `install.sh`: installer. `docs/`: queue guide and roadmap format.
 - `herdr/`: agent board and layout. `knowledge/`: cross-repo lessons.
 
 ## Branches, commits, and PRs
