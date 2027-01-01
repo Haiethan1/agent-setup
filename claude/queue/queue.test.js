@@ -193,7 +193,7 @@ async function testCodex() {
   const stub = (events, { exit = 0, sandbox = 0, mcp = false } = {}) => fs.writeFileSync(command, `#!${process.execPath}
 const fs = require('fs');
 const args = process.argv.slice(2);
-const off = args.includes('mcp_servers."extra".enabled=false');
+const off = args.includes('mcp_servers.extra.enabled=false');
 if (args[0] === 'sandbox') process.exit(${sandbox});
 if (args[0] === 'mcp') {
   console.log(JSON.stringify(off && !${mcp} ? [] : [{ name: 'extra', enabled: true }]));
@@ -219,7 +219,7 @@ process.exitCode = ${exit};
     'goals', 'computer_use', 'browser_use', 'in_app_browser', 'multi_agent', 'hooks', 'memories', 'skill_mcp_dependency_install',
   ]);
   assert.ok(args.includes(`projects={${JSON.stringify(cwd)}={trust_level="untrusted"}}`));
-  assert.ok(args.includes('mcp_servers."extra".enabled=false'));
+  assert.ok(args.includes('mcp_servers.extra.enabled=false'));
   assert.strictEqual(args.at(-1), '-');
   assert.strictEqual(prompt, 'review this diff');
   assert.deepStrictEqual(files, ['.git']);
