@@ -113,7 +113,7 @@ async function automerge(deps = {}) {
             run('api', endpoint, '-X', 'PATCH', '-f', 'state=closed');
             text = reopen(spec) ? `${spec}: closed and reopened to run CI against develop` : `${spec}: closed, not reopened yet`;
           } catch (e) {
-            delete saved.closed[spec];
+            reopen(spec); // a timed-out request may still have closed it
             text = `${spec}: could not close the PR to refresh its CI: close and reopen it (${q.firstLine(e)})`;
           }
           // Leave the fingerprint unset so a fresh run can pass even with the same check rollup.

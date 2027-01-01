@@ -296,11 +296,11 @@ async function main() {
     patches.length = 0;
     result = () => ({ result: 'refused', reason: stale, staleCiHead: stacked.headRefOid });
     await refresh();
-    assert.deepStrictEqual(patches, value === 'state=closed' ? ['state=closed'] : ['state=closed', 'state=open']);
+    assert.deepStrictEqual(patches, ['state=closed', 'state=open']);
     assert.match(sent.join('\n'), value === 'state=closed' ? /could not close the PR/ : /could not be reopened: reopen it/);
     failPatch = undefined;
     await refresh(); // a PR left closed is reopened by the next run, and only then
-    assert.deepStrictEqual(patches.slice(1), value === 'state=closed' ? [] : ['state=open', 'state=open']);
+    assert.deepStrictEqual(patches.slice(2), value === 'state=closed' ? [] : ['state=open']);
     assert.strictEqual(stacked.state, 'OPEN');
   }
   patches.length = 2;

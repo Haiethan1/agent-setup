@@ -857,7 +857,7 @@ function checkStack(repo, stack, { repos = reposDir(), env = workerEnv } = {}) {
   git(checkout, 'fetch', '--quiet', 'origin', 'develop');
   // Nobody has approved a stacked branch yet: a worker must not take its rules or Claude settings from it.
   if (git(checkout, 'diff', '--name-only', `origin/develop...origin/${stack.branch}`, '--',
-    ...['AGENTS.md', 'CLAUDE.md', 'REVIEW.md', '.claude/**', '.codex/**'].map(f => `:(glob)**/${f}`)).trim())
+    ...['AGENTS.md', 'CLAUDE.md', 'CLAUDE.local.md', 'REVIEW.md', '.claude/**', '.codex/**'].map(f => `:(glob)**/${f}`)).trim())
     q.refuse(`PR #${stack.pr} changes rule files, so nothing is stacked on it`);
 }
 
