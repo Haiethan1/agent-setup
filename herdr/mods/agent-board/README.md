@@ -1,6 +1,8 @@
-# Agent board (herdr popup mod)
+# Usage block (herdr mod `agent-board`)
 
-Lists running agents and shows usage limits for Claude, Gemini and Codex. `install.sh` links this folder to
+Shows the percent left on the Claude, Gemini and Codex usage limits (5 hours and week), docked under the herdr
+sidebar's lists. Reset times and reading ages are in each line's tooltip. Agents are not listed: the sidebar does that.
+The folder keeps its old name so installed links still work. `install.sh` links this folder to
 `~/.config/herdr-app/mods/agent-board` on macOS and Windows. `gpui-kit.d.ts` is rewritten by gpui-shell, so it is ignored.
 `limits.cjs` reads the Claude limits that the status line saves in `~/.ai-dashboard`. The AI dashboard app is retired, but that folder is still in use.
 
@@ -12,12 +14,11 @@ All in `main.js`:
 | --- | --- |
 | Run the command | `fetchCodex`: `node ~/.claude/skills/codex/scripts/codex-run.js quota --json` (`~` is `home()`); on Windows, the same through `hc exec --on macmini` |
 | Parse | `parseCodexOutput` |
-| Draw | `renderQuotaSection` calls `renderProviderRow(t, onRight, "Codex", this.codex)`, and adds "Codex checked … ago" |
+| Draw | `render` calls `providerRow(t, narrow, "Codex", this.codex, …)` |
 
 - It is fetched **only by the refresh button** (`refreshNow`). The one-minute timer does not fetch it.
-- There is no row until the first successful fetch, and a failed fetch removes it. There is no placeholder text.
-- `renderQuotaSection` is drawn only when Claude, Gemini or Codex has data (see `render`).
-- Each row has a "5 hours" and a "week" bar with percent **left**. A missing window drops its bar.
+- The row shows `–` until the first successful fetch, and again after a failed one.
+- When the sidebar is folded, each line is only the 5-hour number (the week's if there is no 5-hour one).
 
 ## Output of `codex-run.js quota --json`
 
@@ -29,7 +30,7 @@ All in `main.js`:
     { "name": "secondary", "label": "weekly", "usedPercent": 1, "remaining": 99,
       "windowDurationMins": 10080, "resetsAt": 1798724937 }
   ],
-  "rateLimits": { "…": "Codex's raw reply; the popup ignores it" }
+  "rateLimits": { "…": "Codex's raw reply; the mod ignores it" }
 }
 ```
 
@@ -46,13 +47,13 @@ through `hc exec --on macmini`:
 - **Codex** (`fetchCodex` in `main.js`): Codex is only signed in on the Mac. Do not copy `~/.codex` to Windows.
 - **Claude** (`limits.cjs`): the Mac's status line files are read as well as the local ones.
 
-If the Mac is asleep, the Codex row is hidden and Claude shows local readings only.
+If the Mac is asleep, the Codex row shows `–` and Claude shows local readings only.
 
 ## Moving to a new machine
 
 1. Install herdr and open it once, so `~/.config/herdr-app` exists. Then run `install.sh`: it links the mod and copies
    `herdr/layouts/cozy.json` if there is none. After changing the layout in herdr, copy it back here by hand.
-   On a PC that only needs the popup, skip `install.sh` (it also installs the hooks, skills and agent rules). In
+   On a PC that only needs the usage block, skip `install.sh` (it also installs the hooks, skills and agent rules). In
    PowerShell, from the repo folder:
 
    ```powershell
@@ -62,6 +63,8 @@ If the Mac is asleep, the Codex row is hidden and Claude shows local readings on
    ```
 
    If `mods\agent-board` already exists, move it out of `mods` first.
-2. Pick the `cozy` layout in herdr. It is what places the popup on the right edge.
+2. Pick the `cozy` layout in herdr. It is what places the block in the sidebar. An existing `cozy.json` is not
+   overwritten: to move from the old right-edge popup, remove the `agent-board` entry under `floating` and add the
+   `usage` block from `herdr/layouts/cozy.json`.
 3. New Windows PC: add the Mac in herdr under the name `macmini` (`hc machine add`; `hc machine ls` shows it).
 4. New Mac: keep the name `macmini`, or change it in `main.js` and `limits.cjs`. Codex must be installed and signed in on it.
