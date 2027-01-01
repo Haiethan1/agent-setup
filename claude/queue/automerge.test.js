@@ -237,6 +237,87 @@ async function main() {
   assert.strictEqual(lines[0], `party-games#101: refused: ${reason}`);
   assert.strictEqual(sent.at(-1), `queue: ${lines[0].split('\n')[0].slice(0, 300)}`);
   assert.ok(!sent.at(-1).includes('check output'));
+
+  // Once retargeted, only the typed stale-CI refusal may refresh CI, once per PR head.
+  const stacked = issues[1].prs[0], patches = [];
+  const stale = '.github/workflows/ci.yml ran before the base branch changed; close and reopen the PR';
+  let failPatch;
+  const refreshLogin = () => (...args) => {
+    if (args[1] !== `repos/${O}/party-games/pulls/101`) return login()(...args);
+    const [method, verb, field, value] = args.slice(2);
+    assert.deepStrictEqual([method, verb, field], ['-X', 'PATCH', '-f']);
+    patches.push(value);
+    if (value === failPatch) throw new Error('GitHub refused the update');
+    stacked.state = value === 'state=closed' ? 'CLOSED' : 'OPEN';
+    return '{}';
+  };
+  const refresh = () => later(0, { login: refreshLogin, send: async texts => { sent.push(...texts); return []; } });
+  const completed = { state: 'CLOSED', stateReason: 'COMPLETED' };
+  stacked.headRefOid = 'stacked';
+  stacked.baseRefName = 'PG-2';
+  issues[1].blockers = [{ state: 'OPEN' }];
+  result = () => ({ result: 'refused', reason: stale, staleCiHead: stacked.headRefOid });
+  assert.deepStrictEqual(await refresh(), []);
+  issues[1].blockers = [completed];
+  assert.deepStrictEqual(await refresh(), []); // still on the stack branch
+  stacked.baseRefName = 'develop';
+  for (const blocker of [{ state: 'OPEN' }, { state: 'CLOSED', stateReason: 'NOT_PLANNED' }]) {
+    issues[1].blockers = [blocker];
+    assert.deepStrictEqual(await refresh(), []);
+  }
+  issues[1].blockers = [completed];
+  result = () => ({ result: 'refused', reason: stale }); // text by itself is insufficient
+  assert.deepStrictEqual(await refresh(), ['party-games#101']);
+  assert.deepStrictEqual(patches, []);
+  stacked.updatedAt = 'retargeted';
+  result = () => ({ result: 'refused', reason: stale, staleCiHead: 'old-head' });
+  assert.deepStrictEqual(await refresh(), ['party-games#101']);
+  assert.deepStrictEqual(patches, []);
+  stacked.updatedAt = 'retargeted-again';
+  result = () => {
+    issues[1].blockers = [{ state: 'OPEN' }];
+    return { result: 'refused', reason: stale, staleCiHead: stacked.headRefOid };
+  };
+  await refresh();
+  assert.deepStrictEqual(patches, []);
+  issues[1].blockers = [completed];
+  result = () => ({ result: 'refused', reason: stale, staleCiHead: stacked.headRefOid });
+  assert.deepStrictEqual(await refresh(), ['party-games#101']);
+  assert.deepStrictEqual(patches, ['state=closed', 'state=open']);
+  assert.match(sent.at(-1), /closed and reopened to run CI against develop/);
+  await refresh();
+  assert.strictEqual(patches.length, 2);
+  result = () => ({ result: 'merged', reason: 'fresh CI' });
+  assert.deepStrictEqual(await refresh(), ['party-games#101']);
+
+  for (const value of ['state=closed', 'state=open']) {
+    stacked.headRefOid = value;
+    failPatch = value;
+    patches.length = 0;
+    result = () => ({ result: 'refused', reason: stale, staleCiHead: stacked.headRefOid });
+    await refresh();
+    assert.deepStrictEqual(patches, value === 'state=closed' ? ['state=closed'] : ['state=closed', 'state=open']);
+    assert.match(sent.join('\n'), value === 'state=closed' ? /could not close the PR/ : /could not be reopened: reopen it/);
+    failPatch = undefined;
+    await refresh(); // a PR left closed is reopened by the next run, and only then
+    assert.deepStrictEqual(patches.slice(1), value === 'state=closed' ? [] : ['state=open', 'state=open']);
+    assert.strictEqual(stacked.state, 'OPEN');
+  }
+  patches.length = 2;
+  stacked.headRefOid = 'stacked';
+  await refresh();
+  assert.strictEqual(patches.length, 2, 'returning to a previous head does not get another refresh');
+  // A stacked worker's PR waits until the blocker's PR is merged, even with the blocker issue closed.
+  let mergedAt = null;
+  const blockerLogin = () => (...args) => args[1] === `repos/${O}/party-games/pulls/7` ? JSON.stringify({ merged_at: mergedAt }) : refreshLogin()(...args);
+  const stacks = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'));
+  stacks.workers['party-games#1'].stack = { blocker: 6, pr: 7, branch: 'PG-6' };
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(stacks));
+  stacked.headRefOid = 'waiting';
+  result = () => ({ result: 'merged', reason: 'ok' });
+  assert.deepStrictEqual(await later(0, { login: blockerLogin }), []);
+  mergedAt = '2027-01-01T00:00:00Z';
+  assert.deepStrictEqual(await later(0, { login: blockerLogin }), ['party-games#101']);
   fs.rmSync(dir, { recursive: true, force: true });
   console.log('automerge: ok');
 }

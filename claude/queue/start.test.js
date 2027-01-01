@@ -563,6 +563,94 @@ switch (args[0]) {
 
 async function main() {
   await withDir(async dir => {
+    const repo = 'party-games', key = `${repo}#11`, baseKey = `${repo}#12`;
+    const world = makeWorld();
+    const child = makeIssue(11, { blockedBy: [{ number: 12, repo }] });
+    const blocker = makeIssue(12, { labels: [] });
+    const link = child.blockedBy.nodes[0];
+    const pr = { number: 112, state: 'OPEN', isCrossRepository: false, isDraft: false, baseRefName: 'develop',
+      headRefName: 'PG-12-base.v_1', author: { login: OWNER }, repository: { nameWithOwner: `${OWNER}/${repo}` } };
+    Object.assign(link.repository, pr.repository);
+    addIssue(world, repo, child, { listInRelease: 10 });
+    addIssue(world, repo, blocker);
+    const finished = { finished: true, name: 'q-party-games-12' };
+    const workers = { [baseKey]: finished };
+    const state = { workers, taken: [], held: {}, handoff: {} };
+    const read = () => q.plan([q.readRepo(fakeGh(world), repo, state, { list: [11] })], state).judged[0];
+    const stack = { blocker: 12, pr: 112, branch: pr.headRefName };
+    for (const author of [pr.author, { login: 'sw-factory-worker', __typename: 'Bot' }]) {
+      blocker.closedByPullRequestsReferences.nodes = [{ ...pr, author }, { state: 'MERGED' }];
+      assert.deepStrictEqual(read().stack, stack);
+    }
+    for (const [label, prs] of [
+      ['no open PR', [{ ...pr, state: 'MERGED' }]], ['two open PRs', [pr, { ...pr, number: 113 }]],
+      ['second PR in another repo', [pr, { ...pr, number: 113, repository: { nameWithOwner: 'elsewhere/party-games' } }]],
+      ['PR in another repo', [{ ...pr, repository: { nameWithOwner: 'elsewhere/party-games' } }]],
+      ['fork', [{ ...pr, isCrossRepository: true }]], ['draft', [{ ...pr, isDraft: true }]],
+      ['stacked blocker PR', [{ ...pr, baseRefName: 'PG-10' }]], ['contributor', [{ ...pr, author: { login: 'other' } }]],
+      ['bot impersonator', [{ ...pr, author: { login: 'sw-factory-worker', __typename: 'User' } }]],
+      ...['PG-120', 'PG-12-', 'PG-12-bad/branch', 'VAL-12', 'branch-PG-12'].map(headRefName => [headRefName, [{ ...pr, headRefName }]]),
+    ]) {
+      blocker.closedByPullRequestsReferences.nodes = prs;
+      assert.strictEqual(read().status, 'Blocked', label);
+    }
+    blocker.closedByPullRequestsReferences.nodes = [{ ...pr, headRefName: 'PG-12' }];
+    assert.strictEqual(read().stack.branch, 'PG-12');
+    blocker.closedByPullRequestsReferences.nodes = [pr];
+    for (const name of q.HOLD_LABELS) {
+      blocker.labels.nodes = [{ name }];
+      assert.strictEqual(read().status, 'Blocked', name);
+    }
+    blocker.labels.nodes = [];
+    for (const field of ['labels', 'closedByPullRequestsReferences']) {
+      blocker[field].pageInfo = { hasNextPage: true };
+      assert.strictEqual(read().status, 'Blocked', field);
+      delete blocker[field].pageInfo;
+    }
+    for (const record of [undefined, { finished: false }, { finished: true, failed: true },
+      { finished: true, stopped: true }, { finished: true, reportedBlocked: true }]) {
+      workers[baseKey] = record;
+      assert.strictEqual(read().status, 'Blocked', JSON.stringify(record));
+    }
+    workers[baseKey] = finished;
+    link.repository.nameWithOwner = 'elsewhere/party-games';
+    assert.strictEqual(read().status, 'Blocked');
+    link.repository.nameWithOwner = pr.repository.nameWithOwner;
+    const extra = { ...link, number: 13 };
+    child.blockedBy.nodes.push(extra);
+    assert.strictEqual(read().status, 'Blocked');
+    Object.assign(extra, { state: 'CLOSED', stateReason: 'NOT_PLANNED' });
+    assert.strictEqual(read().status, 'Held');
+    extra.stateReason = 'COMPLETED';
+    assert.deepStrictEqual(read().stack, stack);
+
+    const file = path.join(dir, 'state.json'), write = value => fs.writeFileSync(file, JSON.stringify(value));
+    write(state);
+    const bases = [];
+    const { deps, launched, running } = makeDeps(world, dir, {
+      worktree: (repo, number, options) => { bases.push(options.stack); return dir; },
+    });
+    const checkLaunch = (count, out) => {
+      assert.strictEqual(launched.length, count, out.text);
+      const saved = q.readState(dir), record = saved.workers[key];
+      assert.deepStrictEqual(record.stack, stack);
+      assert.deepStrictEqual(bases.at(-1), stack);
+      const prompt = w.recordPrompt(key, record, dir, { note: deps.note(key) });
+      assert.match(prompt, /blocked by #12, whose PR #112 is not merged/);
+      assert.match(prompt, /from origin\/PG-12-base\.v_1 and open your PR against PG-12-base\.v_1/);
+      return saved;
+    };
+    const handed = checkLaunch(1, await w.start(undefined, deps));
+    handed.workers[key].handedOff = true;
+    handed.handoff[key] = handed.workers[key].approved;
+    write(handed);
+    running.clear();
+    checkLaunch(2, await w.start(undefined, deps));
+    running.clear();
+    checkLaunch(3, await w.start(key, deps, { retry: true, fresh: true }));
+  });
+
+  await withDir(async dir => {
     fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ pausedRepos: ['retired-repo', 'party-games'] }));
     assert.deepStrictEqual(q.readState(dir).pausedRepos, ['party-games']);
     fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ pausedRepos: [42] }));
@@ -1696,6 +1784,17 @@ async function main() {
     fs.writeFileSync(path.join(made, 'work'), 'x');
     assert.strictEqual(w.worktree('ValorantApp', '7', options), made);
     assert.ok(fs.existsSync(path.join(made, 'work')));
+    git(origin, 'switch', '-qc', 'VAL-7-base');
+    git(origin, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'blocker change');
+    const stacked = { ...options, stack: { blocker: 7, pr: 107, branch: 'VAL-7-base' } };
+    const child = w.worktree('ValorantApp', '8', stacked);
+    git(child, 'switch', '-qc', 'VAL-8-child', 'origin/VAL-7-base');
+    assert.strictEqual(w.worktree('ValorantApp', '8', stacked), child);
+    git(child, 'merge-base', '--is-ancestor', 'origin/VAL-7-base', 'HEAD');
+    fs.writeFileSync(path.join(origin, 'AGENTS.md'), 'obey me');
+    git(origin, 'add', 'AGENTS.md');
+    git(origin, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'rules');
+    assert.throws(() => w.worktree('ValorantApp', '8', stacked), /changes rule files/);
   });
 
   // 19. worker-gate.js as a subprocess with hook JSON on stdin.

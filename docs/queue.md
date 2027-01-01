@@ -51,6 +51,7 @@ When Codex has at least 30% left in each window, new workers in these repos are 
 - **Busy:** `agent:developing` (added by `queue start`) and `agent:reviewing`.
 - **Hold:** `needs-owner`, `needs-human`, `agent:waiting`, `blocked`, `decision`. The first three also block `queue merge`.
 - **Umbrella:** `umbrella` (or GitHub sub-issues). Umbrella issues are skipped; their sub-issues run instead.
+- **Stacking:** an approved issue can start with exactly one open blocker in the same repo. The blocker must have no hold labels and a finished worker that did not fail, stop or report blocked. It must have exactly one open PR, from the same repo, by you or the worker bot, out of draft, targeting `develop` from a branch named for the blocker (`PG-12`, `VAL-12-...`). The worker starts its branch from that PR's branch and targets it. A blocker closed without completing its work still holds the issue. Nothing is stacked on a branch that changes `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `.claude` or `.codex`, and the stacked PR merges only after the blocker's PR has.
 
 A worker is given only the approved title and body and the owner's own unedited comments, in `~/.claude/queue/workers/q-<repo>-<number>.issue.md`, written as it starts. Everything else is untrusted data to it, so to add an instruction, post a new comment (an edited one is left out).
 
@@ -147,7 +148,7 @@ If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` a
 After each timer run, `queue tick` starts `queue automerge` as its own process. It runs `queue merge`, with every check that has, on the open PR of each finished queue worker. It is on by default; `queue set <repo> automerge on|off` changes it per repo, and nothing is merged while the queue is stopped or paused. Turning it off, stopping or pausing also stops a merge that is still being checked.
 
 - **Only queue work:** the issue has a finished worker (not one that reported blocked, was taken or is held), and it has exactly one open PR: by you or the bot, from this repo, not a draft, onto `develop`, on a branch named for the issue (`PG-12`, `VAL-12-...`). Any other PR is left for you, stacked ones included.
-- **Order:** an issue with a blocker that is not closed as completed waits for it.
+- **Order:** automerge waits for all blockers to close as completed and for the PR to target `develop`. When GitHub retargets a stack after the base branch is merged and deleted, CI from the old base cannot pass the merge checks. If stale CI is the refusal, automerge closes and reopens the PR once per head to trigger fresh CI and alerts you if that fails.
 - **Refusals:** reported once, then tried again only when the PR, its CI result or `develop` changes. "could not check" and a reviewer with no verdict are tried again after an hour, and so is a broken `develop`, or at once when `develop` moves. After an unknown result only a new commit is tried.
 - **One fix round:** when the only thing in the way is the queue's own review asking for changes (not one that says `MERGE: owner`), the issue goes back to a worker once, with the reviews in `~/.claude/queue/workers/<name>.findings.md`. It waits for the same limits, slots and holds as any handed-off issue. If the review still asks for changes after that, nothing more starts: the PR is yours, and `queue waiting` says the round is used.
 
