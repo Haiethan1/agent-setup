@@ -11,7 +11,7 @@ const bin = path.join(tmp, 'bin'), home = path.join(tmp, 'home'), bare = path.jo
 for (const d of [bin, path.join(home, '.config', 'gh-worker'), bare]) fs.mkdirSync(d, { recursive: true });
 const seen = path.join(tmp, 'seen'), tabJson = path.join(tmp, 'tab.json');
 const stub = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-stub('agy', `[[ "$1" == usage ]] && exit 0\n/usr/bin/env > "${seen}"; if [[ \${STUB_OUTPUT+x} ]]; then printf %s "$STUB_OUTPUT"; else printf '%s' '{"response":"ran"}'; fi; printf %s "\${STUB_STDERR:-}" >&2; exit "\${STUB_STATUS:-0}"`);
+stub('agy', `[[ "$1" == usage ]] && { printf '%s' "\${STUB_USAGE:-}"; exit 0; }\n/usr/bin/env > "${seen}"; if [[ \${STUB_OUTPUT+x} ]]; then printf %s "$STUB_OUTPUT"; else printf '%s' '{"response":"ran"}'; fi; printf %s "\${STUB_STDERR:-}" >&2; exit "\${STUB_STATUS:-0}"`);
 stub('gh', '[[ "$GH_CONFIG_DIR" == "$HOME/.config/gh-worker" && -z "$GH_TOKEN$GITHUB_TOKEN" ]] && echo "$STUB_TOKEN" || echo gho_owner');
 stub('herdr-app', `printf %s "$3" > "${tabJson}"`);
 stub('sleep', ':');
@@ -141,6 +141,31 @@ assert.match(r.stderr, /could not read quota \(agy usage\)/);
 r = sh('agy-run.sh', ['read', 'hi'], { TMPDIR: tmp });
 assert.strictEqual(r.status, 0, r.stderr);
 assert.ok(!fs.readdirSync(tmp).some(name => name.startsWith('agy-stderr.')));
+
+// Decimal Gemini quota percentages are compared numerically without bash arithmetic errors.
+r = sh('agy-run.sh', ['read', 'hi'], { STUB_USAGE: 'Gemini Models\t5h\t2.5%\t2026-12-29T00:00:00Z\n' });
+assert.strictEqual(r.status, 4, r.stderr);
+assert.match(r.stderr, /AGY_QUOTA_LOW: Gemini quota at 2\.5%/);
+assert.doesNotMatch(r.stderr, /syntax error|arithmetic operator/);
+r = sh('agy-run.sh', ['read', 'hi'], { STUB_USAGE: 'Gemini Models\t5h\t12.5%\t2026-12-29T00:00:00Z\n' });
+assert.strictEqual(r.status, 0, r.stderr);
+assert.match(r.stderr, /AGY_QUOTA_WARN: Gemini quota at 12\.5%/);
+assert.doesNotMatch(r.stderr, /syntax error|arithmetic operator/);
+r = sh('agy-run.sh', ['read', 'hi'], { STUB_USAGE: 'Gemini Models\t5h\t50.5%\t2026-12-29T00:00:00Z\n' });
+assert.strictEqual(r.status, 0, r.stderr);
+assert.doesNotMatch(r.stderr, /AGY_QUOTA_|syntax error|arithmetic operator/);
+
+// agy-tab.sh sources agy-otel.env safely when HOME contains spaces.
+const spacedHome = path.join(tmp, 'home with spaces');
+fs.mkdirSync(path.join(spacedHome, '.config', 'gh-worker'), { recursive: true });
+fs.writeFileSync(path.join(spacedHome, '.config', 'agy-otel.env'), 'export AGY_OTEL_TEST=loaded\n');
+r = sh('agy-tab.sh', ['n', tmp, 'hi'], { HOME: spacedHome });
+assert.strictEqual(r.status, 0, r.stderr);
+const [spacedCmd, ...spacedArgs] = JSON.parse(fs.readFileSync(tabJson, 'utf8')).argv;
+r = spawnSync(spacedCmd, spacedArgs, { env: { ...owner, HOME: spacedHome }, encoding: 'utf8' });
+assert.strictEqual(r.status, 0, r.stderr);
+assert.strictEqual(r.stderr, '');
+assert.strictEqual(got().AGY_OTEL_TEST, 'loaded');
 
 // hc does not pass the environment on, so agy-hc.sh must name what the wrapper needs.
 stub('hc', 'printf "%s\\n" "$@"');

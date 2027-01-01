@@ -1562,9 +1562,15 @@ async function main() {
   // liveNames: hc's live terminals plus claude processes left behind.
   {
     const hcLs = JSON.stringify({ terminals: [{ name: 'q-a-1', state: 'live' }, { name: 'q-a-2', state: 'exited' }] });
-    const ps = ' 10 claude --permission-mode auto --settings /h/.claude/queue/workers/q-a-3.json --strict-mcp-config\n 11 node x.js q-a-4.json\n'
-      + ' 12 /bin/bash /x/worker-shell --run /h/.claude/queue/workers/q-a-5.sb sleep 1\n';
-    assert.deepStrictEqual([...w.liveNames(hcLs, ps)].sort(), ['q-a-1', 'q-a-3', 'q-a-5']);
+    const f = '/Users/Jane -Doe (x)/.claude/queue';
+    const ps = ` 10 claude --permission-mode auto --settings ${f}/workers/q-a-3.json --strict-mcp-config\n 11 node x.js q-a-4.json\n`
+      + ` 12 /bin/bash /x/worker-shell --run ${f}/workers/q-a-5.sb sleep 1\n`
+      // None of these starts a worker: they only name its file.
+      + ` 13 claude --settings {"model":"opus"} look at ${f}/workers/q-a-6.json please\n`
+      + ` 14 claude -p the worker gets --settings and its file ${f}/workers/q-a-7.json is wrong\n`
+      + ` 15 claude --settings /tmp/other read ${f}/workers/q-a-8.json\n`
+      + ` 16 /bin/bash /x/worker-shell --run /tmp/other.sb echo ${f}/workers/q-a-9.sb\n`;
+    assert.deepStrictEqual([...w.liveNames(hcLs, ps, f)].sort(), ['q-a-1', 'q-a-3', 'q-a-5']);
     assert.throws(() => w.liveNames('not json', ps));
   }
 
@@ -1620,17 +1626,23 @@ async function main() {
   // killWorker ends a tool shell in its own process group, with its children (real processes, macOS).
   if (process.platform === 'darwin') await withDir(async dir => {
     const name = `q-test-${process.pid}`;
-    fs.mkdirSync(path.join(dir, 'workers'));
-    const sb = path.join(dir, 'workers', `${name}.sb`), childFile = path.join(dir, 'child');
+    const home = path.join(dir, 'Zoë'), lang = process.env.LANG;
+    fs.mkdirSync(path.join(home, 'workers'), { recursive: true });
+    const sb = path.join(home, 'workers', `${name}.sb`), childFile = path.join(dir, 'child');
     fs.writeFileSync(sb, '(version 1)\n(allow default)\n');
     spawn(path.join(__dirname, 'worker-shell'), [`trap '' HUP TERM; sleep 60 & echo $! > ${childFile}; wait`],
       { detached: true, stdio: 'ignore', env: { ...process.env, QUEUE_SB: sb } }).unref();
     for (let i = 0; i < 50 && !(fs.existsSync(childFile) && fs.readFileSync(childFile, 'utf8').trim()); i++) spawnSync('sleep', ['0.1']);
     const child = fs.readFileSync(childFile, 'utf8').trim();
     const hc = command => (command === 'ls' ? '{"terminals":[]}' : '');
-    assert.ok(w.liveNames(hc('ls')).has(name));
-    w.killWorker(name, { hc, wait: 0 });
-    assert.ok(!w.liveNames(hc('ls')).has(name));
+    process.env.LANG = 'C';
+    try {
+      assert.ok(w.liveNames(hc('ls'), undefined, home).has(name));
+      w.killWorker(name, { hc, wait: 0, dir: home });
+      assert.ok(!w.liveNames(hc('ls'), undefined, home).has(name));
+    } finally {
+      if (lang === undefined) delete process.env.LANG; else process.env.LANG = lang;
+    }
     assert.notStrictEqual(spawnSync('ps', ['-p', child]).status, 0, 'the child survived');
   });
 
@@ -2443,6 +2455,12 @@ async function main() {
     queue.readRepo = () => ({});
     cp.execFileSync('git', ['-C', at, 'config', 'core.fsmonitor', 'planted']);
     try {
+      const reposLink = path.join(dir, 'code-link');
+      fs.symlinkSync(repos, reposLink);
+      const viaLink = await w.add(path.join(reposLink, 'toy'), { ...m.deps, repos: fs.realpathSync(repos) });
+      assert.ok(viaLink.ok, viaLink.text);
+      assert.ok(/not a checkout/.test((await w.add(path.join(reposLink, 'link'), { ...m.deps, repos: fs.realpathSync(repos) })).text));
+      fs.rmSync(path.join(dir, 'repos.json'));
       const added = await w.add(at, m.deps);
       assert.ok(added.ok && /core\.fsmonitor/.test(added.text) && /core\.sshcommand/i.test(added.text));
     }

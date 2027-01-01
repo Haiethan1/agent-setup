@@ -7,8 +7,8 @@ const notify = require('./notify');
 const PORT = 47613; // one automerge at a time
 const PREFIX = { ValorantApp: 'VAL', 'party-games': 'PG' }; // how workers name their branches
 const RETRY_MS = 60 * 60 * 1000; // after a passing failure
-// Nothing about the PR has to change for these to pass: GitHub could not be read, or a reviewer gave no verdict.
-const PASSING = /^(could not check:|no \w+ review of head )/;
+// Nothing about the PR has to change for these to pass: GitHub could not be read, a reviewer gave no verdict, or develop was broken.
+const PASSING = /^(could not check:|no \w+ review of head |develop is broken:)/;
 
 const DEPS = {
   dir: q.STATE_DIR, login: q.DEPS.login, merge: q.merge, log: q.writeLog, now: Date.now,
@@ -68,9 +68,11 @@ async function automerge(deps = {}) {
       if (!candidates().includes(key)) continue;
       const [repo, number] = key.split('#');
       const last = saved.seen[key];
-      if (last?.until > now()) continue;
+      if (last?.until > now() && !last.broken) continue;
       try {
         const pr = workerPr(run, repo, number);
+        // A broken develop is retried hourly, and at once when develop moves.
+        if (last?.until > now() && last.broken === pr?.baseRef.target.oid) continue;
         const checks = pr && checksOf(pr);
         if (!checks || checks === 'PENDING' || checks === 'EXPECTED') continue;
         // Tried again only when something changed. After an unknown result, only a new head is.
@@ -88,7 +90,11 @@ async function automerge(deps = {}) {
         }
         const text = `${spec}: ${result === 'merged' ? 'merged' : `${result}: ${reason}`}${fix ? used ? '. Its one automatic fix round is used' : halted ? '. No fix round: its worker was stopped' : '. Sent back to a worker for one fix round' : ''}`;
         if (text !== last?.text) { tell(text); lines.push(text); }
-        if (result === 'refused' && PASSING.test(reason)) saved.seen[key] = { ...last, until: now() + RETRY_MS, text };
+        if (result === 'refused' && PASSING.test(reason)) {
+          const broken = reason.startsWith('develop is broken:') ? pr.baseRef.target.oid : undefined;
+          // head and result show the refusal on the board; no "now", or the retry would count as already tried.
+          saved.seen[key] = { ...last, until: now() + RETRY_MS, text, broken, ...(broken && { head: pr.headRefOid, result, now: undefined }) };
+        }
         else {
           // The reviews merge() posts move updatedAt, so read that again. Only that: develop may have moved meanwhile.
           let after = null;
@@ -99,7 +105,7 @@ async function automerge(deps = {}) {
       } catch (e) {
         const text = `could not try ${key}: ${q.firstLine(e)}`;
         if (text !== last?.error) { note('error', text); tell(text); }
-        saved.seen[key] = { ...last, until: now() + RETRY_MS, error: text }; // what was already tried still counts
+        saved.seen[key] = { ...last, until: now() + RETRY_MS, error: text, broken: undefined }; // what was already tried still counts
         save();
       }
     }

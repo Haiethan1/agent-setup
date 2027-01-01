@@ -39,6 +39,21 @@ try {
     assert.strictEqual(folders.length, 2);
     assert(folders.every(folder => folder.startsWith(stamp)));
     assert.deepStrictEqual(folders.map(folder => fs.readFileSync(path.join(backups, folder, 'claude-pr-reply'), 'utf8')).sort(), ['one', 'two']);
+    // Dangling CLAUDE.md and RTK.md symlinks must be backed up instead of written through.
+    const claudeMd = path.join(claude, 'CLAUDE.md'), rtkMd = path.join(claude, 'RTK.md');
+    const danglingClaude = path.join(root, 'missing-claude.md'), danglingRtk = path.join(root, 'missing-rtk.md');
+    const prevBackups = new Set(folders);
+    fs.unlinkSync(claudeMd);
+    fs.symlinkSync(danglingClaude, claudeMd);
+    fs.symlinkSync(danglingRtk, rtkMd);
+    r = run(); assert.strictEqual(r.status, 0, r.stderr);
+    assert(!fs.existsSync(danglingClaude), 'must not write through dangling CLAUDE.md symlink');
+    assert(!fs.lstatSync(claudeMd).isSymbolicLink());
+    assert(!fs.existsSync(rtkMd) && !(() => { try { fs.lstatSync(rtkMd); return true; } catch { return false; } })());
+    const newBackup = fs.readdirSync(backups).find(f => !prevBackups.has(f));
+    assert(newBackup, 'expected a backup folder for dangling symlinks');
+    assert.strictEqual(fs.readlinkSync(path.join(backups, newBackup, 'CLAUDE.md')), danglingClaude);
+    assert.strictEqual(fs.readlinkSync(path.join(backups, newBackup, 'RTK.md')), danglingRtk);
   }
   const untrackedTarget = path.join(repo, 'claude/skills/install-untracked-test');
   fs.mkdirSync(untrackedTarget);
