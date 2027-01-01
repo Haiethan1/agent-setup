@@ -314,7 +314,27 @@ function developFailures(run, repo) {
   return failed;
 }
 
-// Whether the PR closes a bug you labelled urgent: the one kind that merges while develop is broken.
+// Whether the PR's own CI shows it fixes every failed develop run: a run made after that failure (so its merge
+// ref holds the broken commit; a rerun keeps the old time) in which every job that failed on develop passed.
+function provesFix(run, repo, { created_at }, head, failed) {
+  // As in checkCi, a run from before this PR opened belongs to another PR at the same head.
+  const runs = pages(run, `repos/${repo}/actions/runs?head_sha=${head}&event=pull_request&per_page=100`).flatMap(p => p.workflow_runs)
+    .filter(r => !(r.created_at < created_at));
+  const jobs = at => pages(run, `repos/${repo}/actions/runs/${at}/jobs?per_page=100`).flatMap(p => p.jobs);
+  return failed.every(broken => {
+    const own = runs.filter(r => r.path === broken.path).sort((a, b) => b.run_number - a.run_number)[0];
+    if (!own || own.status !== 'completed' || own.conclusion !== 'success' || !(own.created_at > broken.created_at)) return false;
+    // The attempt that was judged: a rerun may start between the two reads.
+    const red = jobs(`${broken.id}/attempts/${broken.run_attempt}`).filter(j => !['success', 'skipped'].includes(j.conclusion));
+    const mine = jobs(own.id);
+    return red.length > 0 && red.every(({ name }) => {
+      const same = mine.filter(j => j.name === name);
+      return same.length > 0 && same.every(j => j.conclusion === 'success');
+    });
+  });
+}
+
+// Whether the PR closes a bug you labelled urgent: it merges while develop is broken even unproven.
 function fixesUrgent(run, { repo, number }) {
   const [owner, name] = repo.split('/');
   const pr = query(run, name, `pullRequest(number:${number}){closingIssuesReferences(first:10){nodes{state repository{name owner{login}}
@@ -418,7 +438,9 @@ async function merge(spec, deps = {}) {
     if (unchecked) outcome = { result: 'unknown', reason: `merged by someone else at ${seen.head}, not the checked ${unchecked}` };
     else if (seen.merged) outcome = { result: 'merged', reason: 'it was already merged; nothing was sent' };
     else {
-      if (developFailures(run, t.repo).length && !fixesUrgent(run, t)) refuse('develop is broken: only the fix for an urgent bug merges until it is green');
+      const broken = developFailures(run, t.repo);
+      if (broken.length && !fixesUrgent(run, t) && !provesFix(run, t.repo, seen.pr, seen.head, broken))
+        refuse('develop is broken: only a PR whose CI passes what failed there, or the fix for an urgent bug, merges until it is green');
       if (!stillWanted()) refuse('paused, stopped or turned off while it was being checked');
       log({ ...at, result: 'merging', reason: `all checks passed on develop ${seen.develop}` });
       outcome = await mergeOnce(run, t, seen.head, wait);

@@ -143,7 +143,7 @@ function fakeGh(state) {
       if (linked) return JSON.stringify([state.issueEvents?.[linked[1]] || []]);
       if (url === 'graphql' && rest[2]?.includes('userContentEdits')) { const nodes = (state.editors || []).map(login => ({ editor: { login } })); return JSON.stringify({ data: { repository: { pullRequest: { userContentEdits: { totalCount: nodes.length, nodes } } } } }); }
       if (url === `repos/${state.repo}/commits/${state.pr.head.sha}/pulls?per_page=100`) return JSON.stringify([[state.pr, ...state.siblings]]);
-      const jobsMatch = url.match(new RegExp(`^repos/${state.repo}/actions/runs/(\\d+)/jobs\\?per_page=100$`));
+      const jobsMatch = url.match(new RegExp(`^repos/${state.repo}/actions/runs/(\\d+)(?:/attempts/\\d+)?/jobs\\?per_page=100$`));
       if (jobsMatch) {
         assert.deepStrictEqual(rest.slice(1), ['--paginate', '--slurp']);
         return JSON.stringify([{ jobs: state.jobsByRun[Number(jobsMatch[1])] || [] }]);
@@ -806,7 +806,30 @@ async function main() {
   // Merged at another commit: by this request, or by someone else during the check.
   const other = 'eee1234deadbeef0000000000000000000000005';
   const moveAndMerge = s => { s.pr.head.sha = other; s.pr.merged = true; };
-  // A failed develop run stops every merge except the fix for a bug the owner labelled urgent.
+  // A PR whose own, newer CI passes what failed on develop is the fix, and merges.
+  {
+    const jobs = (state, conclusion) => { state.jobsByRun[1] = [{ id: 900, name: state.jobsByRun[10][0].name, conclusion }]; };
+    const run = async (more = {}, conclusion = 'failure', mutate = () => {}) => {
+      const state = makeState('ValorantApp', s => {
+        s.developRuns = [{ id: 1, workflow_id: 1, path: '.github/workflows/ci.yml', created_at: '2026-12-22T09:00:00Z', status: 'completed', conclusion: 'failure', run_attempt: 2, ...more }];
+      });
+      jobs(state, conclusion);
+      mutate(state);
+      const gh = fakeGh(state);
+      const login = () => (...args) => args[1] === 'graphql' && args[3].includes('closingIssuesReferences')
+        ? JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: [] } } } } }) : gh(...args);
+      return (await merge('ValorantApp#12', depsFor(state, { login }))).result;
+    };
+    assert.strictEqual(await run(), 'merged');
+    assert.strictEqual(await run({ created_at: '2026-12-22T11:00:00Z' }), 'refused', 'CI older than the break');
+    assert.strictEqual(await run({ path: '.github/workflows/publish.yml' }), 'refused', 'a workflow the PR never ran');
+    assert.strictEqual(await run({}, 'failure', s => { s.jobsByRun[1][0].name = 'deploy'; }), 'refused', 'a failed job the PR never ran');
+    assert.strictEqual(await run({}, 'success'), 'refused', 'no failed job to compare');
+    assert.strictEqual(await run({}, 'failure', s => { s.jobsByRun[10].push({ ...s.jobsByRun[10][0], id: 901, conclusion: 'skipped' }); }), 'refused', 'one of two same-named jobs skipped');
+    assert.strictEqual(await run({}, 'failure', s => { s.pr.created_at = '2026-12-22T12:00:00Z'; s.runs.push({ ...s.runs[0], id: 11, path: '.github/workflows/other.yml', created_at: '2026-12-22T13:00:00Z' }); s.jobsByRun[11] = s.jobsByRun[10]; }), 'refused', 'runs from before this PR opened');
+  }
+
+  // A failed develop run stops every merge except a proven fix, or the fix for a bug the owner labelled urgent.
   {
     const red = s => { s.developRuns = [{ id: 1, workflow_id: 1, status: 'completed', conclusion: 'failure', run_attempt: 2 }]; };
     const state = makeState('ValorantApp', red);
