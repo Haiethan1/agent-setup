@@ -99,7 +99,7 @@ An empty repo, in order: agree what v1.0 is and which tools; a minimal app or te
 
 ## Broken develop
 
-develop is broken when a workflow's newest push run on it failed, timed out or was cancelled after a rerun. The queue stops starting work there at once and reruns the failed jobs once; `queue merge` never reruns. While it is broken, that repo starts and merges nothing but fixes for bugs you labelled `bug` and `urgent`; a typed `queue start <repo>#<n>` still starts.
+develop is broken when a workflow's newest push run on it failed, timed out or was cancelled after a rerun. The queue stops starting work there at once and reruns the failed jobs once; `queue merge` never reruns. While it is broken, that repo starts nothing but fixes for bugs you labelled `bug` and `urgent`, and merges only those and PRs that prove they fix it: CI that ran after the failure, with the same workflow succeeding and every job that failed on develop passing; a typed `queue start <repo>#<n>` still starts.
 
 ## Morning summary
 
