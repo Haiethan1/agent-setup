@@ -782,7 +782,7 @@ if (require.main === module) {
     });
   } else if (command !== 'merge' || !spec || extra.length) {
     console.error(['usage: queue merge <repo>#<number>', 'queue status [--comment]', 'queue together <repo>', 'queue waiting', 'queue start|stop|handoff [<repo>#<number>]', 'queue tick (the background job: what "queue start" does, plus watching the workers)', 'queue pause|resume [<repo>]', 'queue logs [<repo>[#<n>]]', 'queue stats [days]', 'queue undo <repo>#<pr>', 'queue add <path>', 'queue retry <repo>#<n> [--fresh]',
-      'queue take <repo>#<number>', 'queue file <repo>#<number> [<n>]', 'queue automerge (queue merge for finished workers; the timer runs it)', 'queue set max_workers 1|2|3', 'queue set focus <repo>|none', 'queue set five_hour_stop 1..80', 'queue set weekly_stop 1..90', 'queue set <repo> automerge on|off', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
+      'queue take <repo>#<number>', 'queue file <repo>#<number> [<n>]', 'queue automerge (queue merge for finished workers; the timer runs it)', 'queue set max_workers 1|2|3|4', 'queue set focus <repo>|none', 'queue set five_hour_stop 1..80', 'queue set weekly_stop 1..90', 'queue set <repo> automerge on|off', 'queue set <repo> permissions auto|skip', 'queue set weekly_stop 90..100 --until-reset'].join('\n       '));
     process.exit(1);
   } else {
     merge(spec).then(({ result, reason }) => {

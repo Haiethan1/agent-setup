@@ -14,7 +14,7 @@ const codexRun = path.join(__dirname, '../skills/codex/scripts/codex-run.js');
 const { quota: codexQuota } = require(codexRun);
 
 const ROOT = path.resolve(__dirname, '..', '..'); // this copy of agent-setup
-const MAX_WORKERS = 3;
+const MAX_WORKERS = 4;
 const UI_PORT = 47620; // the owner's status page (ui.js): workers can neither reach it nor answer in its place
 const uiToken = home => path.join(home, '.claude', 'queue', 'ui-token');
 const PER_WORKER = 7; // percent of the 5-hour window to leave for each worker already running
@@ -1286,9 +1286,13 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
     save();
   }
   if (state.paused) return lines;
-  const low = (next.length && gemini()?.filter(x => x.left < GEMINI_LOW)) || [];
+  const geminiWindows = (next.length && gemini()) || [];
+  const low = geminiWindows.filter(x => x.left < GEMINI_LOW);
   const codexWindows = next.some(({ repo, geminiBest }) => !geminiBest && CODEX.repos.includes(repo)) ? (await codex())?.windows : null;
   const codexReady = codexWindows?.length && codexWindows.every(w => w.remaining >= GEMINI_LOW);
+  // Whoever has more left writes, by each one's tightest window. A tie or no Gemini reading goes to Codex.
+  // shortcut: ignores reset times; weigh them if quota still goes unused at a reset.
+  const geminiAhead = codexReady && geminiWindows.length && Math.min(...geminiWindows.map(x => x.left)) > Math.min(...codexWindows.map(w => w.remaining));
   const soon = low.every(x => x.resets - Date.now() <= HOUR);
   // Its worker is done with it: only a typed "queue start" or a fresh approval runs it again.
   const spent = ({ key, approved }) => { const w = state.workers[key]; return Boolean(w && (w.failed || w.stopped || (!w.handedOff && !again.has(key) && !q.reapproved(w, approved)))); };
@@ -1306,7 +1310,7 @@ async function fill(spec, d, state, save, tell, { startOver, retry, skippedRepos
       continue;
     }
     // A continued issue keeps its writer: one writer per PR.
-    const useCodex = before && !startOver && !before.aside ? Boolean(before.codex) : Boolean(codexReady && CODEX.write && CODEX.repos.includes(repo) && !geminiBest);
+    const useCodex = before && !startOver && !before.aside ? Boolean(before.codex) : Boolean(codexReady && CODEX.write && CODEX.repos.includes(repo) && !geminiBest && (!geminiAhead || before?.codex)); // Codex's logged writes bar it from reviewing a Gemini redo
     // High priority runs regardless, and so does everything while the owner is using up the week.
     if (low.length && !only && !high && raised <= WEEKLY_STOP && (geminiBest || (!useCodex && soon))) {
       lines.push(`${key} waits: Gemini has ${Math.min(...low.map(x => x.left))}% left, and ${geminiBest ? 'it is labelled gemini-best' : 'is back within an hour'}`);
@@ -1528,7 +1532,7 @@ const raise = (text, deps) => locked({ ...PATIENT, ...deps }, async (d, state, s
 const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
   const settings = q.readSettings(dir);
   const [a, b, c] = args;
-  if (a === 'max_workers' && /^[1-3]$/.test(b) && args.length === 2) settings.max_workers = Number(b);
+  if (a === 'max_workers' && /^[1-4]$/.test(b) && args.length === 2) settings.max_workers = Number(b);
   else if (a === 'focus' && args.length === 2 && (b === 'none' || Object.hasOwn(q.REPOS, b))) settings.focus = b === 'none' ? '' : b;
   else if (a === 'five_hour_stop' && /^(?:[1-9]|[1-7]\d|80)$/.test(b) && args.length === 2) settings.five_hour_stop = Number(b);
   else if (a === 'weekly_stop' && /^(?:[1-9]|[1-8]\d|90)$/.test(b) && args.length === 2) { settings.weekly_limit = Number(b); delete settings.weekly_stop; }
@@ -1539,7 +1543,7 @@ const set = (args, deps) => locked(deps, async ({ dir, usage }) => {
     const { resets_at } = readUsage(usage).seven_day;
     if (!resets_at) q.refuse('this week has no usage reading yet, so there is no reset to wait for');
     settings.weekly_stop = { percent: Number(b), resets_at };
-  } else q.refuse('usage: queue set max_workers 1|2|3\n       queue set focus <repo>|none\n       queue set five_hour_stop 1..80\n       queue set weekly_stop 1..90\n       queue set <repo> permissions auto|skip\n       queue set <repo> automerge on|off\n       queue set weekly_stop 90..100 --until-reset');
+  } else q.refuse('usage: queue set max_workers 1|2|3|4\n       queue set focus <repo>|none\n       queue set five_hour_stop 1..80\n       queue set weekly_stop 1..90\n       queue set <repo> permissions auto|skip\n       queue set <repo> automerge on|off\n       queue set weekly_stop 90..100 --until-reset');
   writeJson(path.join(dir, 'settings.json'), settings);
   return [`set ${args.join(' ')}${b === 'automerge' ? '' : ' (for new workers)'}`];
 });

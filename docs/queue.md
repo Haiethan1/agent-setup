@@ -41,7 +41,7 @@ To turn this off, set `CODEX.repos` to an empty list in `claude/queue/codex-help
 
 Codex helper jobs and calls through `codex-run.js` and `agy-run.sh` get one line saying who ran them: time, model, read or write, session, worktree, issue, exit code and success, never prompts or output. The queue's own reviews (`claude/queue/reviews.js`) and `agy-tab.sh` sessions are not recorded. The helper writes its jobs to `~/.claude/queue/calls/<worker>.jsonl`, and `codex-run.js` and `agy-run.sh` run by you write to `~/.claude/queue/calls/attended.jsonl`; workers cannot write either. Gemini worker calls are self-reported in `~/.claude/agent-calls/worker.jsonl` and can be forged by the worker. A missing call record means the outcome is unknown, not zero calls or a failure.
 
-When Codex has at least 30% left in each window, new workers in these repos are told that Codex writes the code, except on `gemini-best` issues.
+When Codex has at least 30% left in each window, new workers in these repos are told that Codex writes the code, except on `gemini-best` issues, and except when Gemini has more left than Codex, comparing each one's tightest window (then Gemini writes).
 
 ## Preparing an existing repo
 
@@ -114,7 +114,7 @@ If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` a
 - `queue add <path>` — add a repo, see above.
 - `queue status` — print focus, paused repos, usage stops, which approved issues would run, in what order, and why the others would not; starts nothing. If settings cannot be read or are invalid, the queue refuses to start work.
 - `queue status --comment` — same as above, and update the `<!-- queue-status -->` comment on each active release issue.
-- `queue start` — close finished workers, then fill free worker slots once from the plan (respecting pause state, caps, and Claude usage). There are 2 slots by default, 3 at most, and 1 for `party-games`. Each worker gets a sibling worktree, an `hc` terminal and Claude with Remote Control; its shell commands run sandboxed with the limited login (no SSH key, normal `gh` login or `hc`; macOS only). An issue started once is not picked again from the plan unless `agent:ready` is removed and added again after its worker ends; otherwise start it by name (retries and handoffs are described below).
+- `queue start` — close finished workers, then fill free worker slots once from the plan (respecting pause state, caps, and Claude usage). There are 2 slots by default, 4 at most, and 1 for `party-games`. Each worker gets a sibling worktree, an `hc` terminal and Claude with Remote Control; its shell commands run sandboxed with the limited login (no SSH key, normal `gh` login or `hc`; macOS only). An issue started once is not picked again from the plan unless `agent:ready` is removed and added again after its worker ends; otherwise start it by name (retries and handoffs are described below).
 - `queue start <repo>#<number>` — start or continue one specific issue, clearing `taken` and reusing its saved approval if busy.
 - `queue logs [<repo>[#<n>]]`: the last 50 log lines, for everything, one repo or one issue. Lines older than 90 days are dropped.
 - `queue stats [days]`: started, finished, held and merged per repo, over 7 days unless you say.
@@ -130,7 +130,7 @@ If `state.json` cannot be parsed, it is renamed to `state.json.damaged-<time>` a
 - `queue set focus <repo>` — put that repo's ready issues first, keeping the usual ordering within each repo; other repos fill spare slots. `queue set focus none` clears it.
 - `queue take <repo>#<number>` — mark the issue as taken and stop its worker so the queue leaves it alone until named in `queue start`.
 - `queue file <repo>#<number> [<n>]` — with no `<n>`, list unfiled findings for that issue (index, private mark, title, details, command) after reading the local leftovers file. With `<n>`, file that finding as a GitHub issue labelled `found-by-agent` (never `agent:ready`). Nothing is filed unless GitHub confirms the repo is private, ordinary bugs included: a worker's tag can be wrong or late. For a public repo, write the issue yourself. Nothing is filed unless the leftovers file, read again, still lists the item with the same title and details, since a tag may have changed.
-- `queue set max_workers 1|2|3` — set max concurrent workers in `~/.claude/queue/settings.json` (default `2`).
+- `queue set max_workers 1|2|3|4` — set max concurrent workers in `~/.claude/queue/settings.json` (default `2`).
 - `queue set five_hour_stop 1..80` and `queue set weekly_stop 1..90` — persist lower Claude usage stops (defaults 80% and 90%). Restore the defaults by setting 80 and 90. The 5-hour stop includes the existing allowance for running workers. Lowering a stop affects new workers; it does not stop running ones.
 - `queue set <repo> permissions auto|skip` — set `--permission-mode auto` or `--dangerously-skip-permissions` for new workers.
 - `queue set weekly_stop 90..100 --until-reset` — explicitly raise the weekly Claude usage stop until the current week resets (workers still hand off at 97%, so 98–100 act as 97). Restore a lowered weekly stop to 90 first. Setting a persistent weekly stop removes any previous temporary increase.

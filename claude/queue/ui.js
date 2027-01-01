@@ -42,7 +42,7 @@ function allowed(args) {
   if (command === 'start' || command === 'stop') return n === 1 || (n === 2 && issue(a));
   if (command === 'pause' || command === 'resume') return n === 1;
   if (command !== 'set') return false;
-  if (a === 'max_workers') return n === 3 && /^[1-3]$/.test(b);
+  if (a === 'max_workers') return n === 3 && /^[1-4]$/.test(b);
   if (a === 'weekly_stop') return n === 4 && /^(9\d|100)$/.test(b) && c === '--until-reset';
   return n === 4 && repo(a) && b === 'permissions' && (c === 'auto' || c === 'skip');
 }
