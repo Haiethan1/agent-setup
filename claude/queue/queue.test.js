@@ -395,6 +395,9 @@ async function main() {
     if (!ok) assert.match(out.reason, /cannot be reviewed/, label);
   }
 
+  const crlf = makeState('ValorantApp', s => { s.diff += 'Binary files a/x and b/x differ\r\n'; });
+  assert.match((await merge('ValorantApp#12', depsFor(crlf))).reason, /cannot be reviewed/, 'binary line ending in CRLF');
+
   for (const line of ['**M**ERGE: owner', '1. MERGE: owner', '<!-- note -->MERGE: owner', 'MER<!-- x -->GE: owner', 'M\x08ERGE: owner', 'MER\x00GE: owner',
     '\x1b0mMERGE: owner', 'M\x1b[0mERGE: owner', 'MERGE\uff1a owner', 'MERGE: **owner**', '\u200bMERGE: owner']) assert.ok(asksOwner(`MERGE: claude\n${line}\nVERDICT: ok`), JSON.stringify(line));
   assert.ok(!asksOwner(reply()));

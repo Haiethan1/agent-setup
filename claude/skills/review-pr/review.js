@@ -117,7 +117,7 @@ function buildPrompt(run, repo, { pr, head, me, images }) {
   const develop = trustsDevelop(run, repo, pr, me);
   const agents = rules(run, repo, 'AGENTS.md', develop);
   // Content the reviewer never saw: it must not be approved.
-  const binary = diff.split('\n').filter(l => /^(Binary files .* differ|GIT binary patch)$/.test(l));
+  const binary = diff.match(/^(Binary files .* differ|GIT binary patch)$/gm) || []; // m: a CR ends a line too
   const unseen = images ? binary.filter(l => allowedImage(l, images)) : [];
   const partial = cut || binary.length > unseen.length
     || diff.split('\n').filter(l => l.startsWith('diff --git ')).length < pr.changed_files;
