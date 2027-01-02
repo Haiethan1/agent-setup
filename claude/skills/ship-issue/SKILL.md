@@ -138,8 +138,9 @@ Only when the task starts with "Queue run". Running this skill by hand works as 
   don't make another worktree, and never touch the main checkout.
 - The script has claimed the issue (`agent:developing`), so skip the step 1 checks for a taken issue. If there is
   already a branch, commits or an open PR for this issue, continue that work; never start a second one.
-- Stacking is fine with the owner (2026-12-23). Stack when the task, the issue or the repo's stacking rule says to:
-  branch from the blocker's PR branch and open yours against it. Never merge it while its base is not the integration branch.
+- Stack when the queue message, task, issue or repo's stacking rule says to. Use the blocker PR branch instead of
+  `origin/develop` when creating your branch and target the blocker PR branch when opening yours. A stacked PR can
+  finish the queue run after local verification and review even if CI is waiting for GitHub to retarget it to `develop`.
 - Never merge and never run any `queue` command: the queue or the owner merges. Don't change status labels, edit or close
   issues, or request or submit GitHub reviews. The `review-pr` comments are expected.
 - For agy, use the `agy-hc.sh` named in the task (in a queue worker it runs without `hc`; no Herdr tabs). `git` and `gh` use the limited login over HTTPS; if something is

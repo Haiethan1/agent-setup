@@ -6,7 +6,6 @@ const notify = require('./notify');
 const { isBot } = require('../skills/review-pr/review');
 
 const PORT = 47613; // one automerge at a time
-const PREFIX = { ValorantApp: 'VAL', 'party-games': 'PG' }; // how workers name their branches
 const RETRY_MS = 60 * 60 * 1000; // after a passing failure
 // Nothing about the PR has to change for these to pass: GitHub could not be read, a reviewer gave no verdict, or develop was broken.
 const PASSING = /^(could not check:|no \w+ review of head |develop is broken:)/;
@@ -29,7 +28,7 @@ function workerPr(run, repo, number) {
   const open = issue.closedByPullRequestsReferences.nodes.filter(p => p.state === 'OPEN' && p.repository.nameWithOwner === `${q.OWNER}/${repo}`);
   const [pr] = open;
   return open.length === 1 && (pr.author?.login === q.OWNER || isBot(pr.author)) && !pr.isCrossRepository && !pr.isDraft && pr.baseRefName === 'develop'
-    && new RegExp(`^${PREFIX[repo]}-${number}(-|$)`).test(pr.headRefName) ? pr : null;
+    && new RegExp(`^${q.PREFIX[repo]}-${number}(-|$)`).test(pr.headRefName) ? pr : null;
 }
 
 const checksOf = pr => pr.commits.nodes[0]?.commit.statusCheckRollup?.state;
@@ -43,7 +42,7 @@ async function automerge(deps = {}) {
   const lines = [], file = path.join(dir, 'automerge.json');
   const note = (result, text) => { lines.push(text); log({ command: 'automerge', result, reason: text }); };
   try {
-    let saved = { seen: {}, outbox: [] };
+    let saved = { seen: {}, refreshed: {}, closed: {}, outbox: [] };
     try { saved = { ...saved, ...JSON.parse(fs.readFileSync(file, 'utf8')) }; }
     catch (e) {
       if (e.code !== 'ENOENT') { // only costs a second try: merge() checks everything again
@@ -54,6 +53,19 @@ async function automerge(deps = {}) {
     const save = () => { fs.writeFileSync(`${file}.new`, JSON.stringify(saved), { mode: 0o600 }); fs.renameSync(`${file}.new`, file); };
     const tell = text => saved.outbox.push(`queue: ${text.split(/\r?\n/, 1)[0].slice(0, 300)}`);
     const run = login();
+    // A PR this closed for fresh CI is reopened, even if the run that closed it died in between.
+    const reopen = spec => {
+      const { endpoint } = saved.closed[spec];
+      try { run('api', endpoint, '-X', 'PATCH', '-f', 'state=open'); }
+      catch (e) {
+        if (!saved.closed[spec].told) tell(`${spec}: closed for fresh CI and could not be reopened: reopen it (${q.firstLine(e)})`);
+        saved.closed[spec].told = true;
+        return false;
+      }
+      delete saved.closed[spec];
+      return true;
+    };
+    for (const spec of Object.keys(saved.closed)) { reopen(spec); save(); }
     // Read again before every merge: the owner may pause, take an issue or turn a repo off during an earlier one.
     const candidates = () => {
       const state = q.readState(dir);
@@ -76,14 +88,41 @@ async function automerge(deps = {}) {
         if (last?.until > now() && last.broken === pr?.baseRef.target.oid) continue;
         const checks = pr && checksOf(pr);
         if (!checks || checks === 'PENDING' || checks === 'EXPECTED') continue;
+        // A stacked PR carries its blocker's commits: closing the blocker issue is not proof its PR merged.
+        const { stack } = q.readState(dir).workers[key];
+        if (stack && !q.api(run, `repos/${q.OWNER}/${repo}/pulls/${stack.pr}`).merged_at) continue;
         // Tried again only when something changed. After an unknown result, only a new head is.
         if (last && (last.result === 'unknown' ? last.head === pr.headRefOid : last.now === fingerprint(pr))) continue;
         const spec = `${repo}#${pr.number}`;
         const stillWanted = () => candidates().includes(key);
-        const { result, reason, fix, findings } = await merge(spec, { stillWanted });
+        const { result, reason, fix, findings, staleCiHead } = await merge(spec, { stillWanted });
         if (reason === 'another queue merge holds this repo' || (result === 'refused' && !stillWanted())) continue;
         const { fixed, workers } = q.readState(dir);
         const used = fix && fixed.includes(spec), halted = workers[key]?.stopped || workers[key]?.failed;
+        if (result === 'refused' && staleCiHead && staleCiHead === pr.headRefOid && !halted) {
+          const heads = saved.refreshed[spec] || [];
+          if (heads.includes(staleCiHead)) continue; // CI may still be stale while GitHub queues the new run
+          const current = workerPr(run, repo, number);
+          if (current?.number !== pr.number || current.headRefOid !== staleCiHead || !stillWanted()) continue;
+          saved.refreshed[spec] = [...heads, staleCiHead];
+          const endpoint = `repos/${q.OWNER}/${repo}/pulls/${pr.number}`;
+          saved.closed[spec] = { endpoint };
+          save(); // record the attempt before either GitHub write
+          let text;
+          try {
+            run('api', endpoint, '-X', 'PATCH', '-f', 'state=closed');
+            text = reopen(spec) ? `${spec}: closed and reopened to run CI against develop` : `${spec}: closed, not reopened yet`;
+          } catch (e) {
+            reopen(spec); // a timed-out request may still have closed it
+            text = `${spec}: could not close the PR to refresh its CI: close and reopen it (${q.firstLine(e)})`;
+          }
+          // Leave the fingerprint unset so a fresh run can pass even with the same check rollup.
+          saved.seen[key] = { head: staleCiHead, result, text };
+          tell(text);
+          lines.push(text);
+          save();
+          continue;
+        }
         if (fix && !used && !halted) {
           const sent = await fixRound(key, spec, findings, { dir, wanted: stillWanted });
           if (!sent.ok && !stillWanted()) continue;

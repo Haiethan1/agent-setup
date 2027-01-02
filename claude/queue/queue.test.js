@@ -455,8 +455,15 @@ async function main() {
     assert.strictEqual(checked, 0, `${label}: quick check ran`);
     assert.strictEqual(out.result, 'refused', `${label}: got ${out.result} (${out.reason})`);
     assert.match(out.reason, pattern, label);
+    assert.strictEqual(out.staleCiHead, label === 'base changed after CI' ? HEAD : undefined, label);
     assert.strictEqual(state.merges.length, 0, `${label}: must not merge`);
   }
+  const retargeted = makeState('ValorantApp', s => {
+    s.events = [{ event: 'automatic_base_change_succeeded', created_at: '2026-12-22T11:00:00Z' }];
+  });
+  assert.strictEqual((await merge('ValorantApp#12', depsFor(retargeted))).staleCiHead, HEAD);
+  retargeted.runs[0].created_at = '2026-12-22T11:00:01Z';
+  assert.strictEqual((await merge('ValorantApp#12', depsFor(retargeted))).result, 'merged');
 
   // The workers' bot (#114) may open and push; any other bot is a contributor.
   const asBot = login => makeState('ValorantApp', s => { s.pr.user.login = login; s.activity.forEach(e => { e.actor = { login }; }); });

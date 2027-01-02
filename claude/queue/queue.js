@@ -12,6 +12,7 @@ const { ownText, reviewHead, postReviews, readRecord, recordFile, lastSecond, as
   codexQuota, secondReviewers, availableReviewers, save: saveRecord } = require('./reviews');
 
 const OWNER = 'Haiethan1';
+const PREFIX = { ValorantApp: 'VAL', 'party-games': 'PG' }; // how workers name their branches
 const OWNER_LABELS = ['needs-owner', 'needs-human', 'agent:waiting'];
 const REPOS = {
   ValorantApp: {
@@ -38,6 +39,12 @@ try {
 } catch (e) { if (e.code !== 'ENOENT') throw new Error(`cannot read ${ADDED}: ${e.message}`); }
 
 class Refused extends Error {}
+class StaleCi extends Refused {
+  constructor(workflow, head) {
+    super(`${workflow} ran before the base branch changed; close and reopen the PR`);
+    this.head = head;
+  }
+}
 const refuse = why => { throw new Refused(why); };
 const firstLine = e => String(e.stderr || e.message || e).trim().split('\n')[0];
 
@@ -227,7 +234,7 @@ function checkCi(run, repo, { number, created_at, body }, head, config) {
     .filter(e => e.event === 'base_ref_changed' || e.event === 'automatic_base_change_succeeded').map(e => e.created_at).sort().pop();
   const jobs = new Map();
   for (const r of newest.values()) {
-    if (moved && !(r.created_at > moved)) refuse(`${r.path} ran before the base branch changed; close and reopen the PR`);
+    if (moved && !(r.created_at > moved)) throw new StaleCi(r.path, head);
     if (r.status !== 'completed' || r.conclusion !== 'success') refuse(`CI is not green: ${r.path} is ${r.conclusion || r.status}`);
     for (const job of pages(run, `repos/${repo}/actions/runs/${r.id}/jobs?per_page=100`).flatMap(p => p.jobs)) {
       if (job.conclusion === 'skipped' && !config.jobs.includes(job.name)) continue;
@@ -447,6 +454,7 @@ async function merge(spec, deps = {}) {
     }
   } catch (e) {
     outcome = { result: 'refused', reason: e instanceof Refused ? e.message : `could not check: ${firstLine(e)}` };
+    if (e instanceof StaleCi) outcome.staleCiHead = e.head;
     if (e instanceof Refused && e.fix) Object.assign(outcome, { fix: true, findings: e.findings });
   } finally {
     // First: posting can stall, and the owner is told at once.
@@ -515,10 +523,14 @@ function listed(body, heading, where) {
 }
 
 const RENAMES = 'renames:timelineItems(last:1,itemTypes:[RENAMED_TITLE_EVENT]){nodes{... on RenamedTitleEvent{createdAt}}}';
+const LABELS = 'labels(first:50){pageInfo{hasNextPage} nodes{name}}';
+const LINKED_PRS = 'closedByPullRequestsReferences(first:20,includeClosedPrs:true)';
+const STACK_BLOCKER = `state ${LABELS} ${LINKED_PRS}{pageInfo{hasNextPage} nodes{number state repository{nameWithOwner}
+  author{login __typename} isDraft isCrossRepository baseRefName headRefName}}`;
 const ISSUE = `number title state stateReason lastEditedAt
-  labels(first:50){pageInfo{hasNextPage} nodes{name}} assignees(first:10){pageInfo{hasNextPage} nodes{login}} subIssues{totalCount}
-  blockedBy(first:50){pageInfo{hasNextPage} nodes{number state stateReason repository{name}}}
-  closedByPullRequestsReferences(first:20,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state repository{nameWithOwner}}}
+  ${LABELS} assignees(first:10){pageInfo{hasNextPage} nodes{login}} subIssues{totalCount}
+  blockedBy(first:50){pageInfo{hasNextPage} nodes{number state stateReason repository{name nameWithOwner}}}
+  ${LINKED_PRS}{pageInfo{hasNextPage} nodes{number state repository{nameWithOwner}}}
   timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name updatedAt}}}}
   ${RENAMES}`;
 const ROADMAP = 'number title state body author{login} lastEditedAt editor{login} closed:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{actor{login}}}}';
@@ -567,6 +579,13 @@ function readRepo(run, name, state, release = readRelease(run, name)) {
     const cut = PAGED.find(field => issue[field].pageInfo?.hasNextPage);
     if (cut) refuse(`GitHub did not list all of ${cut} for ${name}#${issue.number}`);
   }
+  const blockers = found.map(i => stackCandidate(i.blockedBy.nodes.filter(b => b.state === 'OPEN'), name, state)).filter(Boolean);
+  if (blockers.length) {
+    const numbers = [...new Set(blockers.map(b => b.number))];
+    const details = issues(run, name, numbers, STACK_BLOCKER);
+    const byNumber = new Map(numbers.map((n, i) => [n, details[i]]));
+    for (const blocker of blockers) blocker.details = byNumber.get(blocker.number);
+  }
   return { name, release, issues: found };
 }
 
@@ -608,6 +627,26 @@ function approvedIssue(run, name, number, approved, runs = []) {
 // the owner's login, so an approval from while it ran does not count.
 const reapproved = (w, approved) => Boolean(w?.finished && !w.failed && !w.stopped && approved !== w.approved && Date.parse(approved) > Date.parse(w.ended));
 
+function stackCandidate(open, repo, state) {
+  if (open.length !== 1 || !Object.hasOwn(PREFIX, repo)) return;
+  const [blocker] = open;
+  const w = state.workers?.[`${repo}#${blocker.number}`];
+  if (blocker.repository.nameWithOwner === `${OWNER}/${repo}` && w?.finished === true && !w.failed && !w.stopped && !w.reportedBlocked) return blocker;
+}
+
+function stackedBase(open, repo, state) {
+  const blocker = stackCandidate(open, repo, state);
+  if (blocker?.details?.state !== 'OPEN') return;
+  const { labels, closedByPullRequestsReferences: links } = blocker.details;
+  if (labels.pageInfo?.hasNextPage || labels.nodes.some(l => HOLD_LABELS.includes(l.name)) || links.pageInfo?.hasNextPage) return;
+  const prs = links.nodes.filter(p => p.state === 'OPEN');
+  const [pr] = prs;
+  if (prs.length !== 1 || pr.repository.nameWithOwner !== `${OWNER}/${repo}` || pr.isCrossRepository !== false || pr.isDraft !== false
+      || (pr.author?.login !== OWNER && !isBot(pr.author)) || pr.baseRefName !== 'develop'
+      || !new RegExp(`^${PREFIX[repo]}-${blocker.number}(-[A-Za-z0-9._-]+)?$`).test(pr.headRefName)) return;
+  return { blocker: blocker.number, pr: pr.number, branch: pr.headRefName };
+}
+
 // Why an issue does not run, or { urgent, handoff } if it does.
 function judge(issue, key, inRelease, state) {
   const no = (status, why) => ({ status, why });
@@ -646,10 +685,11 @@ function judge(issue, key, inRelease, state) {
   const stopped = blockers.find(b => b.state !== 'OPEN' && dropped(b));
   if (stopped) return no('Held', `its blocker ${named(stopped)} was closed as ${stopped.stateReason.toLowerCase().replace('_', ' ')}`);
   const open = blockers.filter(b => b.state === 'OPEN');
-  if (open.length) return no('Blocked', `blocked by ${open.map(named).join(', ')}`);
+  const stack = stackedBase(open, key.split('#')[0], state);
+  if (open.length && !stack) return no('Blocked', `blocked by ${open.map(named).join(', ')}`);
   const other = issue.assignees.nodes.find(a => a.login !== OWNER);
   if (other) return no('Taken', `assigned to ${other.login}`);
-  return { status: 'Ready', urgent, high: urgent || Boolean(ownerLabelled(issue, 'priority: high')), geminiBest: labels.includes('gemini-best'), handoff: handed, approved };
+  return { status: 'Ready', urgent, high: urgent || Boolean(ownerLabelled(issue, 'priority: high')), geminiBest: labels.includes('gemini-best'), handoff: handed, approved, ...(stack && { stack }) };
 }
 
 // One from each list in turn.
@@ -754,7 +794,7 @@ async function status({ comment = false } = {}, deps = {}) {
   }
 }
 
-module.exports = { reapproved, approvedIssue, ownUnedited, developFailures, ownerLabelled, OWNER, OWNER_LABELS, HOLD_LABELS, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRelease, readRepo, status, plan, resume, geminiQuota, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, ghEnv, globs, inspect, checkCi, checkResults, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
+module.exports = { reapproved, approvedIssue, ownUnedited, developFailures, ownerLabelled, OWNER, PREFIX, OWNER_LABELS, HOLD_LABELS, STATE_DIR, SCRIPT_PORT, DEPS, api, refuse, firstLine, readState, readSettings, readRelease, readRepo, status, plan, resume, geminiQuota, listed, pages, commentBody, REPOS, Refused, target, limitedLogin, ghEnv, globs, inspect, checkCi, checkResults, checkReviews, checkFiles, quickCheck, mergeOnce, lock, writeLog, merge };
 
 // The worker commands, or null if this is not one.
 function workers(command, args) {
