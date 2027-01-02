@@ -52,12 +52,16 @@ instructions (launch: `hc run --bg --name w-<issue> --cwd <repo> claude "<task>"
 4. **Verify.** Claude runs every check `AGENTS.md` asks for, plus end-to-end tests for UI or server changes.
    Confirm a new test fails without the fix. Read the diff against the done-when list and send fixes back to whichever wrote it.
    Stuck after 3 rounds: stop and report.
+   **Keep test output out of your context.** The writer runs the checks and fixes until they pass before it reports
+   back. Then run each check once yourself, with output sent to a log file, and read only the exit code and the
+   failing test names. On a failure, give the writer the log path; don't debug the output yourself. Open screenshots
+   only for screens this change alters, once each.
    Before the first review round, give evidence for each done-when item (test name, command and result, or
    `file:line`). An item without evidence isn't done.
 5. **PR.** Commit, push and open it against the integration branch, with the issue link, what was verified,
    the verdict, anything skipped, and screenshots for UI changes. Name the writer on its own line: `Written by: Codex`,
    `Written by: Gemini` or `Written by: Claude` (only when neither of the others wrote any of it). Put the step 4 evidence under `## Done when`. Use the headings `## Needs the owner`, `## QA`, `## Deploy steps`, `## Known limits` (only those that apply), which `queue waiting` reads. Never put pre-existing security or data-loss problems in the PR body or `## Known limits`.
-6. **Review** with the `review-pr` skill, passing the pushed head commit: two fresh reviewers, both posted on the PR.
+6. **Review** with the `review-pr` skill, passing the pushed head commit: two fresh reviewers, each posted on the PR (in queue runs `review-pr` says when one is enough).
    If it says the PR isn't the owner's alone, it saves a draft instead: hand off, the run can't merge it.
 7. **Fix.** Fix or answer on the PR only what this PR caused: major problems, security or data-loss problems, and
    regressions must be fixed before merge (the referee under "Stuck PRs" may overrule a major
