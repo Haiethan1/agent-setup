@@ -256,7 +256,10 @@ async function main() {
   assert.strictEqual(at({ branch: '1-x' }), 'developing');
   assert.strictEqual(at({ pr: pr([]) }), 'PR open, in review');
   assert.strictEqual(at({ pr: pr([review('Claude', 'changes needed')]) }), 'fixing review findings');
-  assert.strictEqual(at({ pr: pr([review('Claude', 'ok'), review('Gemini', 'ok')]) }), 'PR open, both reviews ok');
+  assert.strictEqual(at({ pr: pr([review('Claude', 'ok'), review('Gemini', 'ok')]) }), 'PR open, review ok');
+  assert.strictEqual(at({ pr: pr([review('Codex', 'ok')]) }), 'PR open, review ok');
+  assert.strictEqual(at({ pr: pr([review('Codex', 'changes needed')]) }), 'fixing review findings');
+  assert.strictEqual(at({ pr: pr([]) }), 'PR open, in review');
   assert.strictEqual(at({ live: false }), 'no terminal');
   assert.strictEqual(at({}, { finished: true }), 'finished: ready or blocked, see the issue');
 

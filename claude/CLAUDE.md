@@ -33,7 +33,8 @@
 | Review 1                                            | Claude                                              | Wait                  |
 | Review 2                                            | Gemini or Codex, not the writer                     | See `review-pr`       |
 
-Codex runs only through the `codex` skill, never through agy. Queue workers can't use Codex yet.
+Codex runs only through the `codex` skill, never through agy.
+Queue workers run one review, by Codex or Gemini (see `review-pr`); `queue merge` does the Claude review itself.
 
 ## New repos
 

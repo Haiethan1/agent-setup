@@ -106,9 +106,10 @@ function stage(record, { live, status, branch, pr }) {
   if (status === 'blocked') return 'waiting on a question';
   if (pr?.state === 'MERGED') return 'merged';
   if (pr?.state === 'OPEN') {
-    const reviews = ['Claude', 'Gemini'].map(who => latestReview(pr.comments, who)).filter(r => r?.body.includes(pr.headRefOid.slice(0, 7)));
-    if (reviews.some(r => /^VERDICT: changes needed/m.test(r.body))) return 'fixing review findings';
-    return problem(pr.comments, pr.headRefOid) ? 'PR open, in review' : 'PR open, both reviews ok';
+    // A worker posts one review; `queue merge` records its own.
+    const who = ['Claude', 'Gemini', 'Codex'].filter(name => latestReview(pr.comments, name)?.body.includes(pr.headRefOid.slice(0, 7)));
+    if (who.some(name => /^VERDICT: changes needed/m.test(latestReview(pr.comments, name).body))) return 'fixing review findings';
+    return !who.length || problem(pr.comments, pr.headRefOid, who) ? 'PR open, in review' : 'PR open, review ok';
   }
   return branch ? 'developing' : 'reading the issue';
 }

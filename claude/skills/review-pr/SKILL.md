@@ -46,8 +46,8 @@ review worktree at the head (`git worktree add --detach <scratchpad>/review <hea
 and keep it out of any commit, because agy and Codex may not read the scratchpad. A diff cut at ~120k characters gets no
 `ok` unless the reviewer then reads the rest.
 
-- **Claude:** Agent tool, `model: sonnet`; `opus` if over ~400 changed lines (not counting lockfiles or generated
-  files) or touching auth, secrets, permissions, payments, data migration or deletion, or CI. Not a fork, read-only.
+- **Claude:** Agent tool, `model: sonnet`, repeat rounds included; `opus` only when touching auth, secrets,
+  permissions, payments, data migration or deletion, or CI (size alone is no reason). Not a fork, read-only.
   It names the head commit and ends with the verdict line.
 - **Gemini or Codex**, whichever did not write the change (the PR's `Written by:` line; no such line means Gemini
   did). If either could (`Written by: Claude`), take the one with more quota left. Same prompt and output rules, run in
@@ -56,9 +56,12 @@ and keep it out of any commit, because agy and Codex may not read the scratchpad
   `antigravity` skill's "Longer" form instead of `agy-hc.sh`. For Codex reviews touching auth, secrets, permissions, deletion,
   or CI, set `CODEX_MODEL=gpt-6.2-sol`; otherwise use the default Terra.
 
-**Queue runs** (`QUEUE_WORKER` set): workers can't use Codex yet, so the second reviewer is Gemini, even on its own change.
 If the second reviewer can't run or returns no review (quota, error, timeout), use the other one unless it wrote the change. If neither
 is allowed, post the Claude review alone and say why. (`queue merge` runs its own reviews and decides for itself whether one is enough.)
+
+**Queue runs** (`QUEUE_WORKER` set): run **one** reviewer, not two. `queue merge` reviews the head with Claude itself, so a
+Claude Agent review here is paid twice. Use Codex (`codex-run.js read`) if it did not write the change, else Gemini.
+If Codex can't run here, use Gemini, even on its own change. Use a Claude Agent only when neither returns a review.
 
 Before posting a review by hand, cut everything from a line that is `ALREADY-THERE` or `PRIVATE-FINDING` (in any spelling or case) to the end (keep the `VERDICT:` line) and give that part to the owner or record it locally (in queue runs, in the leftovers file). If there is a `PRIVATE-FINDING`, do not post that review at all: tell the owner at once.
 
