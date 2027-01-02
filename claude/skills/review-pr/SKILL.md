@@ -59,9 +59,12 @@ and keep it out of any commit, because agy and Codex may not read the scratchpad
 If the second reviewer can't run or returns no review (quota, error, timeout), use the other one unless it wrote the change. If neither
 is allowed, post the Claude review alone and say why. (`queue merge` runs its own reviews and decides for itself whether one is enough.)
 
-**Queue runs** (`QUEUE_WORKER` set): run **one** reviewer, not two. `queue merge` reviews the head with Claude itself, so a
-Claude Agent review here is paid twice. Use Codex (`codex-run.js read`) if it did not write the change, else Gemini.
-If Codex can't run here, use Gemini, even on its own change. Use a Claude Agent only when neither returns a review.
+**Queue runs** (`QUEUE_WORKER` set): run **one** reviewer when `queue merge` will review the head itself, so a Claude
+Agent review here would be paid twice. That means all of: the repo is ValorantApp or party-games, the base is
+`develop`, no path in `.github/protected-paths.txt` changed, and no owner label (`needs-owner` and the like) applies.
+Otherwise run both, as above. The one reviewer is Codex (`codex-run.js read`) or Gemini, **never the writer**; use a
+Claude Agent when neither of those can. A queue worker's Codex reads your issue worktree, not the review one: first
+check that it is clean and at the reviewed head, and put the whole review prompt in the prompt text.
 
 Before posting a review by hand, cut everything from a line that is `ALREADY-THERE` or `PRIVATE-FINDING` (in any spelling or case) to the end (keep the `VERDICT:` line) and give that part to the owner or record it locally (in queue runs, in the leftovers file). If there is a `PRIVATE-FINDING`, do not post that review at all: tell the owner at once.
 

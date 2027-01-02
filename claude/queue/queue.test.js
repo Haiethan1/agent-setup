@@ -616,7 +616,7 @@ async function main() {
     assert.strictEqual(state.asked[0].model, 'sonnet');
   }
   // Opus is for high-impact paths, not for size.
-  for (const [model, setup] of [['sonnet', s => { s.pr.additions = 5000; }], ['opus', s => { s.files = [{ filename: 'src/core/a.txt' }]; }]]) {
+  for (const [model, setup] of [['sonnet', s => { s.pr.additions = 5000; }], ['opus', s => { s.files = [{ filename: 'src/core/a.txt' }]; }], ['opus', s => { s.pr.labels = [{ name: 'high-impact' }]; }]]) {
     const state = makeState('party-games', s => { s.says = { Claude: 'VERDICT: ok', Gemini: 'VERDICT: ok' }; setup(s); });
     await merge('party-games#12', depsFor(state));
     assert.strictEqual(state.asked[0]?.model, model);
