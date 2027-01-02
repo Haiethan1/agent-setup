@@ -61,8 +61,9 @@ is allowed, post the Claude review alone and say why. (`queue merge` runs its ow
 
 **Queue runs** (`QUEUE_WORKER` set): run **one** reviewer when `queue merge` will review the head itself, so a Claude
 Agent review here would be paid twice. That means all of: the repo is ValorantApp or party-games, the base is
-`develop`, no path in `.github/protected-paths.txt` changed, and no owner label (`needs-owner` and the like) applies.
-Otherwise run both, as above. The one reviewer is Codex (`codex-run.js read`) or Gemini, **never the writer**; use a
+`develop`, no path in `.github/protected-paths.txt` changed, no owner label (`needs-owner` and the like) applies, the
+diff has no binary file (screenshot baselines aside) and is under 120000 characters, and `test-guard` found nothing.
+Otherwise, or in doubt, run both, as above. The one reviewer is Codex (`codex-run.js read`) or Gemini, **never the writer**; use a
 Claude Agent when neither of those can. A queue worker's Codex reads your issue worktree, not the review one: first
 check that it is clean and at the reviewed head, and put the whole review prompt in the prompt text.
 

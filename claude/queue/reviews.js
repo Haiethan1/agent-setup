@@ -300,7 +300,7 @@ async function reviewHead({ run, repo, pr, head, develop, listed, issues, owner,
   const base = path.join(path.dirname(file), '..', 'tmp'); // inside the closed queue folder
   fs.mkdirSync(base, { recursive: true, mode: 0o700 });
   // Size alone does not buy Opus: only the repo's own high-impact paths do.
-  const model = listed || pr.labels?.some(l => l.name === 'high-impact') ? 'opus' : 'sonnet';
+  const model = listed || [pr, ...issues].some(x => x.labels?.some(l => l.name === 'high-impact')) ? 'opus' : 'sonnet';
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const failed = {};
   const review = async who => {
