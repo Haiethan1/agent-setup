@@ -166,12 +166,24 @@ async function codexQuota() {
   catch { return null; }
 }
 
+const ISSUE_REF = String.raw`(?:\bgithub\.com\/([\w.-]+\/[\w.-]+)\/issues\/|(?:\b([\w.-]+\/[\w.-]+))?#)(\d+)\b`;
+// "Closes #1", "Fixes: #1, #2", "Part of owner/repo#3".
+const LINKED_REF = String.raw`\[?${ISSUE_REF}(?:\]\([^)\s]*\))?`; // plain or a Markdown link
+const OWN_ISSUES = new RegExp(String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part of):?\s+${LINKED_REF}(?:\s*(?:,(?:\s*(?:and\b|&))?|and\b|&)\s*${LINKED_REF})*`, 'gi');
+
 // A missing log directory means no writes. A damaged or unreadable log leaves Codex ineligible.
 function codexWrote(dir, repo, pr, closes) {
   const text = `${pr.title || ''}\n${pr.body || ''}`;
   const issues = new Set(closes.map(i => `${i.repository?.owner?.login}/${i.repository?.name}#${i.number}`.toLowerCase()));
-  for (const [, full, short, number] of text.matchAll(/(?:\bgithub\.com\/([\w.-]+\/[\w.-]+)\/issues\/|(?:\b([\w.-]+\/[\w.-]+))?#)(\d+)\b/gi))
-    issues.add(`${full || short || repo}#${number}`.toLowerCase());
+  const add = part => {
+    for (const [, full, short, number] of part.matchAll(new RegExp(ISSUE_REF, 'gi')))
+      issues.add(`${full || short || repo}#${number}`.toLowerCase());
+  };
+  for (const [list] of text.matchAll(OWN_ISSUES)) add(list);
+  // Other mentions are background. When the PR names no issue as its own, every mention counts.
+  if (!issues.size) add(text);
+  const branch = /^(?:[A-Za-z]+-)?(\d+)(?=-|$)/.exec(pr.head?.ref || ''); // the worker's issue, as in PG-308-Name
+  if (branch) issues.add(`${repo}#${branch[1]}`.toLowerCase());
   let files;
   try { files = fs.readdirSync(dir); }
   catch (e) { return e.code !== 'ENOENT'; }
