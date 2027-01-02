@@ -97,7 +97,11 @@ async function runCodex(prompt, base, { command = bin('codex') } = {}) {
     };
     try {
       const enabled = list();
-      for (const { name } of enabled) flags.push('-c', `mcp_servers.${JSON.stringify(name)}.enabled=false`);
+      for (const { name } of enabled) {
+        // Codex rejects a quoted name ("invalid transport"), so only a name that needs no quoting is disabled.
+        if (!/^[\w-]+$/.test(name)) throw new Error('invalid name');
+        flags.push('-c', `mcp_servers.${name}.enabled=false`);
+      }
       if (enabled.length && list().length) throw new Error('servers still enabled');
     } catch { throw new Error('Codex MCP servers could not be disabled'); }
 
